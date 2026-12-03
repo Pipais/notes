@@ -18,7 +18,9 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
 ## Criptografía
 
 - Contraseña → clave con **Argon2id** (64 MiB, 3 pasadas).
-- Esa clave protege una clave maestra aleatoria de 256 bits.
+- Esa clave protege una clave maestra aleatoria de 256 bits. Al cambiar la contraseña se
+  genera una clave maestra nueva y se reemplaza la copia `.bak`, así que la contraseña
+  anterior no sirve para descifrar el baúl a partir de ese momento.
 - Todas las notas, títulos incluidos, se cifran juntas con **XChaCha20-Poly1305**.
   La cabecera está autenticada y el contenido se rellena en bloques de 4 KiB.
 - Solo librerías de [RustCrypto](https://github.com/RustCrypto); nada de criptografía propia.

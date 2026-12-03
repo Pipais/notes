@@ -22,6 +22,9 @@ pub enum Error {
     NoteNotFound,
     /// Fallo del generador de números aleatorios del sistema.
     Rng,
+    /// La contraseña **sí** se cambió, pero no se pudo reemplazar ni borrar la copia
+    /// `.bak`, que todavía se abre con la contraseña anterior.
+    OldBackupRemains(std::io::Error),
 }
 
 impl fmt::Display for Error {
@@ -36,6 +39,11 @@ impl fmt::Display for Error {
             Error::EmptyPassword => f.write_str("la contraseña no puede estar vacía"),
             Error::NoteNotFound => f.write_str("nota no encontrada"),
             Error::Rng => f.write_str("no se pudieron obtener bytes aleatorios del sistema"),
+            Error::OldBackupRemains(e) => write!(
+                f,
+                "la contraseña se cambió, pero queda una copia .bak que se abre con la \
+                 anterior ({e})"
+            ),
         }
     }
 }
@@ -43,7 +51,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Io(e) => Some(e),
+            Error::Io(e) | Error::OldBackupRemains(e) => Some(e),
             _ => None,
         }
     }

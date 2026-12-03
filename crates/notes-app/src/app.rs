@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use notes_core::{Error as VaultError, NoteId, Vault, Zeroizing};
+use notes_core::{Error as VaultError, NewKeys, NoteId, Vault, Zeroizing};
 
 use crate::hardening::Hardening;
 
@@ -29,7 +29,7 @@ pub struct NotesApp {
 
 enum Screen {
     Locked(Locked),
-    Unlocked(Unlocked),
+    Unlocked(Box<Unlocked>),
 }
 
 struct Locked {
@@ -47,6 +47,18 @@ struct Unlocked {
     status: SharedString,
     confirm_delete: bool,
     pending_save: Option<Task<()>>,
+    /// Si está abierto, el formulario ocupa el panel principal en lugar del editor.
+    password_form: Option<PasswordForm>,
+}
+
+struct PasswordForm {
+    current: Entity<InputState>,
+    new: Entity<InputState>,
+    confirm: Entity<InputState>,
+    error: Option<SharedString>,
+    /// Argon2 en marcha. Mientras tanto no se puede cancelar ni cambiar de nota.
+    busy: bool,
+    _subs: Vec<Subscription>,
 }
 
 /// Campos de edición de una nota. Se crean de nuevo al cambiar de nota o al bloquear,
@@ -116,20 +128,16 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Locked {
-        let password = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(if creating {
-                    "Elige una contraseña"
-                } else {
-                    "Contraseña"
-                })
-        });
-        let confirm = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Repite la contraseña")
-        });
+        let password = password_input(
+            if creating {
+                "Elige una contraseña"
+            } else {
+                "Contraseña"
+            },
+            window,
+            cx,
+        );
+        let confirm = password_input("Repite la contraseña", window, cx);
         let on_enter = |this: &mut Self,
                         _: &Entity<InputState>,
                         ev: &InputEvent,
@@ -215,13 +223,14 @@ impl NotesApp {
             Ok(vault) => {
                 self.last_activity = Instant::now();
                 let first = newest_first(&vault).first().copied();
-                self.screen = Screen::Unlocked(Unlocked {
+                self.screen = Screen::Unlocked(Box::new(Unlocked {
                     vault,
                     editor: None,
                     status: "".into(),
                     confirm_delete: false,
                     pending_save: None,
-                });
+                    password_form: None,
+                }));
                 if let Some(id) = first {
                     self.open_note(id, window, cx);
                 }
@@ -249,13 +258,182 @@ impl NotesApp {
         cx.notify();
     }
 
+    // ---------- Cambio de contraseña ----------
+
+    /// Abre el formulario con campos nuevos (también tras un error, para descartar lo
+    /// escrito).
+    fn open_password_form(
+        &mut self,
+        error: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush(cx);
+        let current = password_input("Contraseña actual", window, cx);
+        let new = password_input("Contraseña nueva", window, cx);
+        let confirm = password_input("Repite la contraseña nueva", window, cx);
+        let on_enter = |this: &mut Self,
+                        _: &Entity<InputState>,
+                        ev: &InputEvent,
+                        window: &mut Window,
+                        cx: &mut Context<Self>| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.submit_password_change(window, cx);
+            }
+        };
+        let subs = vec![
+            cx.subscribe_in(&current, window, on_enter),
+            cx.subscribe_in(&new, window, on_enter),
+            cx.subscribe_in(&confirm, window, on_enter),
+        ];
+        current.update(cx, |s, cx| s.focus(window, cx));
+
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        u.confirm_delete = false;
+        u.password_form = Some(PasswordForm {
+            current,
+            new,
+            confirm,
+            error,
+            busy: false,
+            _subs: subs,
+        });
+        cx.notify();
+    }
+
+    fn close_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if u.password_form.as_ref().is_none_or(|f| f.busy) {
+            return;
+        }
+        u.password_form = None;
+        if let Some(editor) = &u.editor {
+            editor.body.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn password_change_running(&self) -> bool {
+        matches!(&self.screen, Screen::Unlocked(u)
+            if u.password_form.as_ref().is_some_and(|f| f.busy))
+    }
+
+    fn submit_password_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let Some(form) = &mut u.password_form else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        let current = Zeroizing::new(form.current.read(cx).value().to_string());
+        let new = Zeroizing::new(form.new.read(cx).value().to_string());
+        let confirm = Zeroizing::new(form.confirm.read(cx).value().to_string());
+
+        let problem: Option<SharedString> = if current.is_empty() {
+            Some("Escribe la contraseña actual.".into())
+        } else if new.chars().count() < MIN_PASSWORD_CHARS {
+            Some(
+                format!("La nueva contraseña necesita al menos {MIN_PASSWORD_CHARS} caracteres.")
+                    .into(),
+            )
+        } else if *confirm != *new {
+            Some("Las contraseñas nuevas no coinciden.".into())
+        } else if *new == *current {
+            Some("La contraseña nueva es igual a la actual.".into())
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            form.error = Some(problem);
+            cx.notify();
+            return;
+        }
+
+        form.busy = true;
+        form.error = None;
+        cx.notify();
+
+        // Identifica este formulario: si se cierra o se sustituye mientras corre Argon2
+        // (p. ej. al bloquear), el resultado se descarta.
+        let form_id = form.current.entity_id();
+        let change = u.vault.begin_password_change();
+        let work = cx
+            .background_executor()
+            .spawn(async move { change.prepare(current.as_bytes(), new.as_bytes()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |this, window, cx| {
+                this.finish_password_change(form_id, result, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_password_change(
+        &mut self,
+        form_id: EntityId,
+        result: Result<NewKeys, VaultError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if u.password_form.as_ref().map(|f| f.current.entity_id()) != Some(form_id) {
+            return;
+        }
+        match result.and_then(|keys| u.vault.finish_password_change(keys)) {
+            Ok(()) => {
+                u.status = "Contraseña cambiada".into();
+                if let Some(form) = &mut u.password_form {
+                    form.busy = false;
+                }
+                self.close_password_form(window, cx);
+            }
+            Err(VaultError::OldBackupRemains(_)) => {
+                u.password_form = None;
+                u.status = "Contraseña cambiada".into();
+                let bak = format!("{}.bak", u.vault.path().display());
+                self.warnings.push(
+                    format!(
+                        "La contraseña se cambió, pero no se pudo borrar {bak}, que se abre \
+                         con la anterior. Bórralo a mano."
+                    )
+                    .into(),
+                );
+            }
+            Err(e) => {
+                let msg = match e {
+                    VaultError::WrongPasswordOrCorrupted => {
+                        "La contraseña actual no es correcta.".to_string()
+                    }
+                    other => format!("No se pudo cambiar la contraseña: {other}"),
+                };
+                self.open_password_form(Some(msg.into()), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     // ---------- Edición ----------
 
     fn open_note(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password_change_running() {
+            return;
+        }
         self.flush(cx);
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
+        u.password_form = None;
         let Some(note) = u.vault.get(id) else {
             return;
         };
@@ -354,6 +532,9 @@ impl NotesApp {
     }
 
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password_change_running() {
+            return;
+        }
         self.flush(cx);
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
@@ -550,18 +731,65 @@ impl NotesApp {
                     .children(list),
             )
             .child(
-                div().p_3().child(
-                    Button::new("lock")
-                        .tab_stop(false)
-                        .outline()
-                        .small()
-                        .w_full()
-                        .label("Bloquear")
-                        .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
-                ),
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .p_3()
+                    .child(
+                        Button::new("password")
+                            .tab_stop(false)
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .label("Cambiar contraseña")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if !this.password_change_running() {
+                                    this.open_password_form(None, window, cx)
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("lock")
+                            .tab_stop(false)
+                            .outline()
+                            .small()
+                            .w_full()
+                            .label("Bloquear")
+                            .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+                    ),
             );
 
-        let main = match &u.editor {
+        let main = if let Some(form) = &u.password_form {
+            self.render_password_form(form, cx)
+        } else {
+            self.render_editor(u, cx)
+        };
+        let status_bar = div()
+            .h_flex()
+            .justify_between()
+            .px_4()
+            .py_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_t_1()
+            .border_color(theme.border)
+            .child(u.status.clone())
+            .child(format!(
+                "Se bloquea tras {} min sin actividad",
+                AUTO_LOCK.as_secs() / 60
+            ));
+
+        div()
+            .v_flex()
+            .size_full()
+            .child(div().h_flex().flex_1().min_h_0().child(sidebar).child(main))
+            .child(status_bar)
+            .into_any_element()
+    }
+
+    fn render_editor(&self, u: &Unlocked, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        match &u.editor {
             Some(editor) => div()
                 .v_flex()
                 .flex_1()
@@ -611,29 +839,69 @@ impl NotesApp {
                         .label("Crear una nota")
                         .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
                 ),
-        };
+        }
+    }
 
-        let status_bar = div()
-            .h_flex()
-            .justify_between()
-            .px_4()
-            .py_1()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_t_1()
-            .border_color(theme.border)
-            .child(u.status.clone())
-            .child(format!(
-                "Se bloquea tras {} min sin actividad",
-                AUTO_LOCK.as_secs() / 60
+    fn render_password_form(&self, form: &PasswordForm, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let mut card = div()
+            .v_flex()
+            .gap_3()
+            .w(px(380.))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Cambiar contraseña"),
+            )
+            .child(Input::new(&form.current))
+            .child(Input::new(&form.new))
+            .child(Input::new(&form.confirm))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
+                     deja de abrirlo. Las copias de seguridad que hayas hecho por tu cuenta \
+                     (p. ej. Time Machine) siguen abriéndose con la anterior.",
             ));
+        if let Some(err) = &form.error {
+            card = card.child(div().text_sm().text_color(theme.danger).child(err.clone()));
+        }
+        card = card.child(
+            div()
+                .h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("cancel-password")
+                        .ghost()
+                        .label("Cancelar")
+                        .disabled(form.busy)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.close_password_form(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("change-password")
+                        .primary()
+                        .label("Cambiar contraseña")
+                        .loading(form.busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_password_change(window, cx)
+                        })),
+                ),
+        );
 
         div()
             .v_flex()
-            .size_full()
-            .child(div().h_flex().flex_1().min_h_0().child(sidebar).child(main))
-            .child(status_bar)
-            .into_any_element()
+            .flex_1()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close_password_form(window, cx);
+                }
+            }))
+            .child(card)
     }
 }
 
@@ -677,4 +945,16 @@ fn newest_first(vault: &Vault) -> Vec<NoteId> {
         .collect();
     v.sort_by(|a, b| b.cmp(a));
     v.into_iter().map(|(_, id)| id).collect()
+}
+
+fn password_input(
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<NotesApp>,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .masked(true)
+            .placeholder(placeholder)
+    })
 }

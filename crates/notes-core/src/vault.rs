@@ -140,18 +140,56 @@ impl Vault {
         Ok(())
     }
 
-    /// Cambia la contraseña: sal nueva, nueva KEK y la clave maestra se vuelve a envolver.
-    /// Las notas no se vuelven a cifrar con otra clave. Guarda inmediatamente.
-    pub fn change_password(&mut self, new_password: &[u8]) -> Result<(), Error> {
-        if new_password.is_empty() {
-            return Err(Error::EmptyPassword);
+    /// Cambia la contraseña de una vez. Equivale a [`Vault::begin_password_change`],
+    /// [`PasswordChange::prepare`] y [`Vault::finish_password_change`]; úsalos por
+    /// separado para no bloquear la interfaz mientras corre Argon2.
+    pub fn change_password(&mut self, current: &[u8], new: &[u8]) -> Result<(), Error> {
+        let keys = self.begin_password_change().prepare(current, new)?;
+        self.finish_password_change(keys)
+    }
+
+    /// Primer paso de un cambio de contraseña. Solo copia datos públicos del baúl, así que
+    /// el resultado puede llevarse a otro hilo para la parte lenta.
+    pub fn begin_password_change(&self) -> PasswordChange {
+        PasswordChange {
+            kdf: self.kdf.clone(),
+            wrap_nonce: self.wrap_nonce,
+            wrapped_key: self.wrapped_key.clone(),
         }
-        let kdf = self.kdf.fresh_salt()?;
-        let (wrap_nonce, wrapped_key) = wrap(&self.master, new_password, &kdf)?;
-        self.kdf = kdf;
-        self.wrap_nonce = wrap_nonce;
-        self.wrapped_key = wrapped_key;
-        self.save()
+    }
+
+    /// Último paso: instala las claves nuevas, vuelve a cifrar todas las notas y guarda.
+    ///
+    /// La copia `.bak` se reemplaza por la versión nueva, para que no quede en disco
+    /// ninguna copia que se abra con la contraseña anterior.
+    ///
+    /// Si devuelve un error, la contraseña no ha cambiado (ni en memoria ni en el
+    /// archivo), salvo con [`Error::OldBackupRemains`].
+    pub fn finish_password_change(&mut self, keys: NewKeys) -> Result<(), Error> {
+        // Si la contraseña cambió entre medias, la comprobación de la actual ya no vale.
+        if keys.replaces != self.wrapped_key {
+            return Err(Error::WrongPasswordOrCorrupted);
+        }
+        let old = (
+            std::mem::replace(&mut self.kdf, keys.kdf),
+            std::mem::replace(&mut self.master, keys.master),
+            std::mem::replace(&mut self.wrap_nonce, keys.wrap_nonce),
+            std::mem::replace(&mut self.wrapped_key, keys.wrapped_key),
+        );
+        if let Err(e) = self.save() {
+            (self.kdf, self.master, self.wrap_nonce, self.wrapped_key) = old;
+            return Err(e);
+        }
+        // El archivo ya está con la contraseña nueva. Mejor quedarse sin copia que con
+        // una que se abre con la anterior.
+        if let Err(e) = replace_backup(&self.path) {
+            match fs::remove_file(sibling(&self.path, ".bak")) {
+                Ok(()) => {}
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(Error::OldBackupRemains(e)),
+            }
+        }
+        Ok(())
     }
 
     /// Cifra y escribe el baúl de forma atómica, conservando la versión anterior en
@@ -172,6 +210,65 @@ impl Vault {
         file_bytes.extend_from_slice(&payload_nonce);
         file_bytes.extend_from_slice(&payload);
         write_atomic(&self.path, &file_bytes)
+    }
+}
+
+/// Cambio de contraseña en curso: copia de la parte pública del baúl. Ver
+/// [`Vault::begin_password_change`].
+pub struct PasswordChange {
+    kdf: KdfParams,
+    wrap_nonce: [u8; NONCE_LEN],
+    wrapped_key: Vec<u8>,
+}
+
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordChange").finish_non_exhaustive()
+    }
+}
+
+impl PasswordChange {
+    /// La parte lenta (dos derivaciones con Argon2): comprueba la contraseña actual y
+    /// genera una clave maestra nueva envuelta con la contraseña nueva.
+    ///
+    /// La clave maestra se renueva para que quien conociera la contraseña anterior y
+    /// guarde una copia antigua del baúl no pueda descifrar las versiones futuras.
+    pub fn prepare(self, current: &[u8], new: &[u8]) -> Result<NewKeys, Error> {
+        if new.is_empty() {
+            return Err(Error::EmptyPassword);
+        }
+        let header = format::encode_header(&self.kdf);
+        let kek = crypto::derive_kek(current, &self.kdf)?;
+        // Solo comprobamos que la contraseña actual abre la clave envuelta.
+        crypto::open(&kek, &self.wrap_nonce, &self.wrapped_key, &header)?;
+
+        let kdf = self.kdf.fresh_salt()?;
+        let master = crypto::random_key()?;
+        let (wrap_nonce, wrapped_key) = wrap(&master, new, &kdf)?;
+        Ok(NewKeys {
+            kdf,
+            master,
+            wrap_nonce,
+            wrapped_key,
+            replaces: self.wrapped_key,
+        })
+    }
+}
+
+/// Claves nuevas listas para [`Vault::finish_password_change`]. Contiene la clave maestra
+/// nueva y se borra de memoria al soltarse.
+pub struct NewKeys {
+    kdf: KdfParams,
+    master: Key,
+    wrap_nonce: [u8; NONCE_LEN],
+    wrapped_key: Vec<u8>,
+    /// Clave envuelta contra la que se comprobó la contraseña actual.
+    replaces: Vec<u8>,
+}
+
+impl std::fmt::Debug for NewKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewKeys").finish_non_exhaustive()
     }
 }
 
@@ -220,12 +317,19 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     }
 
     if fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false) {
-        let bak_tmp = sibling(path, ".bak.tmp");
-        fs::copy(path, &bak_tmp)?;
-        fs::rename(&bak_tmp, sibling(path, ".bak"))?;
+        replace_backup(path)?;
     }
 
     fs::rename(&tmp, path)?;
+    sync_parent_dir(path);
+    Ok(())
+}
+
+/// Sustituye `.bak` por una copia del archivo actual, de forma atómica.
+fn replace_backup(path: &Path) -> std::io::Result<()> {
+    let bak_tmp = sibling(path, ".bak.tmp");
+    fs::copy(path, &bak_tmp)?;
+    fs::rename(&bak_tmp, sibling(path, ".bak"))?;
     sync_parent_dir(path);
     Ok(())
 }
@@ -358,12 +462,104 @@ mod tests {
         let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
         let id = v.add("t".into(), "b".into()).unwrap();
         v.save().unwrap();
-        v.change_password(b"nueva").unwrap();
+        v.change_password(b"vieja", b"nueva").unwrap();
         drop(v);
 
         assert!(Vault::open(&path, b"vieja").is_err());
         let v = Vault::open(&path, b"nueva").unwrap();
         assert_eq!(v.get(id).unwrap().body(), "b");
+    }
+
+    #[test]
+    fn change_password_requires_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
+        assert!(matches!(
+            v.change_password(b"equivocada", b"nueva"),
+            Err(Error::WrongPasswordOrCorrupted)
+        ));
+        assert!(matches!(
+            v.change_password(b"vieja", b""),
+            Err(Error::EmptyPassword)
+        ));
+        drop(v);
+        Vault::open(&path, b"vieja").unwrap();
+    }
+
+    /// Con la contraseña anterior y una copia antigua del archivo se obtiene la clave
+    /// maestra antigua; no debe servir para descifrar el baúl tras el cambio.
+    #[test]
+    fn change_password_rotates_master_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
+        v.add("secreto".into(), String::new()).unwrap();
+        v.save().unwrap();
+        let before = fs::read(&path).unwrap();
+        v.change_password(b"vieja", b"nueva").unwrap();
+        let after = fs::read(&path).unwrap();
+
+        let old = format::parse(&before).unwrap();
+        let kek = crypto::derive_kek(b"vieja", &old.kdf).unwrap();
+        let old_master = crypto::open(&kek, &old.wrap_nonce, old.wrapped_key, old.header).unwrap();
+        let mut old_master_key: Key = Default::default();
+        old_master_key.copy_from_slice(&old_master);
+
+        let new = format::parse(&after).unwrap();
+        assert!(
+            crypto::open(&old_master_key, &new.payload_nonce, new.payload, new.prefix).is_err()
+        );
+    }
+
+    #[test]
+    fn change_password_replaces_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
+        v.add("t".into(), String::new()).unwrap();
+        v.save().unwrap();
+        v.change_password(b"vieja", b"nueva").unwrap();
+
+        let bak = sibling(&path, ".bak");
+        assert!(Vault::open(&bak, b"vieja").is_err());
+        assert_eq!(Vault::open(&bak, b"nueva").unwrap().notes().len(), 1);
+        assert!(!sibling(&path, ".bak.tmp").exists());
+    }
+
+    #[test]
+    fn stale_password_change_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"a", fast()).unwrap();
+        let stale = v.begin_password_change().prepare(b"a", b"c").unwrap();
+        v.change_password(b"a", b"b").unwrap();
+        assert!(matches!(
+            v.finish_password_change(stale),
+            Err(Error::WrongPasswordOrCorrupted)
+        ));
+        drop(v);
+        Vault::open(&path, b"b").unwrap();
+    }
+
+    /// Si no se puede guardar, el baúl en memoria sigue con la contraseña anterior: un
+    /// guardado posterior no debe cambiarla sin que el usuario lo sepa.
+    #[cfg(unix)]
+    #[test]
+    fn failed_password_change_keeps_old_password() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let result = v.change_password(b"vieja", b"nueva");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(result, Err(Error::Io(_))));
+
+        v.save().unwrap();
+        drop(v);
+        Vault::open(&path, b"vieja").unwrap();
     }
 
     #[test]

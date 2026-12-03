@@ -4,7 +4,8 @@
 //!
 //! - De la contraseña se deriva una clave de cifrado de claves (KEK) con **Argon2id**.
 //! - La KEK protege una **clave maestra** aleatoria de 256 bits. Cambiar la contraseña
-//!   solo vuelve a envolver la clave maestra.
+//!   genera también una clave maestra nueva, para que la contraseña anterior y una copia
+//!   antigua del baúl no sirvan para descifrar las versiones posteriores.
 //! - Todas las notas (títulos incluidos) se serializan juntas y se cifran con
 //!   **XChaCha20-Poly1305** bajo la clave maestra. Cifrar el conjunto entero oculta
 //!   también cuántas notas hay y cuánto ocupa cada una.
@@ -24,5 +25,5 @@ mod vault;
 pub use error::Error;
 pub use format::KdfParams;
 pub use note::{Note, NoteId};
-pub use vault::Vault;
+pub use vault::{NewKeys, PasswordChange, Vault};
 pub use zeroize::Zeroizing;
