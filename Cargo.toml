@@ -11,3 +11,10 @@ repository = "https://github.com/Pipais/notes"
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Argon2 sin optimizar es ~10 veces más lento: en desarrollo, desbloquear tardaría segundos.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

@@ -1,76 +1,47 @@
-//! Prueba de concepto de GPUI para `notes`.
-//!
-//! Comprueba tres cosas antes de comprometernos con GPUI:
-//! 1. que compila y arranca en macOS sin Xcode completo;
-//! 2. que gpui-kit ofrece un campo de contraseña y un editor multilínea usables;
-//! 3. que podemos llegar a la ventana nativa para excluirla de las capturas de pantalla.
+//! `notes`: notas cifradas que ni un agente de IA con acceso a tu máquina puede leer.
 
+mod app;
 mod capture;
+mod hardening;
+mod paths;
 
-use gpui_kit::component::button::*;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::*;
 use gpui_kit::*;
 
-struct Spike {
-    password: Entity<InputState>,
-    body: Entity<TextareaState>,
-    status: SharedString,
-}
-
-impl Spike {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Contraseña del baúl")
-        });
-        let body = cx.new(|cx| TextareaState::new(window, cx).placeholder("Escribe una nota…"));
-
-        let status = match capture::exclude_from_capture(window) {
-            Ok(()) => "Ventana excluida de las capturas de pantalla".into(),
-            Err(e) => format!("No se pudo excluir de capturas: {e}").into(),
-        };
-
-        Self {
-            password,
-            body,
-            status,
-        }
-    }
-}
-
-impl Render for Spike {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .v_flex()
-            .gap_3()
-            .p_4()
-            .size_full()
-            .child(Label::new("notes · prueba de GPUI"))
-            .child(Input::new(&self.password))
-            .child(Textarea::new(&self.body).h(px(320.)))
-            .child(
-                Button::new("count")
-                    .primary()
-                    .label("Contar caracteres")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let n = this.body.read(cx).value().chars().count();
-                        this.status = format!("La nota tiene {n} caracteres").into();
-                        cx.notify();
-                    })),
-            )
-            .child(Label::new(self.status.clone()))
-    }
-}
-
 fn main() {
+    // Lo primero, antes de que exista ningún secreto en memoria.
+    let hardening = hardening::harden_process();
+
+    let vault_path = match paths::vault_path() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("notes: no se pudo preparar la carpeta del baúl: {e}");
+            std::process::exit(1);
+        }
+    };
+
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Spike::new(window, cx))
+
+        // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(980.), px(660.)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("notes".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| app::NotesApp::new(vault_path, hardening, window, cx))
         })
         .expect("no se pudo abrir la ventana");
+        cx.activate(true);
     });
 }
