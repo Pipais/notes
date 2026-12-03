@@ -1,0 +1,90 @@
+# AGENTS.md
+
+Guía para agentes de IA (y personas) que trabajen en este repositorio.
+
+## Qué es `notes`
+
+Una app de escritorio de notas (macOS, Windows, Linux) cuyo único propósito es que **un
+programa con acceso a la máquina del usuario, como un agente de IA, no pueda leer las
+notas**. Cada cambio de seguridad se evalúa contra ese objetivo. El modelo de amenazas
+completo está en el `README.md`; léelo antes de tocar `notes-core` o las protecciones.
+
+## Estructura
+
+```
+crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de plataforma.
+  src/crypto.rs        Todas las primitivas (Argon2id, XChaCha20-Poly1305, RNG).
+  src/format.rs        Formato binario v1 del archivo (cabecera, límites de Argon2).
+  src/codec.rs         Serialización de las notas en claro, con relleno a 4 KiB.
+  src/vault.rs         API pública `Vault` y guardado atómico con `.bak`.
+crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
+  src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
+  src/hardening.rs     Sin volcados de memoria, sin depurador.
+  src/capture.rs       Excluir la ventana de capturas de pantalla.
+  src/paths.rs         Ubicación del baúl por sistema operativo.
+```
+
+## Comandos
+
+```sh
+cargo test -p notes-core                    # tests del núcleo (rápidos)
+cargo clippy --workspace --all-targets      # debe quedar sin avisos
+cargo fmt --all
+cargo run -p notes-app                      # abre la app
+```
+
+Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verde.
+
+## Reglas de seguridad (no negociables)
+
+1. **Nada de criptografía propia.** Solo crates de RustCrypto. Cualquier cambio en
+   `crypto.rs` o `format.rs` debe justificarse y lo revisa una persona.
+2. **El texto en claro nunca toca el disco.** Nada de archivos temporales, cachés,
+   `$EDITOR` externo, logs ni informes de errores con contenido de notas.
+3. **Nunca imprimas secretos.** Ni contraseñas, ni claves, ni títulos o cuerpos de notas,
+   tampoco en `println!`/`dbg!` temporales. `Note` y `Vault` ocultan su contenido en
+   `Debug`: mantenlo así.
+4. **Borra los secretos de memoria.** Usa `Zeroizing<…>` para buffers con contraseñas,
+   claves o texto en claro. Reserva la capacidad exacta antes de escribir en un `Vec`
+   (una realocación deja una copia sin borrar; ver `codec::encode`).
+5. **Cambiar el formato del baúl exige subir `VERSION`** en `format.rs` y mantener la
+   lectura de versiones anteriores. Un usuario nunca debe perder un baúl por actualizar.
+6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, autobloqueo) salvo
+   detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
+7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
+   claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
+
+## Variables de entorno
+
+| Variable | Efecto | Builds |
+|---|---|---|
+| `NOTES_VAULT=<ruta>` | Usa ese archivo de baúl en lugar del predeterminado | todas |
+| `NOTES_ALLOW_CAPTURE=1` | La ventana sí aparece en capturas (para probar la interfaz) | solo debug |
+| `NOTES_ALLOW_DEBUGGER=1` | Permite adjuntar un depurador | solo debug |
+
+**Nunca uses el baúl real del usuario para probar.** Usa siempre `NOTES_VAULT` con un
+archivo temporal y bórralo al terminar.
+
+## Probar la interfaz
+
+- La ventana está excluida de las capturas: sin `NOTES_ALLOW_CAPTURE=1` una captura no
+  la muestra (y eso es lo esperado).
+- En macOS, GPUI ignora los clics de AppleScript (`click at`); hacen falta eventos reales
+  de `CGEvent`. Las pulsaciones de teclado con `keystroke` sí funcionan.
+- Los botones de la vista desbloqueada tienen `tab_stop(false)`: con el teclado, el foco
+  no debe poder caer en "Eliminar" mientras se escribe.
+
+## Convenciones
+
+- Rust edición 2024, workspace con `resolver = "3"`.
+- Textos de la interfaz, mensajes de error y comentarios en **español**.
+- Commits en español, en imperativo o descriptivos, con un cuerpo que explique el porqué.
+- GPUI y gpui-kit son pre-1.0: fija versiones y revisa los cambios al actualizarlos.
+
+## Limitaciones conocidas
+
+- Con el baúl abierto, root/administrador puede leer la memoria. No tiene solución.
+- Los campos de texto de gpui-kit guardan copias (`SharedString`, historial de deshacer)
+  que no podemos borrar; la defensa es que nadie pueda leer la memoria del proceso.
+- Windows: falta proteger la memoria del proceso.
+- Linux X11 no permite excluir la ventana de capturas; la app lo avisa.
