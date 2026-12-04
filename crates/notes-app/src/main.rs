@@ -1,6 +1,7 @@
 //! `notes`: notas cifradas que ni un agente de IA con acceso a tu máquina puede leer.
 
 mod app;
+mod appearance;
 mod assets;
 mod capture;
 mod hardening;

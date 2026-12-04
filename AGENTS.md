@@ -24,6 +24,8 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
   src/vault.rs         API pública `Vault` y guardado atómico con `.bak`.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
+  src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
+  src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
   src/hardening.rs     Sin volcados de memoria, sin depurador.
   src/capture.rs       Excluir la ventana de capturas de pantalla.
   src/paths.rs         Ubicación del baúl por sistema operativo.

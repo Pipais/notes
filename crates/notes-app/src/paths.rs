@@ -5,6 +5,9 @@
 //! - Windows: `%APPDATA%\notes\notes.vault`
 //!
 //! `NOTES_VAULT` permite usar otro archivo (útil para desarrollo y pruebas).
+//!
+//! En la misma carpeta va `apariencia`, con el modo claro u oscuro elegido (ver
+//! `appearance.rs`). No contiene nada de las notas.
 
 use std::io;
 use std::path::PathBuf;
