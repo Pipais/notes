@@ -43,6 +43,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        registradores de teclas).
   src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
                        teclado y el ratón reales.
+  src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos y el
+                       último abierto (`ultimo-baul`).
 ```
 
 ## Comandos
@@ -82,11 +84,14 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
 
 | Variable | Efecto | Builds |
 |---|---|---|
-| `NOTES_VAULT=<ruta>` | Usa ese archivo de baúl en lugar del predeterminado | todas |
+| `NOTES_VAULT=<ruta>` | Usa la carpeta de ese archivo como carpeta de baúles y lo elige al abrir | todas |
 | `NOTES_ALLOW_CAPTURE=1` | La ventana sí aparece en capturas (para probar la interfaz) | solo debug |
 | `NOTES_ALLOW_DEBUGGER=1` | Permite adjuntar un depurador | solo debug |
 | `NOTES_ALLOW_ACCESSIBILITY=1` | Activa la accesibilidad (para manejar la app con herramientas que la usan) | solo debug |
 | `NOTES_ALLOW_SYNTHETIC_INPUT=1` | Acepta teclas y clics sintéticos con el baúl abierto | solo debug |
+
+La app lista todos los `*.vault` de esa carpeta: para probar, usa una carpeta temporal
+propia con solo tus baúles de prueba.
 
 **Nunca uses el baúl real del usuario para probar.** Usa siempre `NOTES_VAULT` con un
 archivo temporal y bórralo al terminar.

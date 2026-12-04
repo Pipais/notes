@@ -1,24 +1,27 @@
-//! Ubicación del baúl.
+//! Ubicación de los baúles.
 //!
-//! - macOS: `~/Library/Application Support/notes/notes.vault`
-//! - Linux: `$XDG_DATA_HOME/notes/notes.vault` (o `~/.local/share/notes/notes.vault`)
-//! - Windows: `%APPDATA%\notes\notes.vault`
+//! - macOS: `~/Library/Application Support/notes/`
+//! - Linux: `$XDG_DATA_HOME/notes/` (o `~/.local/share/notes/`)
+//! - Windows: `%APPDATA%\notes\`
 //!
-//! `NOTES_VAULT` permite usar otro archivo (útil para desarrollo y pruebas).
+//! Cada baúl es un archivo `<nombre>.vault` en esa carpeta (ver `vaults.rs`); el de
+//! siempre es `notes.vault`. `NOTES_VAULT` permite usar otro archivo (útil para desarrollo
+//! y pruebas): su carpeta pasa a ser la de los baúles y sale elegido al abrir.
 //!
-//! En la misma carpeta va `apariencia`, con el modo claro u oscuro elegido (ver
-//! `appearance.rs`). No contiene nada de las notas.
+//! En la misma carpeta van `apariencia` (modo claro u oscuro, ver `appearance.rs`) y
+//! `ultimo-baul` (el nombre del último baúl abierto). No contienen nada de las notas.
 
 use std::io;
 use std::path::PathBuf;
 
-pub fn vault_path() -> io::Result<PathBuf> {
+/// Carpeta de los baúles y, si `NOTES_VAULT` está puesta, el baúl que se pide.
+pub fn vaults() -> io::Result<(PathBuf, Option<PathBuf>)> {
     if let Some(p) = std::env::var_os("NOTES_VAULT") {
-        return Ok(PathBuf::from(p));
+        return Ok((PathBuf::new(), Some(PathBuf::from(p))));
     }
     let dir = data_dir()?.join("notes");
     create_private_dir(&dir)?;
-    Ok(dir.join("notes.vault"))
+    Ok((dir, None))
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {

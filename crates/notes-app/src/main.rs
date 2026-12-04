@@ -10,6 +10,7 @@ mod hardening;
 mod paths;
 mod secure_input;
 mod synthetic_input;
+mod vaults;
 
 use gpui_kit::*;
 
@@ -24,8 +25,8 @@ fn main() {
         );
     }
 
-    let vault_path = match paths::vault_path() {
-        Ok(p) => p,
+    let vaults = match paths::vaults() {
+        Ok((dir, preferred)) => vaults::VaultDir::new(dir, preferred),
         Err(e) => {
             eprintln!("notes: no se pudo preparar la carpeta del baúl: {e}");
             std::process::exit(1);
@@ -59,7 +60,7 @@ fn main() {
             };
 
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| app::NotesApp::new(vault_path, hardening, window, cx))
+                cx.new(|cx| app::NotesApp::new(vaults, hardening, window, cx))
             })
             .expect("no se pudo abrir la ventana");
             cx.activate(true);

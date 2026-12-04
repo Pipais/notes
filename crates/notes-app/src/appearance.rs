@@ -104,9 +104,9 @@ fn gray(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// El archivo de preferencia va en la carpeta del baúl.
-pub fn settings_path(vault_path: &Path) -> PathBuf {
-    vault_path.with_file_name("apariencia")
+/// El archivo de preferencia va en la carpeta de los baúles.
+pub fn settings_path(vault_dir: &Path) -> PathBuf {
+    vault_dir.join("apariencia")
 }
 
 #[cfg(test)]

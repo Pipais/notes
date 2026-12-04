@@ -1,7 +1,6 @@
 //! Vista principal: pantalla de bloqueo y editor de notas.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
@@ -21,6 +20,7 @@ use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
 use crate::secure_input::SecureInput;
 use crate::synthetic_input;
+use crate::vaults::{self, VaultDir};
 
 /// Tiempo sin actividad tras el que el baúl se bloquea solo.
 const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
@@ -31,7 +31,10 @@ const MIN_PASSWORD_CHARS: usize = 10;
 const TRASH_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct NotesApp {
-    vault_path: PathBuf,
+    /// Carpeta de los baúles (ver vaults.rs).
+    vaults: VaultDir,
+    /// Nombre del baúl elegido en la pantalla de bloqueo, o del abierto.
+    current: String,
     screen: Screen,
     last_activity: Instant,
     /// Avisos de seguridad (protecciones que no se pudieron aplicar).
@@ -64,6 +67,10 @@ enum Screen {
 
 struct Locked {
     creating: bool,
+    /// Baúles que hay, para el desplegable.
+    names: Vec<String>,
+    /// Nombre del baúl nuevo (solo al crear).
+    name: Entity<InputState>,
     password: Entity<InputState>,
     confirm: Entity<InputState>,
     error: Option<SharedString>,
@@ -121,7 +128,7 @@ struct Editor {
 
 impl NotesApp {
     pub fn new(
-        vault_path: PathBuf,
+        vaults: VaultDir,
         hardening: Hardening,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -172,7 +179,7 @@ impl NotesApp {
             }
         });
 
-        let appearance = Appearance::load(&settings_path(&vault_path));
+        let appearance = Appearance::load(&settings_path(vaults.dir()));
         appearance.apply(window, cx);
         // Con "Sistema", seguir a macOS también si cambia con la app abierta.
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
@@ -190,10 +197,18 @@ impl NotesApp {
             this.update_secure_input(window, cx)
         });
 
-        let creating = !vault_path.exists();
-        let screen = Screen::Locked(Self::locked_screen(creating, None, window, cx));
+        let current = vaults.initial();
+        let creating = !vaults.path(&current).exists();
+        let screen = Screen::Locked(Self::locked_screen(
+            creating,
+            vaults.list(),
+            None,
+            window,
+            cx,
+        ));
         Self {
-            vault_path,
+            vaults,
+            current,
             screen,
             last_activity: Instant::now(),
             warnings,
@@ -215,10 +230,21 @@ impl NotesApp {
 
     fn locked_screen(
         creating: bool,
+        names: Vec<String>,
         error: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Locked {
+        // El primer baúl se llama como el de siempre, salvo que se cambie.
+        let first = names.is_empty();
+        let name = cx.new(|cx| {
+            let s = InputState::new(window, cx).placeholder("Nombre del baúl");
+            if first {
+                s.default_value(vaults::DEFAULT_NAME)
+            } else {
+                s
+            }
+        });
         let password = password_input(
             if creating {
                 "Elige una contraseña"
@@ -239,12 +265,19 @@ impl NotesApp {
             }
         };
         let subs = vec![
+            cx.subscribe_in(&name, window, on_enter),
             cx.subscribe_in(&password, window, on_enter),
             cx.subscribe_in(&confirm, window, on_enter),
         ];
-        password.update(cx, |s, cx| s.focus(window, cx));
+        if creating && !first {
+            name.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            password.update(cx, |s, cx| s.focus(window, cx));
+        }
         Locked {
             creating,
+            names,
+            name,
             password,
             confirm,
             error,
@@ -262,6 +295,21 @@ impl NotesApp {
         }
         let password = Zeroizing::new(locked.password.read(cx).value().to_string());
         let creating = locked.creating;
+        let name = if creating {
+            match self
+                .vaults
+                .validate_new_name(locked.name.read(cx).value().as_ref())
+            {
+                Ok(name) => name,
+                Err(e) => {
+                    locked.error = Some(e.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            self.current.clone()
+        };
 
         if password.is_empty() {
             return;
@@ -286,7 +334,7 @@ impl NotesApp {
         cx.notify();
 
         // Argon2 tarda unos cientos de milisegundos: fuera del hilo de la interfaz.
-        let path = self.vault_path.clone();
+        let path = self.vaults.path(&name);
         let work = cx.background_executor().spawn(async move {
             if creating {
                 Vault::create(path, password.as_bytes())
@@ -297,7 +345,7 @@ impl NotesApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             this.update_in(cx, |this, window, cx| {
-                this.finish_unlock(result, window, cx)
+                this.finish_unlock(result, name, window, cx)
             })
             .ok();
         })
@@ -307,12 +355,16 @@ impl NotesApp {
     fn finish_unlock(
         &mut self,
         result: Result<Vault, VaultError>,
+        name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match result {
             Ok(mut vault) => {
                 self.last_activity = Instant::now();
+                // Se recuerda para la próxima vez; si no se puede, no pasa nada.
+                let _ = self.vaults.remember(&name);
+                self.current = name;
                 // Con el baúl abierto, solo vale el teclado y el ratón reales.
                 synthetic_input::set_vault_open(true);
                 // Lo que lleva más de 30 días en la papelera se borra del todo.
@@ -353,8 +405,13 @@ impl NotesApp {
                     other => other.to_string(),
                 };
                 // Pantalla nueva: el campo con la contraseña fallida se descarta entero.
-                self.screen =
-                    Screen::Locked(Self::locked_screen(creating, Some(msg.into()), window, cx));
+                self.screen = Screen::Locked(Self::locked_screen(
+                    creating,
+                    self.vaults.list(),
+                    Some(msg.into()),
+                    window,
+                    cx,
+                ));
             }
         }
         cx.notify();
@@ -365,8 +422,26 @@ impl NotesApp {
         self.flush(cx);
         self.clear_clipboard();
         synthetic_input::set_vault_open(false);
-        self.screen = Screen::Locked(Self::locked_screen(false, None, window, cx));
+        self.show_lock_screen(false, window, cx);
+    }
+
+    fn show_lock_screen(&mut self, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Locked(Self::locked_screen(
+            creating,
+            self.vaults.list(),
+            None,
+            window,
+            cx,
+        ));
         cx.notify();
+    }
+
+    /// Elige otro baúl en la pantalla de bloqueo.
+    fn select_vault(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.screen, Screen::Locked(l) if !l.busy) {
+            self.current = name;
+            self.show_lock_screen(false, window, cx);
+        }
     }
 
     // ---------- Cambio de contraseña ----------
@@ -1066,7 +1141,7 @@ impl NotesApp {
     ) {
         self.appearance = appearance;
         appearance.apply(window, cx);
-        if let Err(e) = appearance.save(&settings_path(&self.vault_path))
+        if let Err(e) = appearance.save(&settings_path(self.vaults.dir()))
             && let Screen::Unlocked(u) = &mut self.screen
         {
             u.status = format!("No se pudo guardar la apariencia: {e}").into();
@@ -1164,10 +1239,11 @@ impl NotesApp {
 
     fn render_locked(&self, locked: &Locked, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (heading, button) = if locked.creating {
-            ("Crea tu baúl", "Crear baúl")
-        } else {
-            ("Baúl bloqueado", "Abrir")
+        let first = locked.names.is_empty();
+        let (heading, button) = match (locked.creating, first) {
+            (true, true) => ("Crea tu baúl", "Crear baúl"),
+            (true, false) => ("Crea un baúl nuevo", "Crear baúl"),
+            (false, _) => ("Baúl bloqueado", "Abrir"),
         };
 
         let mut card = div()
@@ -1190,14 +1266,25 @@ impl NotesApp {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(heading),
-            )
-            .child(Input::new(&locked.password));
+            );
 
+        if locked.creating {
+            card = card.child(Input::new(&locked.name)).child(
+                div().text_xs().text_color(theme.muted_foreground).child(
+                    "El nombre del baúl se ve sin abrirlo: es el nombre de su archivo. Si no \
+                     quieres que se sepa de qué trata, usa uno neutro.",
+                ),
+            );
+        } else {
+            card = card.child(self.render_vault_picker(locked, cx));
+        }
+
+        card = card.child(Input::new(&locked.password));
         if locked.creating {
             card = card.child(Input::new(&locked.confirm)).child(
                 div().text_xs().text_color(theme.muted_foreground).child(
                     "Si olvidas la contraseña, las notas no se pueden recuperar. \
-                         No se guarda en ningún sitio.",
+                     No se guarda en ningún sitio.",
                 ),
             );
         }
@@ -1205,14 +1292,38 @@ impl NotesApp {
             card = card.child(div().text_sm().text_color(theme.danger).child(err.clone()));
         }
 
-        card = card.child(
-            Button::new("unlock")
-                .primary()
-                .label(button)
-                .loading(locked.busy)
-                .on_click(cx.listener(|this, _, window, cx| this.submit_password(window, cx))),
-        );
+        let submit = Button::new("unlock")
+            .primary()
+            .label(button)
+            .loading(locked.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.submit_password(window, cx)));
+        card = if locked.creating && !first {
+            // Crear otro baúl se puede cancelar y volver a los que ya hay.
+            card.child(
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("cancel-new-vault")
+                            .ghost()
+                            .label("Cancelar")
+                            .disabled(locked.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_lock_screen(false, window, cx)
+                            })),
+                    )
+                    .child(submit),
+            )
+        } else {
+            card.child(submit)
+        };
 
+        let footer = if locked.creating {
+            self.vaults.dir().display().to_string()
+        } else {
+            self.vaults.path(&self.current).display().to_string()
+        };
         div()
             .v_flex()
             .size_full()
@@ -1225,8 +1336,46 @@ impl NotesApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(self.vault_path.display().to_string()),
+                    .child(footer),
             )
+            .into_any_element()
+    }
+
+    /// Desplegable para elegir el baúl, con la opción de crear uno nuevo.
+    fn render_vault_picker(&self, locked: &Locked, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let names = locked.names.clone();
+        let current = self.current.clone();
+        Button::new("vault-picker")
+            .outline()
+            .w_full()
+            .dropdown_caret(true)
+            .disabled(locked.busy)
+            .label(self.current.clone())
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                for name in &names {
+                    let this = this.clone();
+                    let picked = name.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(*name == current)
+                            .on_click(move |_, window, cx| {
+                                let picked = picked.clone();
+                                this.update(cx, |this, cx| this.select_vault(picked, window, cx))
+                                    .ok();
+                            }),
+                    );
+                }
+                let this = this.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Crear baúl nuevo…")
+                        .icon(Icon::new(IconName::Plus))
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.show_lock_screen(true, window, cx))
+                                .ok();
+                        }),
+                )
+            })
             .into_any_element()
     }
 
@@ -1261,7 +1410,13 @@ impl NotesApp {
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                             )
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Notas")),
+                            // El nombre del baúl abierto, para saber siempre en cuál estás.
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(self.current.clone()),
+                            ),
                     )
                     .child(
                         div()
