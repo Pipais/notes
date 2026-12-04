@@ -8,6 +8,8 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
 ## Qué hace
 
 - Notas con título y texto, que se guardan cifradas mientras escribes.
+- Varios baúles, cada uno con su contraseña: se elige cuál abrir en la pantalla de
+  bloqueo, y sale el último que abriste.
 - Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
   30 días; después se borra del todo.
 - Buscar dentro de la nota (Cmd+F).
@@ -23,6 +25,7 @@ pensada para que, aun así, no pueda leer tus notas.
 | Un programa en tu máquina (p. ej. un agente de IA) que… | ¿Puede leer tus notas? |
 |---|---|
 | lee los archivos del disco | **No.** El baúl está cifrado. |
+| lista la carpeta de la app | **Solo los nombres de tus baúles**, no lo que contienen: son los nombres de los archivos. |
 | lee la memoria de la app, sin ser administrador | **No.** El sistema se lo impide. |
 | hace capturas de pantalla o graba la pantalla | **No.** La ventana queda fuera. |
 | lee el contenido de la ventana con la accesibilidad del sistema | **No.** La app no publica nada por accesibilidad. |
@@ -155,9 +158,21 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 
 - **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
   registros que un agente sí podría leer.
-- **Cómo:** la app no escribe nada sin cifrar salvo la preferencia de modo claro u
-  oscuro (un archivo `apariencia` junto al baúl, con una sola palabra).
+- **Cómo:** la app no escribe nada sin cifrar salvo dos archivos pequeños junto a los
+  baúles: `apariencia` (modo claro u oscuro) y `ultimo-baul` (el nombre del último baúl
+  abierto, para que salga elegido al volver).
 - **Coste:** no hay editores externos ni exportación sin cifrar.
+
+### 11. Los nombres de los baúles se ven
+
+- **Qué se acepta:** cada baúl es un archivo que se llama como el baúl
+  (`Trabajo.vault`), así que su nombre, y cuántos baúles tienes, se ven sin abrirlos.
+  Su contenido, no.
+- **Por qué:** para poder elegir el baúl por su nombre en la pantalla de bloqueo. La
+  alternativa, archivos con nombres genéricos y el nombre real cifrado dentro, obligaría
+  a recordar cuál es "Baúl 1" y cuál "Baúl 2".
+- **Cómo se compensa:** al crear un baúl, la app avisa de que el nombre se ve sin
+  abrirlo, para que uses uno neutro si importa.
 
 ### Excepciones para desarrollo
 

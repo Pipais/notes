@@ -7,8 +7,8 @@ y Linux queda al final, en "Más adelante".
 
 ## Organización
 
-- **Varios baúles.** Crear otros baúles y elegir cuál abrir desde la pantalla de
-  bloqueo. Cada uno con su propia contraseña.
+- **Renombrar y eliminar baúles.** Hoy se pueden crear y elegir, pero no cambiarles el
+  nombre ni borrarlos desde la app.
 
 ## Archivos y compartir
 

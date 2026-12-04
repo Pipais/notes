@@ -518,12 +518,18 @@ mod tests {
     fn file_contains_no_plaintext() {
         let dir = tempfile::tempdir().unwrap();
         let path = tmp_vault(&dir);
-        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        // Marcadores largos: uno corto (como "pw") aparece a veces por azar en los bytes
+        // cifrados y el test fallaría sin motivo.
+        let mut v = Vault::create_with_params(&path, b"MARCADOR_CONTRASENA", fast()).unwrap();
         v.add("MARCADOR_TITULO".into(), "MARCADOR_CUERPO".into())
             .unwrap();
         v.save().unwrap();
         let bytes = fs::read(&path).unwrap();
-        for needle in [&b"MARCADOR_TITULO"[..], b"MARCADOR_CUERPO", b"pw"] {
+        for needle in [
+            &b"MARCADOR_TITULO"[..],
+            b"MARCADOR_CUERPO",
+            b"MARCADOR_CONTRASENA",
+        ] {
             assert!(!bytes.windows(needle.len()).any(|w| w == needle));
         }
     }
