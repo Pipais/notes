@@ -49,7 +49,6 @@ struct Unlocked {
     vault: Vault,
     editor: Option<Editor>,
     status: SharedString,
-    confirm_delete: bool,
     pending_save: Option<Task<()>>,
     /// Si está abierto, el formulario ocupa el panel principal en lugar del editor.
     password_form: Option<PasswordForm>,
@@ -231,7 +230,6 @@ impl NotesApp {
                     vault,
                     editor: None,
                     status: "".into(),
-                    confirm_delete: false,
                     pending_save: None,
                     password_form: None,
                 }));
@@ -295,7 +293,6 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        u.confirm_delete = false;
         u.password_form = Some(PasswordForm {
             current,
             new,
@@ -480,7 +477,6 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        u.confirm_delete = false;
         u.editor = Some(Editor {
             id,
             title,
@@ -590,13 +586,6 @@ impl NotesApp {
         }
     }
 
-    fn cancel_delete(&mut self, cx: &mut Context<Self>) {
-        if let Screen::Unlocked(u) = &mut self.screen {
-            u.confirm_delete = false;
-            cx.notify();
-        }
-    }
-
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
@@ -604,15 +593,9 @@ impl NotesApp {
         let Some(editor) = &u.editor else {
             return;
         };
-        if !u.confirm_delete {
-            u.confirm_delete = true;
-            cx.notify();
-            return;
-        }
         let id = editor.id;
         u.editor = None;
         u.pending_save = None;
-        u.confirm_delete = false;
         let result = u.vault.delete(id).and_then(|()| u.vault.save());
         u.status = match result {
             Ok(()) => "Nota eliminada".into(),
@@ -754,7 +737,9 @@ impl NotesApp {
                             .tab_stop(false)
                             .ghost()
                             .small()
-                            .label("+ Nueva")
+                            .icon(Icon::new(IconName::SquarePen))
+                            .tooltip("Nueva nota")
+                            .accessibility_label("Nueva nota")
                             .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
                     ),
             )
@@ -825,39 +810,9 @@ impl NotesApp {
             .into_any_element()
     }
 
-    /// Menú ⋯ con las opciones de la nota. Al pedir eliminarla, se sustituye por la
-    /// confirmación.
-    fn render_note_actions(&self, u: &Unlocked, cx: &mut Context<Self>) -> AnyElement {
+    /// Menú ⋯ con las opciones de la nota.
+    fn render_note_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        if u.confirm_delete {
-            return div()
-                .h_flex()
-                .gap_2()
-                .items_center()
-                .text_sm()
-                .child("¿Eliminar esta nota?")
-                .child(
-                    Button::new("cancel-delete")
-                        .tab_stop(false)
-                        .ghost()
-                        .small()
-                        .label("Cancelar")
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_delete(cx))),
-                )
-                .child(
-                    Button::new("confirm-delete")
-                        .tab_stop(false)
-                        .danger()
-                        .small()
-                        .icon(Icon::new(IconName::Trash))
-                        .label("Eliminar")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.delete_current(window, cx)),
-                        ),
-                )
-                .into_any_element();
-        }
-
         let this = cx.entity().downgrade();
         Button::new("note-menu")
             .tab_stop(false)
@@ -899,7 +854,7 @@ impl NotesApp {
                         .gap_2()
                         .h(px(44.))
                         .px_3()
-                        .child(self.render_note_actions(u, cx)),
+                        .child(self.render_note_actions(cx)),
                 )
                 .child(
                     div()
