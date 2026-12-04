@@ -17,6 +17,7 @@ use notes_core::{Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, V
 
 use crate::appearance::{Appearance, settings_path};
 use crate::hardening::Hardening;
+use crate::synthetic_input;
 
 /// Tiempo sin actividad tras el que el baúl se bloquea solo.
 const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
@@ -135,6 +136,18 @@ impl NotesApp {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let alive = this.update_in(cx, |this, window, cx| {
+                    // Avisar si otro programa ha intentado teclear o pulsar en la app.
+                    let ignored = synthetic_input::take_ignored();
+                    if ignored > 0
+                        && let Screen::Unlocked(u) = &mut this.screen
+                    {
+                        u.status = format!(
+                            "Se han ignorado {ignored} pulsaciones o clics que no venían de tu \
+                             teclado o tu ratón"
+                        )
+                        .into();
+                        cx.notify();
+                    }
                     if matches!(this.screen, Screen::Unlocked(_))
                         && this.last_activity.elapsed() >= AUTO_LOCK
                     {
@@ -275,6 +288,8 @@ impl NotesApp {
         match result {
             Ok(mut vault) => {
                 self.last_activity = Instant::now();
+                // Con el baúl abierto, solo vale el teclado y el ratón reales.
+                synthetic_input::set_vault_open(true);
                 // Lo que lleva más de 30 días en la papelera se borra del todo.
                 let status: SharedString = match vault.purge_trash(TRASH_MAX_AGE.as_secs()) {
                     0 => "".into(),
@@ -323,6 +338,7 @@ impl NotesApp {
     /// Guarda lo pendiente, suelta el baúl (se borra de memoria) y vuelve a pedir contraseña.
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush(cx);
+        synthetic_input::set_vault_open(false);
         self.screen = Screen::Locked(Self::locked_screen(false, None, window, cx));
         cx.notify();
     }

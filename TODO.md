@@ -7,11 +7,14 @@ y Linux queda al final, en "Más adelante".
 
 ## Seguridad (prioritario)
 
-- **Pulsaciones de teclado sintéticas** (por comprobar). Un programa con permiso de
-  Accesibilidad puede mandar teclas a la ventana aunque no esté delante (así se manejó
-  la app al probarla). Podría hacer Cmd+A y Cmd+C en una nota abierta y leer el
-  portapapeles. Habría que ver si se pueden distinguir y rechazar los eventos que no
-  vienen del teclado real.
+- **Registro de teclas (Monitorización de entrada).** Un programa con ese permiso ve todo
+  lo que se teclea, incluidas la contraseña y las notas. macOS tiene "entrada segura"
+  (`EnableSecureEventInput`), que lo impide mientras está activa; es lo que usan los
+  campos de contraseña y la "Entrada de teclado segura" de Terminal. Activarla mientras
+  la ventana de `notes` está delante.
+- **Portapapeles.** Lo que copias de una nota queda a la vista de cualquier programa.
+  Vaciarlo al cabo de unos segundos si sigue teniendo lo copiado desde la app, como
+  hacen los gestores de contraseñas.
 
 ## Organización
 
@@ -56,5 +59,6 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
 
 ## Más adelante (Windows y Linux)
 
+- Ignorar teclas y clics sintéticos con el baúl abierto (hoy solo en macOS).
 - Windows: proteger la memoria del proceso (ver "Limitaciones conocidas" en
   `AGENTS.md`).

@@ -7,6 +7,7 @@ mod assets;
 mod capture;
 mod hardening;
 mod paths;
+mod synthetic_input;
 
 use gpui_kit::*;
 
@@ -34,6 +35,10 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // Con el baúl abierto, ignorar teclas y clics sintéticos (ver synthetic_input.rs).
+            if let Some(warning) = synthetic_input::install() {
+                hardening.warnings.push(warning);
+            }
 
             // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
             cx.on_window_closed(|cx, _| cx.quit()).detach();
