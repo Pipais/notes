@@ -17,11 +17,6 @@ y Linux queda al final, en "Más adelante".
 - **Varios baúles.** Crear otros baúles y elegir cuál abrir desde la pantalla de
   bloqueo. Cada uno con su propia contraseña.
 
-## Interfaz
-
-- **Buscar una palabra dentro de la nota**, con un botón y resaltando las
-  coincidencias.
-
 ## Archivos y compartir
 
 Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de programar.

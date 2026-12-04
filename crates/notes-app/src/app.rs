@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{
-    Input, InputEvent, InputState, Position, Textarea, TextareaState,
+    Input, InputEvent, InputState, Position, Search, Textarea, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
@@ -58,6 +58,15 @@ struct Unlocked {
     pending_save: Option<Task<()>>,
     /// Si está abierto, el formulario ocupa el panel principal en lugar del editor.
     password_form: Option<PasswordForm>,
+    /// Búsqueda dentro de la nota abierta, si está activa.
+    search: Option<SearchBar>,
+}
+
+/// Barra para buscar dentro de la nota. Usa el motor de búsqueda del campo de texto
+/// (que resalta las coincidencias) con una interfaz propia, en español.
+struct SearchBar {
+    input: Entity<InputState>,
+    _subs: Vec<Subscription>,
 }
 
 struct PasswordForm {
@@ -250,6 +259,7 @@ impl NotesApp {
                     status: "".into(),
                     pending_save: None,
                     password_form: None,
+                    search: None,
                 }));
                 if let Some(id) = first {
                     self.open_note(id, window, cx);
@@ -502,6 +512,90 @@ impl NotesApp {
             dirty: false,
             _subs: subs,
         });
+        // Si se estaba buscando, la búsqueda sigue en la nota recién abierta.
+        self.run_search(cx);
+        cx.notify();
+    }
+
+    // ---------- Búsqueda en la nota ----------
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if u.password_form.is_some() || u.editor.is_none() {
+            return;
+        }
+        if let Some(search) = &u.search {
+            let input = search.input.clone();
+            input.update(cx, |s, cx| s.focus(window, cx));
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar en la nota"));
+        let subs =
+            vec![
+                cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                    InputEvent::Change => this.run_search(cx),
+                    // Enter, siguiente coincidencia; Mayús+Enter, la anterior.
+                    InputEvent::PressEnter { shift, .. } => this.step_search(!*shift, cx),
+                    _ => {}
+                }),
+            ];
+        input.update(cx, |s, cx| s.focus(window, cx));
+        u.search = Some(SearchBar { input, _subs: subs });
+        cx.notify();
+    }
+
+    /// Aplica el texto buscado al cuerpo de la nota y resalta las coincidencias.
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let (Some(search), Some(editor)) = (&u.search, &u.editor) else {
+            return;
+        };
+        let query = search.input.read(cx).value().to_string();
+        editor.body.update(cx, |s, cx| {
+            if query.is_empty() {
+                s.close_search(cx);
+            } else {
+                // Sin distinguir mayúsculas y minúsculas.
+                s.set_search_query(query, true, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn step_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let (Some(_), Some(editor)) = (&u.search, &u.editor) else {
+            return;
+        };
+        editor.body.update(cx, |s, cx| {
+            if forward {
+                s.next_search_match(cx);
+            } else {
+                s.previous_search_match(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if u.search.take().is_none() {
+            return;
+        }
+        if let Some(editor) = &u.editor {
+            editor.body.update(cx, |s, cx| {
+                s.close_search(cx);
+                s.focus(window, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -515,6 +609,12 @@ impl NotesApp {
         };
         editor.dirty = true;
         u.status = "Sin guardar…".into();
+        if u.search.is_some() {
+            self.run_search(cx);
+        }
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
         // Reemplazar la tarea anterior la cancela: solo se guarda tras una pausa al escribir.
         u.pending_save = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
@@ -866,12 +966,30 @@ impl NotesApp {
                     )
                 }),
             )
-            .when(show_note_menu, |d| d.child(self.render_note_actions(cx)));
+            .when(show_note_menu, |d| {
+                d.child(
+                    div()
+                        .h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(match &u.search {
+                            Some(search) => self.render_search_bar(u, search, cx),
+                            None => icon_button("search", IconName::Search, "Buscar en la nota")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_search(window, cx)),
+                                )
+                                .into_any_element(),
+                        })
+                        .child(self.render_note_actions(cx)),
+                )
+            });
         let main = div()
             .v_flex()
             .flex_1()
             .h_full()
             .min_w_0()
+            // Cmd+F: los campos de texto no tienen búsqueda propia y dejan subir la acción.
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.open_search(window, cx)))
             .child(toolbar)
             .child(div().flex_1().min_h_0().v_flex().child(content));
         let status_bar = div()
@@ -930,6 +1048,67 @@ impl NotesApp {
                 }
                 menu
             })
+            .into_any_element()
+    }
+
+    fn render_search_bar(
+        &self,
+        u: &Unlocked,
+        search: &SearchBar,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let query_empty = search.input.read(cx).value().is_empty();
+        let (current, total) = u
+            .editor
+            .as_ref()
+            .map(|e| {
+                let matcher = &e.body.read(cx).search_session().matcher;
+                (matcher.current(), matcher.len())
+            })
+            .unwrap_or((None, 0));
+        let label = match current {
+            _ if query_empty => String::new(),
+            Some(ix) => format!("{} de {}", ix + 1, total),
+            None => "Sin resultados".to_string(),
+        };
+        div()
+            .h_flex()
+            .gap_1()
+            .items_center()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close_search(window, cx);
+                }
+            }))
+            .child(
+                Input::new(&search.input)
+                    .small()
+                    .w(px(220.))
+                    .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
+            )
+            .child(
+                div()
+                    .min_w(px(80.))
+                    .pl_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+            .child(
+                icon_button("search-prev", IconName::ChevronUp, "Anterior")
+                    .disabled(total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_search(false, cx))),
+            )
+            .child(
+                icon_button("search-next", IconName::ChevronDown, "Siguiente")
+                    .disabled(total == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_search(true, cx))),
+            )
+            .child(
+                icon_button("search-close", IconName::Close, "Cerrar búsqueda")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+            )
             .into_any_element()
     }
 
