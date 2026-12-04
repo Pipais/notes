@@ -1,7 +1,7 @@
 //! Vista principal: pantalla de bloqueo y editor de notas.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -20,6 +20,7 @@ use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
 use crate::secure_input::SecureInput;
 use crate::synthetic_input;
+use crate::system_lock::{self, Clock};
 use crate::vaults::{self, VaultDir};
 
 /// Tiempo sin actividad tras el que el baúl se bloquea solo.
@@ -36,7 +37,8 @@ pub struct NotesApp {
     /// Nombre del baúl elegido en la pantalla de bloqueo, o del abierto.
     current: String,
     screen: Screen,
-    last_activity: Instant,
+    /// Última tecla o clic; con un reloj que cuenta el tiempo dormido (ver system_lock.rs).
+    last_activity: Clock,
     /// Avisos de seguridad (protecciones que no se pudieron aplicar).
     warnings: Vec<SharedString>,
     /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
@@ -51,6 +53,7 @@ pub struct NotesApp {
     /// Modo claro, oscuro o el del sistema.
     appearance: Appearance,
     _auto_lock: Task<()>,
+    _system_lock: Task<()>,
     _appearance_changed: Subscription,
     /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
     secure_input: SecureInput,
@@ -74,6 +77,8 @@ struct Locked {
     password: Entity<InputState>,
     confirm: Entity<InputState>,
     error: Option<SharedString>,
+    /// Por qué se bloqueó solo (suspensión, pantalla bloqueada…).
+    notice: Option<SharedString>,
     busy: bool,
     _subs: Vec<Subscription>,
 }
@@ -151,6 +156,19 @@ impl NotesApp {
             true
         });
 
+        // Bloquear en cuanto el Mac se suspende, se bloquea la pantalla o se cambia de
+        // usuario (ver system_lock.rs).
+        let events = system_lock::watch();
+        let system_lock = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(reason) = events.recv().await {
+                let alive =
+                    this.update_in(cx, |this, window, cx| this.lock_because(reason, window, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
         let auto_lock = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
@@ -210,7 +228,7 @@ impl NotesApp {
             vaults,
             current,
             screen,
-            last_activity: Instant::now(),
+            last_activity: Clock::now(),
             warnings,
             sidebar_collapsed: false,
             collapsed_folders: HashSet::new(),
@@ -218,6 +236,7 @@ impl NotesApp {
             trash_open: false,
             appearance,
             _auto_lock: auto_lock,
+            _system_lock: system_lock,
             _appearance_changed: appearance_changed,
             secure_input: SecureInput::new(),
             _activation_changed: activation_changed,
@@ -281,6 +300,7 @@ impl NotesApp {
             password,
             confirm,
             error,
+            notice: None,
             busy: false,
             _subs: subs,
         }
@@ -331,6 +351,7 @@ impl NotesApp {
 
         locked.busy = true;
         locked.error = None;
+        locked.notice = None;
         cx.notify();
 
         // Argon2 tarda unos cientos de milisegundos: fuera del hilo de la interfaz.
@@ -361,7 +382,7 @@ impl NotesApp {
     ) {
         match result {
             Ok(mut vault) => {
-                self.last_activity = Instant::now();
+                self.last_activity = Clock::now();
                 // Se recuerda para la próxima vez; si no se puede, no pasa nada.
                 let _ = self.vaults.remember(&name);
                 self.current = name;
@@ -423,6 +444,22 @@ impl NotesApp {
         self.clear_clipboard();
         synthetic_input::set_vault_open(false);
         self.show_lock_screen(false, window, cx);
+    }
+
+    /// Bloqueo pedido por el sistema: solo si el baúl está abierto, y diciendo por qué.
+    fn lock_because(
+        &mut self,
+        reason: system_lock::Reason,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.screen, Screen::Unlocked(_)) {
+            return;
+        }
+        self.lock(window, cx);
+        if let Screen::Locked(locked) = &mut self.screen {
+            locked.notice = Some(reason.message().into());
+        }
     }
 
     fn show_lock_screen(&mut self, creating: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -762,7 +799,7 @@ impl NotesApp {
     }
 
     fn on_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_activity = Instant::now();
+        self.last_activity = Clock::now();
         // Una nota de la papelera no se edita. Si su texto cambia igualmente (la
         // accesibilidad de macOS puede escribir en un campo de solo lectura), se descarta
         // volviendo a abrirla.
@@ -1286,6 +1323,14 @@ impl NotesApp {
                     "Si olvidas la contraseña, las notas no se pueden recuperar. \
                      No se guarda en ningún sitio.",
                 ),
+            );
+        }
+        if let Some(notice) = &locked.notice {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(notice.clone()),
             );
         }
         if let Some(err) = &locked.error {
@@ -2192,10 +2237,8 @@ impl Render for NotesApp {
                 }),
             )
             // Cualquier tecla o clic cuenta como actividad para el autobloqueo.
-            .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
-            .capture_any_mouse_down(
-                cx.listener(|this, _, _, _| this.last_activity = Instant::now()),
-            )
+            .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Clock::now()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.last_activity = Clock::now()))
             .children(self.warnings.iter().map(|w| {
                 div()
                     .px_4()

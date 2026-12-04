@@ -10,6 +10,7 @@ mod hardening;
 mod paths;
 mod secure_input;
 mod synthetic_input;
+mod system_lock;
 mod vaults;
 
 use gpui_kit::*;

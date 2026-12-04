@@ -43,6 +43,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        registradores de teclas).
   src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
                        teclado y el ratón reales.
+  src/system_lock.rs   Bloquear al suspender el Mac, bloquear la pantalla o cambiar de
+                       usuario; reloj del autobloqueo que cuenta el tiempo dormido.
   src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos y el
                        último abierto (`ultimo-baul`).
 ```
@@ -75,7 +77,8 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
    anterior (como `v1.vault`) y un test que lo abra.
 6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
-   `synthetic_input.rs`, `secure_input.rs`, `clipboard.rs`, autobloqueo) salvo
+   `synthetic_input.rs`, `secure_input.rs`, `clipboard.rs`, `system_lock.rs`,
+   autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
    claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
@@ -117,6 +120,11 @@ archivo temporal y bórralo al terminar.
 - La accesibilidad de macOS puede escribir en un campo de solo lectura: `set_readonly`
   no protege datos por sí solo (ver cómo lo trata `on_edit` con la papelera).
 - Para probar la migración de formato, abre una copia de `tests/fixtures/v1.vault`.
+- El bloqueo al suspender o al bloquear la pantalla solo se puede probar de verdad
+  haciéndolo: pídeselo al usuario. `pmset -g log` da la hora exacta a la que el Mac
+  entró en suspensión, para comprobar que el baúl se bloqueó antes.
+- Para medir tiempos de inactividad no uses `Instant`: en macOS no cuenta el tiempo
+  dormido. Usa `system_lock::Clock`.
 - El usuario puede tener su propia instancia de `notes` abierta: cierra solo la tuya,
   por su PID. No uses `pkill`.
 
@@ -139,8 +147,8 @@ archivo temporal y bórralo al terminar.
 - Con el baúl abierto no funciona nada que teclee o pulse por el usuario (gestores de
   contraseñas, expansores de texto, Control Universal, control remoto). Un teclado o
   ratón virtual instalado como extensión del sistema sí pasa el filtro.
-- El filtro de entrada sintética, la entrada segura y el portapapeles protegido solo
-  existen en macOS. Fuera de macOS, copiar desde la app no hace nada.
+- El filtro de entrada sintética, la entrada segura, el portapapeles protegido y el
+  bloqueo al suspender o al bloquear la pantalla solo existen en macOS. Fuera de macOS, copiar desde la app no hace nada.
 - Copiar y cortar no los atienden los campos de texto: la raíz de la ventana intercepta
   las acciones `Copy` y `Cut` (`capture_action`) y copia con `clipboard.rs`. Si añades
   un campo de texto nuevo, inclúyelo en `focused_selection` para que se pueda copiar.
