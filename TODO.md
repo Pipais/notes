@@ -5,12 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
-## Seguridad (prioritario)
-
-- **Portapapeles.** Lo que copias de una nota queda a la vista de cualquier programa.
-  Vaciarlo al cabo de unos segundos si sigue teniendo lo copiado desde la app, como
-  hacen los gestores de contraseñas.
-
 ## Organización
 
 - **Varios baúles.** Crear otros baúles y elegir cuál abrir desde la pantalla de
@@ -54,7 +48,8 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
 
 ## Más adelante (Windows y Linux)
 
-- Ignorar teclas y clics sintéticos con el baúl abierto, y entrada segura contra
-  registradores de teclas (hoy solo en macOS).
+- Ignorar teclas y clics sintéticos con el baúl abierto, entrada segura contra
+  registradores de teclas y portapapeles protegido (hoy solo en macOS; fuera de macOS
+  copiar desde la app no hace nada).
 - Windows: proteger la memoria del proceso (ver "Limitaciones conocidas" en
   `AGENTS.md`).

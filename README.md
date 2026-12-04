@@ -28,7 +28,7 @@ pensada para que, aun así, no pueda leer tus notas.
 | lee el contenido de la ventana con la accesibilidad del sistema | **No.** La app no publica nada por accesibilidad. |
 | manda teclas o clics a la ventana (p. ej. Cmd+A y Cmd+C) | **No**, con el baúl abierto: se ignoran. |
 | controla la terminal en la que trabaja | **No.** `notes` tiene ventana propia. |
-| lee el portapapeles | **Sí, lo que copies tú.** Pendiente: vaciarlo al cabo de unos segundos. |
+| lee el portapapeles | **Solo durante un minuto** lo que copies tú; luego se borra. No viaja a tus otros dispositivos. |
 | registra lo que tecleas (permiso de Monitorización de entrada) | **No**, mientras `notes` está delante: la entrada segura de macOS se lo impide. |
 | instala un teclado o ratón virtual como extensión del sistema | **Sí**: llega como si fuera real. Exige que lo apruebes al instalarlo. |
 | tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. |
@@ -113,7 +113,26 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **No cubre:** un registrador instalado como controlador o extensión del sistema, ni
   root.
 
-### 7. Bloqueo automático
+### 7. Lo que copias no se queda en el portapapeles
+
+- **Qué protege:** lo que copias de una nota. El portapapeles es común a todo el sistema:
+  cualquier programa puede leerlo sin pedir ningún permiso. Sin más, el texto copiado se
+  quedaría ahí indefinidamente, se guardaría en los gestores de historial del
+  portapapeles y, con el portapapeles universal, viajaría a tu iPhone o tu iPad.
+- **Cómo:** la app hace la copia ella misma, en lugar de dejársela a los campos de texto:
+  - la marca como solo de este Mac, para que no salga hacia tus otros dispositivos;
+  - la marca como confidencial y temporal (el convenio de nspasteboard.org), para que
+    los gestores de historial que lo respetan (Raycast, Alfred, Maccy, Paste…) no la
+    guarden;
+  - la borra al cabo de un minuto, al bloquear y al cerrar la app, pero solo si el
+    portapapeles sigue teniendo lo que copiaste de `notes`: si has copiado otra cosa
+    después, no se toca.
+- **Coste:** tienes un minuto para pegar; después hay que volver a copiar. Lo copiado no
+  llega a tus otros dispositivos.
+- **No cubre:** un programa que lea el portapapeles durante ese minuto, ni un gestor de
+  historial que no respete el convenio.
+
+### 8. Bloqueo automático
 
 - **Qué protege:** el baúl abierto y olvidado. Mientras está abierto, las notas están en
   memoria y root podría leerlas.
@@ -122,7 +141,7 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   pueden borrar; por eso importa que nadie más pueda leer esa memoria, punto 2.)
 - **Coste:** hay que volver a escribir la contraseña.
 
-### 8. Cambiar la contraseña invalida la anterior de verdad
+### 9. Cambiar la contraseña invalida la anterior de verdad
 
 - **Qué protege:** el caso en que la contraseña se ha filtrado. Si solo se cambiara la
   forma de abrir la clave, quien conociera la antigua y tuviera una copia vieja del baúl
@@ -132,7 +151,7 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Coste:** ninguno. Las copias de seguridad que hayas hecho tú (p. ej. Time Machine)
   siguen abriéndose con la contraseña anterior.
 
-### 9. El texto en claro nunca toca el disco
+### 10. El texto en claro nunca toca el disco
 
 - **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
   registros que un agente sí podría leer.

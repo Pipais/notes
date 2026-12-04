@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{
-    Input, InputEvent, InputState, Position, Search, Textarea, TextareaState,
+    Backspace, Copy as CopyAction, Cut as CutAction, Input, InputEvent, InputState, Position,
+    Search, Textarea, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
@@ -16,6 +17,7 @@ use gpui_kit::*;
 use notes_core::{Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, Vault, Zeroizing};
 
 use crate::appearance::{Appearance, settings_path};
+use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
 use crate::secure_input::SecureInput;
 use crate::synthetic_input;
@@ -50,6 +52,9 @@ pub struct NotesApp {
     /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
     secure_input: SecureInput,
     _activation_changed: Subscription,
+    /// Lo último copiado desde la app y la tarea que lo borrará (ver clipboard.rs).
+    copied: Option<Copied>,
+    _clipboard_clear: Option<Task<()>>,
 }
 
 enum Screen {
@@ -131,7 +136,10 @@ impl NotesApp {
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| this.flush(cx));
+                this.update(cx, |this, cx| {
+                    this.flush(cx);
+                    this.clear_clipboard();
+                });
             }
             true
         });
@@ -198,6 +206,8 @@ impl NotesApp {
             _appearance_changed: appearance_changed,
             secure_input: SecureInput::new(),
             _activation_changed: activation_changed,
+            copied: None,
+            _clipboard_clear: None,
         }
     }
 
@@ -353,6 +363,7 @@ impl NotesApp {
     /// Guarda lo pendiente, suelta el baúl (se borra de memoria) y vuelve a pedir contraseña.
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush(cx);
+        self.clear_clipboard();
         synthetic_input::set_vault_open(false);
         self.screen = Screen::Locked(Self::locked_screen(false, None, window, cx));
         cx.notify();
@@ -1061,6 +1072,77 @@ impl NotesApp {
             u.status = format!("No se pudo guardar la apariencia: {e}").into();
         }
         cx.notify();
+    }
+
+    // ---------- Portapapeles ----------
+
+    /// Copia (o corta) lo seleccionado en el campo con el foco con las protecciones de
+    /// `clipboard.rs`, en lugar de dejar que el campo lo escriba en el portapapeles sin más.
+    fn copy_selection(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Siempre se intercepta: nada de la app llega al portapapeles por otro camino.
+        cx.stop_propagation();
+        let Some(text) = self.focused_selection(window, cx) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let Some(copied) = clipboard::copy(&text) else {
+            u.status = "No se pudo copiar".into();
+            cx.notify();
+            return;
+        };
+        u.status = format!(
+            "Copiado. Se borrará del portapapeles en {} segundos",
+            clipboard::CLEAR_AFTER.as_secs()
+        )
+        .into();
+        self.copied = Some(copied);
+        // Reemplazar la tarea anterior la cancela: cuenta desde la última copia.
+        self._clipboard_clear = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(clipboard::CLEAR_AFTER).await;
+            this.update(cx, |this, _| this.clear_clipboard()).ok();
+        }));
+        if cut {
+            // Borrar la selección como lo haría el propio campo.
+            window.dispatch_action(Box::new(Backspace), cx);
+        }
+        cx.notify();
+    }
+
+    /// Texto seleccionado en el campo con el foco, si es uno de los de la nota.
+    fn focused_selection(&self, window: &Window, cx: &App) -> Option<Zeroizing<String>> {
+        let Screen::Unlocked(u) = &self.screen else {
+            return None;
+        };
+        let inputs = [
+            u.editor.as_ref().map(|e| &e.title),
+            u.search.as_ref().map(|s| &s.input),
+            u.renaming.as_ref().map(|r| &r.input),
+        ];
+        for input in inputs.into_iter().flatten() {
+            let state = input.read(cx);
+            if state.focus_handle(cx).is_focused(window) {
+                return Some(Zeroizing::new(state.selected_text().to_string()));
+            }
+        }
+        let body = &u.editor.as_ref()?.body;
+        let state = body.read(cx);
+        state
+            .focus_handle(cx)
+            .is_focused(window)
+            .then(|| Zeroizing::new(state.selected_text().to_string()))
+    }
+
+    /// Borra el portapapeles si sigue teniendo lo que se copió desde la app.
+    fn clear_clipboard(&mut self) {
+        self._clipboard_clear = None;
+        if let Some(copied) = self.copied.take() {
+            clipboard::clear_if_unchanged(copied);
+        }
     }
 
     fn update_secure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1945,6 +2027,15 @@ impl Render for NotesApp {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            // Copiar y cortar pasan por clipboard.rs antes de que los campos los atiendan.
+            .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
+                this.copy_selection(false, window, cx)
+            }))
+            .capture_action(
+                cx.listener(|this, _: &CutAction, window, cx| {
+                    this.copy_selection(true, window, cx)
+                }),
+            )
             // Cualquier tecla o clic cuenta como actividad para el autobloqueo.
             .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Instant::now()))
             .capture_any_mouse_down(
