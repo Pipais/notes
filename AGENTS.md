@@ -9,6 +9,11 @@ programa con acceso a la máquina del usuario, como un agente de IA, no pueda le
 notas**. Cada cambio de seguridad se evalúa contra ese objetivo. El modelo de amenazas
 completo está en el `README.md`; léelo antes de tocar `notes-core` o las protecciones.
 
+**Por ahora solo se desarrolla y se prueba la versión de macOS.** No hace falta
+implementar ni probar lo específico de Windows o Linux, pero tampoco hay que romper lo
+que ya existe: el código de esas plataformas debe seguir compilando. La lista de trabajo
+está en `TODO.md`.
+
 ## Estructura
 
 ```
