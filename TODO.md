@@ -20,7 +20,6 @@ y Linux queda al final, en "Más adelante".
 ## Interfaz
 
 - **Modo oscuro y modo claro**, con opción de seguir al sistema.
-- **Botón para colapsar la barra lateral.**
 - **Buscar una palabra dentro de la nota**, con un botón y resaltando las
   coincidencias.
 
