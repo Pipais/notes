@@ -17,6 +17,7 @@ use notes_core::{Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, V
 
 use crate::appearance::{Appearance, settings_path};
 use crate::hardening::Hardening;
+use crate::secure_input::SecureInput;
 use crate::synthetic_input;
 
 /// Tiempo sin actividad tras el que el baúl se bloquea solo.
@@ -46,6 +47,9 @@ pub struct NotesApp {
     appearance: Appearance,
     _auto_lock: Task<()>,
     _appearance_changed: Subscription,
+    /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
+    secure_input: SecureInput,
+    _activation_changed: Subscription,
 }
 
 enum Screen {
@@ -169,6 +173,15 @@ impl NotesApp {
             }
         });
 
+        // Entrada segura solo mientras la ventana está delante: en segundo plano estropearía
+        // las apps que escuchan el teclado en todo el sistema.
+        let activation_changed = cx.observe_window_activation(window, |this, window, cx| {
+            this.update_secure_input(window, cx);
+        });
+        cx.defer_in(window, |this, window, cx| {
+            this.update_secure_input(window, cx)
+        });
+
         let creating = !vault_path.exists();
         let screen = Screen::Locked(Self::locked_screen(creating, None, window, cx));
         Self {
@@ -183,6 +196,8 @@ impl NotesApp {
             appearance,
             _auto_lock: auto_lock,
             _appearance_changed: appearance_changed,
+            secure_input: SecureInput::new(),
+            _activation_changed: activation_changed,
         }
     }
 
@@ -1046,6 +1061,16 @@ impl NotesApp {
             u.status = format!("No se pudo guardar la apariencia: {e}").into();
         }
         cx.notify();
+    }
+
+    fn update_secure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(warning) = self.secure_input.set(window.is_window_active()) {
+            let warning: SharedString = warning.into();
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+                cx.notify();
+            }
+        }
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

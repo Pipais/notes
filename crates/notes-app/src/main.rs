@@ -7,6 +7,7 @@ mod assets;
 mod capture;
 mod hardening;
 mod paths;
+mod secure_input;
 mod synthetic_input;
 
 use gpui_kit::*;
