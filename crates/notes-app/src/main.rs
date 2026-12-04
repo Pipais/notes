@@ -1,5 +1,6 @@
 //! `notes`: notas cifradas que ni un agente de IA con acceso a tu máquina puede leer.
 
+mod accessibility;
 mod app;
 mod appearance;
 mod assets;
@@ -11,7 +12,14 @@ use gpui_kit::*;
 
 fn main() {
     // Lo primero, antes de que exista ningún secreto en memoria.
-    let hardening = hardening::harden_process();
+    let mut hardening = hardening::harden_process();
+    if accessibility::allowed() {
+        hardening.warnings.push(
+            "Accesibilidad activada (NOTES_ALLOW_ACCESSIBILITY, solo desarrollo): otros \
+             programas pueden leer las notas"
+                .into(),
+        );
+    }
 
     let vault_path = match paths::vault_path() {
         Ok(p) => p,
@@ -21,7 +29,8 @@ fn main() {
         }
     };
 
-    gpui_kit::application()
+    // Sin accesibilidad, para que otros programas no lean las notas (ver accessibility.rs).
+    accessibility::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);

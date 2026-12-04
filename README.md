@@ -21,7 +21,7 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
 | lee archivos del disco | **No.** El baúl está cifrado. |
 | lee la memoria de la app mientras está abierta, sin ser administrador | **No**, gracias a las protecciones del sistema operativo. |
 | hace capturas de pantalla (macOS, Windows) | **No.** La ventana queda excluida. |
-| usa la accesibilidad de macOS, como los agentes que controlan el ordenador | **Hoy sí, con el baúl abierto**: puede leer la nota abierta. Pendiente de arreglar (ver `TODO.md`). |
+| usa la accesibilidad de macOS, como los agentes que controlan el ordenador | **No.** La app no publica su contenido por accesibilidad. El precio: VoiceOver no puede usarla. |
 | controla la terminal en la que trabaja | **No.** `notes` tiene ventana propia. |
 | tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. Cierra el baúl cuando no lo uses. |
 
