@@ -7,7 +7,9 @@ Guía para agentes de IA (y personas) que trabajen en este repositorio.
 Una app de escritorio de notas (macOS, Windows, Linux) cuyo único propósito es que **un
 programa con acceso a la máquina del usuario, como un agente de IA, no pueda leer las
 notas**. Cada cambio de seguridad se evalúa contra ese objetivo. El modelo de amenazas
-completo está en el `README.md`; léelo antes de tocar `notes-core` o las protecciones.
+completo y el porqué de cada protección están en el `README.md` ("Qué protege y qué no"
+y "Decisiones de seguridad"); léelo antes de tocar `notes-core` o las protecciones. Si
+añades o cambias una protección, explícala ahí: qué protege, cómo y qué cuesta.
 
 **Por ahora solo se desarrolla y se prueba la versión de macOS.** No hace falta
 implementar ni probar lo específico de Windows o Linux, pero tampoco hay que romper lo
@@ -35,6 +37,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/hardening.rs     Sin volcados de memoria, sin depurador.
   src/capture.rs       Excluir la ventana de capturas de pantalla.
   src/paths.rs         Ubicación del baúl por sistema operativo.
+  src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
+                       teclado y el ratón reales.
 ```
 
 ## Comandos
@@ -65,7 +69,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
    anterior (como `v1.vault`) y un test que lo abra.
 6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
-   autobloqueo) salvo
+   `synthetic_input.rs`, autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
    claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
@@ -78,6 +82,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
 | `NOTES_ALLOW_CAPTURE=1` | La ventana sí aparece en capturas (para probar la interfaz) | solo debug |
 | `NOTES_ALLOW_DEBUGGER=1` | Permite adjuntar un depurador | solo debug |
 | `NOTES_ALLOW_ACCESSIBILITY=1` | Activa la accesibilidad (para manejar la app con herramientas que la usan) | solo debug |
+| `NOTES_ALLOW_SYNTHETIC_INPUT=1` | Acepta teclas y clics sintéticos con el baúl abierto | solo debug |
 
 **Nunca uses el baúl real del usuario para probar.** Usa siempre `NOTES_VAULT` con un
 archivo temporal y bórralo al terminar.
@@ -90,9 +95,13 @@ archivo temporal y bórralo al terminar.
   de `CGEvent`. Las pulsaciones de teclado con `keystroke` sí funcionan.
 - Los botones de la vista desbloqueada tienen `tab_stop(false)`: con el teclado, el foco
   no debe poder caer en "Eliminar" mientras se escribe.
-- La app no tiene accesibilidad. Para manejarla con herramientas que la usan (p. ej.
-  `orca computer get-app-state`) lánzala con `NOTES_ALLOW_ACCESSIBILITY=1`: salen los
-  botones y campos con su etiqueta, pero no las filas de la barra lateral. Esas se
+- La app no tiene accesibilidad y, con el baúl abierto, ignora las teclas y los clics
+  sintéticos. Para manejarla con herramientas automáticas (p. ej. `orca computer`)
+  lánzala con `NOTES_ALLOW_ACCESSIBILITY=1` y `NOTES_ALLOW_SYNTHETIC_INPUT=1`. Con la
+  accesibilidad, `get-app-state` muestra los botones y campos con su etiqueta, pero no
+  las filas de la barra lateral. La pantalla de bloqueo acepta teclas sintéticas siempre.
+- Para comprobar que una protección funciona, pruébala sin las variables: lo que tiene
+  que fallar, debe fallar. Esas se
   pulsan por coordenadas, en puntos (la mitad de los píxeles de una captura a 2x).
 - Un elemento con `invisible()` no recibe clics, ni de ratón ni por accesibilidad. Para
   controles que solo se ven al pasar el ratón, usa `opacity(0.)` con `group_hover`.
@@ -118,3 +127,7 @@ archivo temporal y bórralo al terminar.
 - Linux X11 no permite excluir la ventana de capturas; la app lo avisa.
 - La app se crea sin accesibilidad para no exponer las notas, así que VoiceOver y los
   demás lectores de pantalla no pueden usarla.
+- Con el baúl abierto no funciona nada que teclee o pulse por el usuario (gestores de
+  contraseñas, expansores de texto, Control Universal, control remoto). Un teclado o
+  ratón virtual instalado como extensión del sistema sí pasa el filtro.
+- El filtro de entrada sintética solo existe en macOS.

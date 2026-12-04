@@ -16,28 +16,131 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
 
 ## Qué protege y qué no
 
+Un agente de IA que controla tu ordenador puede leer tus archivos, hacer capturas de
+pantalla, leer el contenido de las ventanas y pulsar y teclear por ti. `notes` está
+pensada para que, aun así, no pueda leer tus notas.
+
 | Un programa en tu máquina (p. ej. un agente de IA) que… | ¿Puede leer tus notas? |
 |---|---|
-| lee archivos del disco | **No.** El baúl está cifrado. |
-| lee la memoria de la app mientras está abierta, sin ser administrador | **No**, gracias a las protecciones del sistema operativo. |
-| hace capturas de pantalla (macOS, Windows) | **No.** La ventana queda excluida. |
-| usa la accesibilidad de macOS, como los agentes que controlan el ordenador | **No.** La app no publica su contenido por accesibilidad. El precio: VoiceOver no puede usarla. |
+| lee los archivos del disco | **No.** El baúl está cifrado. |
+| lee la memoria de la app, sin ser administrador | **No.** El sistema se lo impide. |
+| hace capturas de pantalla o graba la pantalla | **No.** La ventana queda fuera. |
+| lee el contenido de la ventana con la accesibilidad del sistema | **No.** La app no publica nada por accesibilidad. |
+| manda teclas o clics a la ventana (p. ej. Cmd+A y Cmd+C) | **No**, con el baúl abierto: se ignoran. |
 | controla la terminal en la que trabaja | **No.** `notes` tiene ventana propia. |
-| tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. Cierra el baúl cuando no lo uses. |
+| lee el portapapeles | **Sí, lo que copies tú.** Pendiente: vaciarlo al cabo de unos segundos. |
+| registra lo que tecleas (permiso de Monitorización de entrada) | **Sí**: ve lo que escribes, contraseña incluida. Pendiente de proteger. |
+| instala un teclado o ratón virtual como extensión del sistema | **Sí**: llega como si fuera real. Exige que lo apruebes al instalarlo. |
+| tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. |
+
+Con el baúl **bloqueado**, lo único que hay en tu ordenador es el archivo cifrado: sin la
+contraseña no se puede leer, tenga los permisos que tenga quien lo intente. Bloquéalo
+cuando no lo uses; la app lo hace sola tras 5 minutos sin actividad.
+
+## Decisiones de seguridad
+
+Cada protección cierra una forma concreta de leer tus notas. Algunas tienen un coste que
+se acepta a propósito: el único objetivo de la app es que otro programa no pueda leerlas.
+
+### 1. Todo cifrado en el disco
+
+- **Qué protege:** el archivo del baúl. Es lo primero que vería un agente que lee tus
+  archivos, tus copias de seguridad o tu nube.
+- **Cómo:** la contraseña se convierte en una clave con Argon2id y todo el contenido
+  (notas, títulos y carpetas) se cifra junto con XChaCha20-Poly1305, con relleno para no
+  revelar cuánto has escrito. Detalles en [Criptografía](#criptografía).
+- **Coste:** si olvidas la contraseña, las notas no se pueden recuperar. No se guarda en
+  ningún sitio.
+
+### 2. La memoria de la app, cerrada a otros programas
+
+- **Qué protege:** las notas descifradas mientras el baúl está abierto, que viven en la
+  memoria de la app.
+- **Cómo:** la app impide que se le adjunte un depurador y que el sistema guarde
+  volcados de su memoria. Así otro programa del mismo usuario no puede leerla.
+- **Coste:** ninguno en el uso normal. No detiene a root/administrador; nada puede.
+
+### 3. Fuera de las capturas de pantalla
+
+- **Qué protege:** lo que se ve en la ventana. Los agentes que controlan el ordenador
+  "miran" la pantalla haciendo capturas continuas.
+- **Cómo:** la ventana se excluye de capturas y grabaciones; en ellas sale vacía.
+- **Coste:** tampoco puedes capturar ni compartir la ventana tú.
+
+### 4. Sin accesibilidad
+
+- **Qué protege:** el texto de la ventana. Las APIs de accesibilidad del sistema dejan a
+  otro programa leer y escribir los campos de texto aunque la ventana no salga en las
+  capturas. Es justo el permiso que piden los agentes que controlan el ordenador. Se
+  comprobó: con la accesibilidad activa, se podía leer y modificar la nota abierta.
+- **Cómo:** la app se crea sin accesibilidad. Por esa vía solo se ve el marco de la
+  ventana (título y botones de cerrar, minimizar y ampliar).
+- **Coste:** VoiceOver y los demás lectores de pantalla no pueden usar la app.
+
+### 5. Solo el teclado y el ratón reales, con el baúl abierto
+
+- **Qué protege:** que otro programa use la app por ti. Con el mismo permiso de
+  accesibilidad, un programa puede mandar teclas y clics a la ventana sin que se note:
+  pulsar en una nota, hacer Cmd+A y Cmd+C y leer el portapapeles, o eliminar notas. Se
+  comprobó que funcionaba aunque la app no tuviera accesibilidad.
+- **Cómo:** el sistema marca cada evento con el programa que lo generó; los del teclado y
+  el ratón reales vienen del hardware. Con el baúl abierto, la app ignora las teclas y los
+  clics que no vienen del hardware y lo avisa en la barra de estado.
+- **Por qué no en la pantalla de bloqueo:** ahí se permiten, para que un gestor de
+  contraseñas pueda escribir la tuya. No dan ventaja a un atacante: el archivo cifrado ya
+  está en el disco y, con la contraseña, podría descifrarlo sin la app.
+- **Coste:** con el baúl abierto no funciona nada que teclee o pulse por ti: gestores de
+  contraseñas que escriben solos, expansores de texto, Keyboard Maestro, Control
+  Universal, compartir pantalla o control remoto. Karabiner y los teclados y ratones
+  físicos sí funcionan.
+- **No cubre:** un teclado o ratón virtual instalado como extensión del sistema, que
+  llega como hardware. Instalarlo exige tu aprobación.
+
+### 6. Bloqueo automático
+
+- **Qué protege:** el baúl abierto y olvidado. Mientras está abierto, las notas están en
+  memoria y root podría leerlas.
+- **Cómo:** se bloquea tras 5 minutos sin actividad. Al bloquear, el baúl y sus claves se
+  borran de la memoria. (Los campos de texto de la interfaz guardan copias que no se
+  pueden borrar; por eso importa que nadie más pueda leer esa memoria, punto 2.)
+- **Coste:** hay que volver a escribir la contraseña.
+
+### 7. Cambiar la contraseña invalida la anterior de verdad
+
+- **Qué protege:** el caso en que la contraseña se ha filtrado. Si solo se cambiara la
+  forma de abrir la clave, quien conociera la antigua y tuviera una copia vieja del baúl
+  seguiría pudiendo leer las versiones nuevas.
+- **Cómo:** al cambiarla se genera una clave maestra nueva, se vuelve a cifrar todo y se
+  reemplaza la copia `.bak`, que se abría con la anterior.
+- **Coste:** ninguno. Las copias de seguridad que hayas hecho tú (p. ej. Time Machine)
+  siguen abriéndose con la contraseña anterior.
+
+### 8. El texto en claro nunca toca el disco
+
+- **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
+  registros que un agente sí podría leer.
+- **Cómo:** la app no escribe nada sin cifrar salvo la preferencia de modo claro u
+  oscuro (un archivo `apariencia` junto al baúl, con una sola palabra).
+- **Coste:** no hay editores externos ni exportación sin cifrar.
+
+### Excepciones para desarrollo
+
+Para probar la interfaz con herramientas automáticas, algunas protecciones se pueden
+desactivar con variables de entorno (`NOTES_ALLOW_CAPTURE`, `NOTES_ALLOW_ACCESSIBILITY`,
+`NOTES_ALLOW_SYNTHETIC_INPUT`, `NOTES_ALLOW_DEBUGGER`). Solo existen en builds de
+desarrollo: una versión publicada las ignora. Cuando alguna está activa, la app lo avisa
+con una franja amarilla.
 
 ## Criptografía
 
 - Contraseña → clave con **Argon2id** (64 MiB, 3 pasadas).
 - Esa clave protege una clave maestra aleatoria de 256 bits. Al cambiar la contraseña se
-  genera una clave maestra nueva y se reemplaza la copia `.bak`, así que la contraseña
-  anterior no sirve para descifrar el baúl a partir de ese momento.
+  genera una clave maestra nueva y se reemplaza la copia `.bak`.
 - Todas las notas y carpetas, títulos y nombres incluidos, se cifran juntas con
   **XChaCha20-Poly1305**. La cabecera está autenticada y el contenido se rellena en
   bloques de 4 KiB, para no revelar cuánto has escrito.
 - Formato del archivo en su versión 2. Los baúles de la versión 1 se siguen abriendo y
   pasan a la 2 al guardar.
-- Lo único que se guarda sin cifrar es la preferencia de modo claro u oscuro (un archivo
-  `apariencia` junto al baúl, con una sola palabra).
 - Solo librerías de [RustCrypto](https://github.com/RustCrypto); nada de criptografía propia.
 
 ## Estructura
