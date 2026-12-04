@@ -28,6 +28,7 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
   tests/fixtures/      `v1.vault`: baúl real de la versión 1 del formato (contraseña
                        `prueba-v1`), para comprobar que se sigue abriendo. No lo regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
+  src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
   src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
   src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
@@ -63,7 +64,8 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    lectura de versiones anteriores. Un usuario nunca debe perder un baúl por actualizar.
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
    anterior (como `v1.vault`) y un test que lo abra.
-6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, autobloqueo) salvo
+6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
+   autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
    claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
@@ -75,6 +77,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
 | `NOTES_VAULT=<ruta>` | Usa ese archivo de baúl en lugar del predeterminado | todas |
 | `NOTES_ALLOW_CAPTURE=1` | La ventana sí aparece en capturas (para probar la interfaz) | solo debug |
 | `NOTES_ALLOW_DEBUGGER=1` | Permite adjuntar un depurador | solo debug |
+| `NOTES_ALLOW_ACCESSIBILITY=1` | Activa la accesibilidad (para manejar la app con herramientas que la usan) | solo debug |
 
 **Nunca uses el baúl real del usuario para probar.** Usa siempre `NOTES_VAULT` con un
 archivo temporal y bórralo al terminar.
@@ -87,8 +90,9 @@ archivo temporal y bórralo al terminar.
   de `CGEvent`. Las pulsaciones de teclado con `keystroke` sí funcionan.
 - Los botones de la vista desbloqueada tienen `tab_stop(false)`: con el teclado, el foco
   no debe poder caer en "Eliminar" mientras se escribe.
-- Se puede manejar la app por accesibilidad (p. ej. `orca computer get-app-state`): salen
-  los botones y campos con su etiqueta, pero no las filas de la barra lateral. Esas se
+- La app no tiene accesibilidad. Para manejarla con herramientas que la usan (p. ej.
+  `orca computer get-app-state`) lánzala con `NOTES_ALLOW_ACCESSIBILITY=1`: salen los
+  botones y campos con su etiqueta, pero no las filas de la barra lateral. Esas se
   pulsan por coordenadas, en puntos (la mitad de los píxeles de una captura a 2x).
 - Un elemento con `invisible()` no recibe clics, ni de ratón ni por accesibilidad. Para
   controles que solo se ven al pasar el ratón, usa `opacity(0.)` con `group_hover`.
@@ -112,5 +116,5 @@ archivo temporal y bórralo al terminar.
   que no podemos borrar; la defensa es que nadie pueda leer la memoria del proceso.
 - Windows: falta proteger la memoria del proceso.
 - Linux X11 no permite excluir la ventana de capturas; la app lo avisa.
-- La accesibilidad de macOS expone el texto de la nota abierta a cualquier programa con
-  ese permiso. Está en `TODO.md`, como prioridad.
+- La app se crea sin accesibilidad para no exponer las notas, así que VoiceOver y los
+  demás lectores de pantalla no pueden usarla.
