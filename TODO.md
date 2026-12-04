@@ -19,7 +19,6 @@ y Linux queda al final, en "Más adelante".
 
 ## Interfaz
 
-- **Modo oscuro y modo claro**, con opción de seguir al sistema.
 - **Buscar una palabra dentro de la nota**, con un botón y resaltando las
   coincidencias.
 

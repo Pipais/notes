@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{Error as VaultError, NewKeys, NoteId, Vault, Zeroizing};
 
+use crate::appearance::{Appearance, settings_path};
 use crate::hardening::Hardening;
 
 /// Tiempo sin actividad tras el que el baúl se bloquea solo.
@@ -30,7 +31,10 @@ pub struct NotesApp {
     warnings: Vec<SharedString>,
     /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
     sidebar_collapsed: bool,
+    /// Modo claro, oscuro o el del sistema.
+    appearance: Appearance,
     _auto_lock: Task<()>,
+    _appearance_changed: Subscription,
 }
 
 enum Screen {
@@ -114,6 +118,15 @@ impl NotesApp {
             }
         });
 
+        let appearance = Appearance::load(&settings_path(&vault_path));
+        appearance.apply(window, cx);
+        // Con "Sistema", seguir a macOS también si cambia con la app abierta.
+        let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.appearance == Appearance::System {
+                Appearance::System.apply(window, cx);
+            }
+        });
+
         let creating = !vault_path.exists();
         let screen = Screen::Locked(Self::locked_screen(creating, None, window, cx));
         Self {
@@ -122,7 +135,9 @@ impl NotesApp {
             last_activity: Instant::now(),
             warnings,
             sidebar_collapsed: false,
+            appearance,
             _auto_lock: auto_lock,
+            _appearance_changed: appearance_changed,
         }
     }
 
@@ -610,6 +625,22 @@ impl NotesApp {
         cx.notify();
     }
 
+    fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance = appearance;
+        appearance.apply(window, cx);
+        if let Err(e) = appearance.save(&settings_path(&self.vault_path))
+            && let Screen::Unlocked(u) = &mut self.screen
+        {
+            u.status = format!("No se pudo guardar la apariencia: {e}").into();
+        }
+        cx.notify();
+    }
+
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
         cx.notify();
@@ -775,17 +806,23 @@ impl NotesApp {
                     .gap_1()
                     .p_3()
                     .child(
-                        Button::new("password")
-                            .tab_stop(false)
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .label("Cambiar contraseña")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.password_change_running() {
-                                    this.open_password_form(None, window, cx)
-                                }
-                            })),
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("password")
+                                    .tab_stop(false)
+                                    .ghost()
+                                    .small()
+                                    .flex_1()
+                                    .label("Cambiar contraseña")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if !this.password_change_running() {
+                                            this.open_password_form(None, window, cx)
+                                        }
+                                    })),
+                            )
+                            .child(self.render_appearance_menu(cx)),
                     )
                     .child(
                         Button::new("lock")
@@ -864,6 +901,35 @@ impl NotesApp {
                     .child(main),
             )
             .child(status_bar)
+            .into_any_element()
+    }
+
+    /// Botón con el modo actual (sistema, claro u oscuro) que abre el menú para cambiarlo.
+    fn render_appearance_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.appearance;
+        let icon = match current {
+            Appearance::System => IconName::Monitor,
+            Appearance::Light => IconName::Sun,
+            Appearance::Dark => IconName::Moon,
+        };
+        let this = cx.entity().downgrade();
+        icon_button("appearance", icon, "Apariencia")
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                for appearance in Appearance::ALL {
+                    let this = this.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(appearance.label())
+                            .checked(appearance == current)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.set_appearance(appearance, window, cx)
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                menu
+            })
             .into_any_element()
     }
 
@@ -1025,7 +1091,9 @@ impl Render for NotesApp {
                     .py_1()
                     .text_xs()
                     .bg(theme.warning)
-                    .text_color(theme.warning_foreground)
+                    // Negro sobre amarillo: se lee igual en modo claro y oscuro (el color de texto
+                    // de aviso del tema oscuro es amarillo y apenas se distingue).
+                    .text_color(gpui_kit::black())
                     .child(w.clone())
             }))
             .child(div().flex_1().min_h_0().child(body))
