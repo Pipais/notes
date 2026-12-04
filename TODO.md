@@ -20,8 +20,6 @@ y Linux queda al final, en "Más adelante".
 ## Interfaz
 
 - **Modo oscuro y modo claro**, con opción de seguir al sistema.
-- **Eliminar con un icono rojo** en lugar del botón de texto, manteniendo la
-  confirmación.
 - **Botón de nueva nota con icono** en lugar de "+ Nueva".
 - **Botón para colapsar la barra lateral.**
 - **Buscar una palabra dentro de la nota**, con un botón y resaltando las
@@ -43,6 +41,16 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
 ## Por comprobar
 
 - Probar a mano que Escape cierra el formulario de cambio de contraseña.
+
+## A largo plazo
+
+- **Editor propio.** Hoy el título y el cuerpo son dos campos pegados que parecen una
+  sola hoja, porque el editor de gpui-kit usa la misma altura para todas las líneas y
+  no permite un título más grande dentro del mismo campo. Con un editor propio sobre
+  GPUI, la nota sería un único texto con estilos por línea (títulos, negrita, listas)
+  y se podría seleccionar todo de una vez. Es mucho trabajo: días, y código que
+  mantener. Pista: el `Textarea` de gpui-kit sí admite decoraciones de texto (negrita,
+  colores) aunque no tamaños distintos.
 
 ## Más adelante (Windows y Linux)
 
