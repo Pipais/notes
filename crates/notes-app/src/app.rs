@@ -3,8 +3,12 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, Position, Textarea, TextareaState,
+};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -457,10 +461,11 @@ impl NotesApp {
                 move |this, _, ev: &InputEvent, window, cx| {
                     match ev {
                         InputEvent::Change => this.on_edit(window, cx),
-                        // Enter en el título pasa al cuerpo de la nota.
-                        InputEvent::PressEnter { .. } => {
-                            body_for_enter.update(cx, |s, cx| s.focus(window, cx))
-                        }
+                        // Enter en el título baja al principio del cuerpo, como en una
+                        // sola hoja.
+                        InputEvent::PressEnter { .. } => body_for_enter.update(cx, |s, cx| {
+                            s.set_cursor_position(Position::new(0, 0), window, cx)
+                        }),
                         _ => {}
                     }
                 },
@@ -556,6 +561,39 @@ impl NotesApp {
                 u.status = format!("Error al crear la nota: {e}").into();
                 cx.notify();
             }
+        }
+    }
+
+    /// Retroceso al principio del cuerpo, o flecha arriba en su primera línea, sube al
+    /// final del título: título y cuerpo se comportan como una sola hoja.
+    fn on_body_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let Some(editor) = &u.editor else {
+            return;
+        };
+        let key = ev.keystroke.key.as_str();
+        if !matches!(key, "backspace" | "up") || ev.keystroke.modifiers.modified() {
+            return;
+        }
+        let body = editor.body.read(cx);
+        let at_start = body.selected_range().is_empty() && body.cursor() == 0;
+        let first_line = body.selected_range().is_empty() && body.cursor_position().line == 0;
+        if (key == "backspace" && at_start) || (key == "up" && first_line) {
+            let title = editor.title.clone();
+            let end = title.read(cx).value().chars().count() as u32;
+            title.update(cx, |s, cx| {
+                s.set_cursor_position(Position::new(0, end), window, cx)
+            });
+            cx.stop_propagation();
+        }
+    }
+
+    fn cancel_delete(&mut self, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &mut self.screen {
+            u.confirm_delete = false;
+            cx.notify();
         }
     }
 
@@ -787,42 +825,108 @@ impl NotesApp {
             .into_any_element()
     }
 
+    /// Menú ⋯ con las opciones de la nota. Al pedir eliminarla, se sustituye por la
+    /// confirmación.
+    fn render_note_actions(&self, u: &Unlocked, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        if u.confirm_delete {
+            return div()
+                .h_flex()
+                .gap_2()
+                .items_center()
+                .text_sm()
+                .child("¿Eliminar esta nota?")
+                .child(
+                    Button::new("cancel-delete")
+                        .tab_stop(false)
+                        .ghost()
+                        .small()
+                        .label("Cancelar")
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_delete(cx))),
+                )
+                .child(
+                    Button::new("confirm-delete")
+                        .tab_stop(false)
+                        .danger()
+                        .small()
+                        .icon(Icon::new(IconName::Trash))
+                        .label("Eliminar")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.delete_current(window, cx)),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        let this = cx.entity().downgrade();
+        Button::new("note-menu")
+            .tab_stop(false)
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Ellipsis))
+            .tooltip("Opciones de la nota")
+            .accessibility_label("Opciones de la nota")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let this = this.clone();
+                menu.item(
+                    PopupMenuItem::new("Eliminar nota")
+                        .icon(Icon::new(IconName::Trash).text_color(theme.danger))
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.delete_current(window, cx))
+                                .ok();
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_editor(&self, u: &Unlocked, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         match &u.editor {
+            // Título y cuerpo son dos campos sin bordes, uno pegado al otro, para que se
+            // vean como una sola hoja: la primera línea, grande y en negrita, es el título.
+            // (gpui-kit no permite líneas de distinto tamaño en un mismo campo.)
             Some(editor) => div()
                 .v_flex()
                 .flex_1()
                 .h_full()
-                .p_4()
-                .gap_3()
                 .child(
                     div()
                         .h_flex()
-                        .gap_2()
+                        .justify_end()
                         .items_center()
-                        .child(div().flex_1().child(Input::new(&editor.title)))
-                        .child(
-                            Button::new("delete")
-                                .tab_stop(false)
-                                .when(u.confirm_delete, |b| b.danger())
-                                .when(!u.confirm_delete, |b| b.ghost())
-                                .small()
-                                .label(if u.confirm_delete {
-                                    "¿Eliminar? Confirmar"
-                                } else {
-                                    "Eliminar"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.delete_current(window, cx)
-                                })),
-                        ),
+                        .gap_2()
+                        .h(px(44.))
+                        .px_3()
+                        .child(self.render_note_actions(u, cx)),
                 )
                 .child(
                     div()
+                        .v_flex()
                         .flex_1()
                         .min_h_0()
-                        .child(Textarea::new(&editor.body).h(relative(1.))),
+                        .px_8()
+                        .pb_4()
+                        .child(
+                            Input::new(&editor.title)
+                                .appearance(false)
+                                .h(px(48.))
+                                .line_height(px(36.))
+                                .text_2xl()
+                                .font_weight(FontWeight::BOLD),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .capture_key_down(cx.listener(Self::on_body_key_down))
+                                .child(
+                                    Textarea::new(&editor.body)
+                                        .appearance(false)
+                                        .h(relative(1.)),
+                                ),
+                        ),
                 ),
             None => div()
                 .v_flex()
