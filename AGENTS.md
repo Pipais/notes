@@ -19,8 +19,11 @@ está en `TODO.md`.
 ```
 crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de plataforma.
   src/crypto.rs        Todas las primitivas (Argon2id, XChaCha20-Poly1305, RNG).
-  src/format.rs        Formato binario v1 del archivo (cabecera, límites de Argon2).
-  src/codec.rs         Serialización de las notas en claro, con relleno a 4 KiB.
+  src/format.rs        Formato binario del archivo (v2; lee la v1): cabecera, límites
+                       de Argon2.
+  src/codec.rs         Serialización en claro de carpetas y notas (v1 y v2), con
+                       relleno a 4 KiB.
+  src/note.rs          `Note`, `Folder` y sus identificadores.
   src/vault.rs         API pública `Vault` y guardado atómico con `.bak`.
   tests/fixtures/      `v1.vault`: baúl real de la versión 1 del formato (contraseña
                        `prueba-v1`), para comprobar que se sigue abriendo. No lo regeneres.
@@ -36,7 +39,7 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
 ## Comandos
 
 ```sh
-cargo test -p notes-core                    # tests del núcleo (rápidos)
+cargo test --workspace                      # tests (los del núcleo son rápidos)
 cargo clippy --workspace --all-targets      # debe quedar sin avisos
 cargo fmt --all
 cargo run -p notes-app                      # abre la app
@@ -58,6 +61,8 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    (una realocación deja una copia sin borrar; ver `codec::encode`).
 5. **Cambiar el formato del baúl exige subir `VERSION`** en `format.rs` y mantener la
    lectura de versiones anteriores. Un usuario nunca debe perder un baúl por actualizar.
+   Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
+   anterior (como `v1.vault`) y un test que lo abra.
 6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
@@ -82,6 +87,16 @@ archivo temporal y bórralo al terminar.
   de `CGEvent`. Las pulsaciones de teclado con `keystroke` sí funcionan.
 - Los botones de la vista desbloqueada tienen `tab_stop(false)`: con el teclado, el foco
   no debe poder caer en "Eliminar" mientras se escribe.
+- Se puede manejar la app por accesibilidad (p. ej. `orca computer get-app-state`): salen
+  los botones y campos con su etiqueta, pero no las filas de la barra lateral. Esas se
+  pulsan por coordenadas, en puntos (la mitad de los píxeles de una captura a 2x).
+- Un elemento con `invisible()` no recibe clics, ni de ratón ni por accesibilidad. Para
+  controles que solo se ven al pasar el ratón, usa `opacity(0.)` con `group_hover`.
+- La accesibilidad de macOS puede escribir en un campo de solo lectura: `set_readonly`
+  no protege datos por sí solo (ver cómo lo trata `on_edit` con la papelera).
+- Para probar la migración de formato, abre una copia de `tests/fixtures/v1.vault`.
+- El usuario puede tener su propia instancia de `notes` abierta: cierra solo la tuya,
+  por su PID. No uses `pkill`.
 
 ## Convenciones
 
@@ -97,3 +112,5 @@ archivo temporal y bórralo al terminar.
   que no podemos borrar; la defensa es que nadie pueda leer la memoria del proceso.
 - Windows: falta proteger la memoria del proceso.
 - Linux X11 no permite excluir la ventana de capturas; la app lo avisa.
+- La accesibilidad de macOS expone el texto de la nota abierta a cualquier programa con
+  ese permiso. Está en `TODO.md`, como prioridad.

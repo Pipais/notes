@@ -36,6 +36,9 @@ pub struct NotesApp {
     sidebar_collapsed: bool,
     /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas).
     collapsed_folders: HashSet<FolderId>,
+    /// Carpeta seleccionada en la barra lateral: ahí se crean las notas nuevas. Sin
+    /// ninguna, las notas nuevas quedan sueltas.
+    selected_folder: Option<FolderId>,
     /// Papelera desplegada en la barra lateral.
     trash_open: bool,
     /// Modo claro, oscuro o el del sistema.
@@ -162,6 +165,7 @@ impl NotesApp {
             warnings,
             sidebar_collapsed: false,
             collapsed_folders: HashSet::new(),
+            selected_folder: None,
             trash_open: false,
             appearance,
             _auto_lock: auto_lock,
@@ -702,13 +706,13 @@ impl NotesApp {
         cx.notify();
     }
 
-    /// Carpeta de la nota abierta: ahí van las notas nuevas creadas desde la cabecera.
+    /// Carpeta en la que se crean las notas nuevas: la seleccionada, si sigue existiendo.
     fn current_folder(&self) -> Option<FolderId> {
         let Screen::Unlocked(u) = &self.screen else {
             return None;
         };
-        let editor = u.editor.as_ref().filter(|e| !e.trashed)?;
-        u.vault.get(editor.id)?.folder()
+        self.selected_folder
+            .filter(|&f| u.vault.folder(f).is_some())
     }
 
     fn new_note(&mut self, folder: Option<FolderId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -718,6 +722,7 @@ impl NotesApp {
         self.flush(cx);
         if let Some(f) = folder {
             self.collapsed_folders.remove(&f);
+            self.selected_folder = Some(f);
         }
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
@@ -887,6 +892,22 @@ impl NotesApp {
         cx.notify();
     }
 
+    /// Selecciona una carpeta (y la despliega), o quita la selección si ya lo estaba.
+    fn select_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &self.screen
+            && u.renaming.as_ref().is_some_and(|r| r.folder == id)
+        {
+            return;
+        }
+        if self.selected_folder == Some(id) {
+            self.selected_folder = None;
+        } else {
+            self.selected_folder = Some(id);
+            self.collapsed_folders.remove(&id);
+        }
+        cx.notify();
+    }
+
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
         self.trash_open = !self.trash_open;
         cx.notify();
@@ -904,6 +925,7 @@ impl NotesApp {
             cx,
         );
         if let Some(id) = created {
+            self.selected_folder = Some(id);
             self.start_rename(id, window, cx);
         }
     }
@@ -980,6 +1002,9 @@ impl NotesApp {
         };
         if self.change_vault(done, |v| v.delete_folder(id), cx) {
             self.collapsed_folders.remove(&id);
+            if self.selected_folder == Some(id) {
+                self.selected_folder = None;
+            }
             // Si la nota abierta estaba en la carpeta, ahora está en la papelera.
             if let Screen::Unlocked(u) = &self.screen
                 && let Some(editor) = &u.editor
@@ -1514,7 +1539,10 @@ impl NotesApp {
             .when(editor.is_some(), |d| d.bg(theme.sidebar_accent))
             .hover(|s| s.bg(theme.sidebar_accent))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.open_note(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.selected_folder = None;
+                this.open_note(id, window, cx)
+            }))
             .child(title)
             .into_any_element()
     }
@@ -1533,6 +1561,7 @@ impl NotesApp {
         let id = folder.id();
         let group: SharedString = format!("folder-{fix}").into();
         let renaming = u.renaming.as_ref().filter(|r| r.folder == id);
+        let selected = self.selected_folder == Some(id);
         let name = match renaming {
             Some(r) => div()
                 .flex_1()
@@ -1589,7 +1618,8 @@ impl NotesApp {
             .text_color(theme.sidebar_foreground)
             .hover(|s| s.bg(theme.sidebar_accent))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(id, cx)))
+            .when(selected, |d| d.bg(theme.sidebar_accent))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_folder(id, cx)))
             .when(renaming.is_some(), |d| {
                 d.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
@@ -1598,18 +1628,33 @@ impl NotesApp {
                 }))
             })
             .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .small()
-                .text_color(theme.muted_foreground),
+                // La flecha solo pliega y despliega; no cambia la selección.
+                div()
+                    .id(("folder-chevron", fix))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(id, cx)))
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .small()
+                        .text_color(theme.muted_foreground),
+                    ),
             )
             .child(
-                Icon::new(IconName::Folder)
-                    .small()
-                    .text_color(theme.muted_foreground),
+                Icon::new(if selected {
+                    IconName::FolderOpen
+                } else {
+                    IconName::Folder
+                })
+                .small()
+                .text_color(if selected {
+                    theme.sidebar_foreground
+                } else {
+                    theme.muted_foreground
+                }),
             )
             .child(name)
             .when(renaming.is_none(), |d| {

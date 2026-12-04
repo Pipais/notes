@@ -9,11 +9,21 @@ y Linux queda al final, en "Más adelante".
 
 - **La accesibilidad de macOS expone el texto de las notas.** Con el baúl abierto,
   cualquier programa con permiso de Accesibilidad (los agentes que controlan el
-  ordenador lo tienen) puede leer el título y el cuerpo de la nota abierta, y
-  también escribir en ellos, aunque la ventana esté excluida de las capturas. Los
-  campos de contraseña sí salen ocultos. Hay que ver cómo hacer que los campos de
-  la nota no publiquen su contenido (como los de contraseña) sin dejar la app
-  inutilizable con VoiceOver.
+  ordenador lo tienen) puede leer el título y el cuerpo de la nota abierta, y también
+  escribir en ellos, aunque la ventana esté excluida de las capturas. Los campos de
+  contraseña sí salen ocultos.
+  - Comprobado: creando la app con `Application::new_inaccessible` solo queda visible
+    el marco de la ventana (cerrar, minimizar, título); ni notas, ni títulos, ni
+    botones. La app funciona igual con ratón y teclado, pero VoiceOver deja de servir.
+  - Alternativa parcial: gpui-kit solo oculta el texto de los campos de tipo
+    contraseña (`InputContentType::Password`), y ese tipo tiene efectos secundarios
+    (macOS lo trata como contraseña). Ocultar solo el texto exigiría cambiar gpui-kit,
+    y aun así la accesibilidad podría pulsar botones y escribir.
+- **Pulsaciones de teclado sintéticas** (por comprobar). Un programa con permiso de
+  Accesibilidad puede mandar teclas a la ventana aunque no esté delante (así se manejó
+  la app al probarla). Podría hacer Cmd+A y Cmd+C en una nota abierta y leer el
+  portapapeles. Habría que ver si se pueden distinguir y rechazar los eventos que no
+  vienen del teclado real.
 
 ## Organización
 
