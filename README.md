@@ -29,7 +29,7 @@ pensada para que, aun así, no pueda leer tus notas.
 | manda teclas o clics a la ventana (p. ej. Cmd+A y Cmd+C) | **No**, con el baúl abierto: se ignoran. |
 | controla la terminal en la que trabaja | **No.** `notes` tiene ventana propia. |
 | lee el portapapeles | **Sí, lo que copies tú.** Pendiente: vaciarlo al cabo de unos segundos. |
-| registra lo que tecleas (permiso de Monitorización de entrada) | **Sí**: ve lo que escribes, contraseña incluida. Pendiente de proteger. |
+| registra lo que tecleas (permiso de Monitorización de entrada) | **No**, mientras `notes` está delante: la entrada segura de macOS se lo impide. |
 | instala un teclado o ratón virtual como extensión del sistema | **Sí**: llega como si fuera real. Exige que lo apruebes al instalarlo. |
 | tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. |
 
@@ -96,7 +96,24 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **No cubre:** un teclado o ratón virtual instalado como extensión del sistema, que
   llega como hardware. Instalarlo exige tu aprobación.
 
-### 6. Bloqueo automático
+### 6. Entrada segura: nadie más ve lo que tecleas
+
+- **Qué protege:** lo que escribes, empezando por la contraseña. Un programa con permiso
+  de Monitorización de entrada puede escuchar todas las teclas del sistema (un
+  registrador de teclas) y vería tanto la contraseña al abrir el baúl como todo lo que
+  escribes en las notas, sin necesidad de leer la ventana.
+- **Cómo:** mientras la ventana de `notes` está delante, la app activa la entrada segura
+  de macOS: las teclas solo llegan a `notes` y los programas que escuchan no reciben
+  nada. Es lo mismo que hacen los campos de contraseña del sistema y la "Entrada de
+  teclado segura" de Terminal. Se desactiva al cambiar a otra app, porque dejarla puesta
+  estropearía en todo el sistema las apps que escuchan el teclado.
+- **Coste:** mientras `notes` está delante, las apps que escuchan el teclado no ven lo
+  que tecleas: no funcionan las abreviaturas de TextExpander ni los atajos de Keyboard
+  Maestro o BetterTouchTool que dependen de ello.
+- **No cubre:** un registrador instalado como controlador o extensión del sistema, ni
+  root.
+
+### 7. Bloqueo automático
 
 - **Qué protege:** el baúl abierto y olvidado. Mientras está abierto, las notas están en
   memoria y root podría leerlas.
@@ -105,7 +122,7 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   pueden borrar; por eso importa que nadie más pueda leer esa memoria, punto 2.)
 - **Coste:** hay que volver a escribir la contraseña.
 
-### 7. Cambiar la contraseña invalida la anterior de verdad
+### 8. Cambiar la contraseña invalida la anterior de verdad
 
 - **Qué protege:** el caso en que la contraseña se ha filtrado. Si solo se cambiara la
   forma de abrir la clave, quien conociera la antigua y tuviera una copia vieja del baúl
@@ -115,7 +132,7 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Coste:** ninguno. Las copias de seguridad que hayas hecho tú (p. ej. Time Machine)
   siguen abriéndose con la contraseña anterior.
 
-### 8. El texto en claro nunca toca el disco
+### 9. El texto en claro nunca toca el disco
 
 - **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
   registros que un agente sí podría leer.

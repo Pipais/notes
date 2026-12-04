@@ -37,6 +37,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/hardening.rs     Sin volcados de memoria, sin depurador.
   src/capture.rs       Excluir la ventana de capturas de pantalla.
   src/paths.rs         Ubicación del baúl por sistema operativo.
+  src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
+                       registradores de teclas).
   src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
                        teclado y el ratón reales.
 ```
@@ -69,7 +71,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
    anterior (como `v1.vault`) y un test que lo abra.
 6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
-   `synthetic_input.rs`, autobloqueo) salvo
+   `synthetic_input.rs`, `secure_input.rs`, autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
    claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
@@ -130,4 +132,9 @@ archivo temporal y bórralo al terminar.
 - Con el baúl abierto no funciona nada que teclee o pulse por el usuario (gestores de
   contraseñas, expansores de texto, Control Universal, control remoto). Un teclado o
   ratón virtual instalado como extensión del sistema sí pasa el filtro.
-- El filtro de entrada sintética solo existe en macOS.
+- El filtro de entrada sintética y la entrada segura solo existen en macOS.
+- Mientras `notes` está delante, las apps que escuchan el teclado (TextExpander, atajos
+  de Keyboard Maestro) no ven lo que se teclea: es la entrada segura, a propósito.
+- Para comprobar si la entrada segura está activa: `ioreg -l -w 0 | grep SecureInput`
+  muestra el PID del proceso que la tiene (vacío si nadie). Las herramientas que mandan
+  teclas sintéticas siguen funcionando con ella.
