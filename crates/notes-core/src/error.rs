@@ -20,6 +20,8 @@ pub enum Error {
     EmptyPassword,
     /// No se encontró una nota con ese identificador.
     NoteNotFound,
+    /// No se encontró una carpeta con ese identificador.
+    FolderNotFound,
     /// Fallo del generador de números aleatorios del sistema.
     Rng,
     /// La contraseña **sí** se cambió, pero no se pudo reemplazar ni borrar la copia
@@ -38,6 +40,7 @@ impl fmt::Display for Error {
             Error::Malformed => f.write_str("contenido del baúl mal formado"),
             Error::EmptyPassword => f.write_str("la contraseña no puede estar vacía"),
             Error::NoteNotFound => f.write_str("nota no encontrada"),
+            Error::FolderNotFound => f.write_str("carpeta no encontrada"),
             Error::Rng => f.write_str("no se pudieron obtener bytes aleatorios del sistema"),
             Error::OldBackupRemains(e) => write!(
                 f,

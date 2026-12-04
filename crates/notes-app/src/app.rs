@@ -1,5 +1,6 @@
 //! Vista principal: pantalla de bloqueo y editor de notas.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use notes_core::{Error as VaultError, NewKeys, NoteId, Vault, Zeroizing};
+use notes_core::{Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, Vault, Zeroizing};
 
 use crate::appearance::{Appearance, settings_path};
 use crate::hardening::Hardening;
@@ -22,6 +23,8 @@ const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
 /// Espera tras la última pulsación antes de cifrar y guardar.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 const MIN_PASSWORD_CHARS: usize = 10;
+/// Lo que lleva más de este tiempo en la papelera se borra del todo al abrir el baúl.
+const TRASH_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct NotesApp {
     vault_path: PathBuf,
@@ -31,6 +34,10 @@ pub struct NotesApp {
     warnings: Vec<SharedString>,
     /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
     sidebar_collapsed: bool,
+    /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas).
+    collapsed_folders: HashSet<FolderId>,
+    /// Papelera desplegada en la barra lateral.
+    trash_open: bool,
     /// Modo claro, oscuro o el del sistema.
     appearance: Appearance,
     _auto_lock: Task<()>,
@@ -60,6 +67,14 @@ struct Unlocked {
     password_form: Option<PasswordForm>,
     /// Búsqueda dentro de la nota abierta, si está activa.
     search: Option<SearchBar>,
+    /// Carpeta a la que se le está cambiando el nombre.
+    renaming: Option<Renaming>,
+}
+
+struct Renaming {
+    folder: FolderId,
+    input: Entity<InputState>,
+    _subs: Vec<Subscription>,
 }
 
 /// Barra para buscar dentro de la nota. Usa el motor de búsqueda del campo de texto
@@ -83,6 +98,8 @@ struct PasswordForm {
 /// para que el historial de deshacer nunca conserve texto de otra nota.
 struct Editor {
     id: NoteId,
+    /// La nota está en la papelera: se puede leer, pero no editar.
+    trashed: bool,
     title: Entity<InputState>,
     body: Entity<TextareaState>,
     dirty: bool,
@@ -144,6 +161,8 @@ impl NotesApp {
             last_activity: Instant::now(),
             warnings,
             sidebar_collapsed: false,
+            collapsed_folders: HashSet::new(),
+            trash_open: false,
             appearance,
             _auto_lock: auto_lock,
             _appearance_changed: appearance_changed,
@@ -250,16 +269,32 @@ impl NotesApp {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(vault) => {
+            Ok(mut vault) => {
                 self.last_activity = Instant::now();
-                let first = newest_first(&vault).first().copied();
+                // Lo que lleva más de 30 días en la papelera se borra del todo.
+                let status: SharedString = match vault.purge_trash(TRASH_MAX_AGE.as_secs()) {
+                    0 => "".into(),
+                    n => match vault.save() {
+                        Ok(()) if n == 1 => {
+                            "Se ha borrado del todo 1 nota que llevaba 30 días en la papelera"
+                                .into()
+                        }
+                        Ok(()) => format!(
+                            "Se han borrado del todo {n} notas que llevaban 30 días en la papelera"
+                        )
+                        .into(),
+                        Err(e) => format!("Error al vaciar la papelera: {e}").into(),
+                    },
+                };
+                let first = first_note(&vault);
                 self.screen = Screen::Unlocked(Box::new(Unlocked {
                     vault,
                     editor: None,
-                    status: "".into(),
+                    status,
                     pending_save: None,
                     password_form: None,
                     search: None,
+                    renaming: None,
                 }));
                 if let Some(id) = first {
                     self.open_note(id, window, cx);
@@ -467,16 +502,21 @@ impl NotesApp {
             return;
         };
         let (title_text, body_text) = (note.title().to_string(), note.body().to_string());
+        let trashed = note.in_trash();
 
         let title = cx.new(|cx| {
-            InputState::new(window, cx)
+            let mut s = InputState::new(window, cx)
                 .placeholder("Título")
-                .default_value(title_text)
+                .default_value(title_text);
+            s.set_readonly(trashed, cx);
+            s
         });
         let body = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let mut s = TextareaState::new(window, cx)
                 .placeholder("Escribe aquí…")
-                .default_value(body_text)
+                .default_value(body_text);
+            s.set_readonly(trashed, cx);
+            s
         });
         let body_for_enter = body.clone();
         let subs = vec![
@@ -507,6 +547,7 @@ impl NotesApp {
         };
         u.editor = Some(Editor {
             id,
+            trashed,
             title,
             body,
             dirty: false,
@@ -601,6 +642,16 @@ impl NotesApp {
 
     fn on_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_activity = Instant::now();
+        // Una nota de la papelera no se edita. Si su texto cambia igualmente (la
+        // accesibilidad de macOS puede escribir en un campo de solo lectura), se descarta
+        // volviendo a abrirla.
+        if let Screen::Unlocked(u) = &self.screen
+            && let Some(editor) = u.editor.as_ref().filter(|e| e.trashed)
+        {
+            let id = editor.id;
+            self.open_note(id, window, cx);
+            return;
+        }
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
@@ -632,7 +683,8 @@ impl NotesApp {
         let Some(editor) = &mut u.editor else {
             return;
         };
-        if !editor.dirty {
+        // Lo de una nota de la papelera nunca se guarda (ver `on_edit`).
+        if !editor.dirty || editor.trashed {
             return;
         }
         let title = editor.title.read(cx).value().to_string();
@@ -650,17 +702,30 @@ impl NotesApp {
         cx.notify();
     }
 
-    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Carpeta de la nota abierta: ahí van las notas nuevas creadas desde la cabecera.
+    fn current_folder(&self) -> Option<FolderId> {
+        let Screen::Unlocked(u) = &self.screen else {
+            return None;
+        };
+        let editor = u.editor.as_ref().filter(|e| !e.trashed)?;
+        u.vault.get(editor.id)?.folder()
+    }
+
+    fn new_note(&mut self, folder: Option<FolderId>, window: &mut Window, cx: &mut Context<Self>) {
         if self.password_change_running() {
             return;
         }
         self.flush(cx);
+        if let Some(f) = folder {
+            self.collapsed_folders.remove(&f);
+        }
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
         let result = u
             .vault
             .add(String::new(), String::new())
+            .and_then(|id| u.vault.move_note(id, folder).map(|()| id))
             .and_then(|id| u.vault.save().map(|()| id));
         match result {
             Ok(id) => {
@@ -704,25 +769,226 @@ impl NotesApp {
         }
     }
 
-    fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_id(&self) -> Option<NoteId> {
+        match &self.screen {
+            Screen::Unlocked(u) => u.editor.as_ref().map(|e| e.id),
+            Screen::Locked(_) => None,
+        }
+    }
+
+    /// Cambia el baúl con `change`, lo guarda y deja el resultado en la barra de estado.
+    fn change_vault(
+        &mut self,
+        done: impl Into<SharedString>,
+        change: impl FnOnce(&mut Vault) -> Result<(), VaultError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.flush(cx);
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return false;
+        };
+        let result = change(&mut u.vault).and_then(|()| u.vault.save());
+        let ok = result.is_ok();
+        u.status = match result {
+            Ok(()) => done.into(),
+            Err(e) => format!("Error: {e}").into(),
+        };
+        cx.notify();
+        ok
+    }
+
+    /// Abre la nota más reciente que no está en la papelera, o ninguna.
+    fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        let Some(editor) = &u.editor else {
-            return;
-        };
-        let id = editor.id;
         u.editor = None;
         u.pending_save = None;
-        let result = u.vault.delete(id).and_then(|()| u.vault.save());
-        u.status = match result {
-            Ok(()) => "Nota eliminada".into(),
-            Err(e) => format!("Error al eliminar: {e}").into(),
+        match first_note(&u.vault) {
+            Some(id) => self.open_note(id, window, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Manda la nota abierta a la papelera.
+    fn trash_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_id() else {
+            return;
         };
-        if let Some(next) = newest_first(&u.vault).first().copied() {
-            self.open_note(next, window, cx);
+        if self.change_vault("Nota movida a la papelera", |v| v.trash(id), cx) {
+            self.open_first(window, cx);
+        }
+    }
+
+    fn restore_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_id() else {
+            return;
+        };
+        if self.change_vault("Nota restaurada", |v| v.restore(id), cx) {
+            // Volver a abrirla la hace editable.
+            self.open_note(id, window, cx);
+        }
+    }
+
+    /// Borra del todo la nota abierta (solo desde la papelera).
+    fn delete_current_forever(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_id() else {
+            return;
+        };
+        if self.change_vault("Nota borrada del todo", |v| v.delete(id), cx) {
+            self.open_first(window, cx);
+        }
+    }
+
+    fn empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut count = 0;
+        self.change_vault(
+            "Papelera vaciada",
+            |v| {
+                count = v.empty_trash();
+                Ok(())
+            },
+            cx,
+        );
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        if count > 0 && u.editor.as_ref().is_some_and(|e| e.trashed) {
+            self.open_first(window, cx);
+        }
+    }
+
+    fn move_current(&mut self, folder: Option<FolderId>, cx: &mut Context<Self>) {
+        let Some(id) = self.open_id() else {
+            return;
+        };
+        let done = match folder {
+            Some(_) => "Nota movida de carpeta",
+            None => "Nota sacada de la carpeta",
+        };
+        if self.change_vault(done, |v| v.move_note(id, folder), cx)
+            && let Some(f) = folder
+        {
+            self.collapsed_folders.remove(&f);
+        }
+    }
+
+    // ---------- Carpetas ----------
+
+    fn toggle_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &self.screen
+            && u.renaming.as_ref().is_some_and(|r| r.folder == id)
+        {
+            return;
+        }
+        if !self.collapsed_folders.remove(&id) {
+            self.collapsed_folders.insert(id);
         }
         cx.notify();
+    }
+
+    fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+        self.trash_open = !self.trash_open;
+        cx.notify();
+    }
+
+    /// Crea una carpeta y deja su nombre listo para escribir.
+    fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut created = None;
+        self.change_vault(
+            "Carpeta creada",
+            |v| {
+                created = Some(v.add_folder("Nueva carpeta".into())?);
+                Ok(())
+            },
+            cx,
+        );
+        if let Some(id) = created {
+            self.start_rename(id, window, cx);
+        }
+    }
+
+    fn start_rename(&mut self, id: FolderId, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let Some(name) = u.vault.folder(id).map(|f| f.name().to_string()) else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let subs = vec![cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.finish_rename(id, true, window, cx)
+                }
+                _ => {}
+            },
+        )];
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        u.renaming = Some(Renaming {
+            folder: id,
+            input,
+            _subs: subs,
+        });
+        cx.notify();
+    }
+
+    /// Termina de cambiar el nombre: lo guarda si `commit` y no está vacío.
+    fn finish_rename(
+        &mut self,
+        id: FolderId,
+        commit: bool,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        // Enter y la pérdida de foco llegan los dos: solo cuenta el primero.
+        if u.renaming.as_ref().is_none_or(|r| r.folder != id) {
+            return;
+        }
+        let renaming = u.renaming.take().expect("comprobado arriba");
+        let name = renaming.input.read(cx).value().trim().to_string();
+        let unchanged = u.vault.folder(id).is_some_and(|f| f.name() == name);
+        if commit && !name.is_empty() && !unchanged {
+            self.change_vault("Nombre cambiado", |v| v.rename_folder(id, name), cx);
+        }
+        cx.notify();
+    }
+
+    /// Elimina una carpeta; sus notas van a la papelera.
+    fn delete_folder(&mut self, id: FolderId, window: &mut Window, cx: &mut Context<Self>) {
+        let count = match &self.screen {
+            Screen::Unlocked(u) => u
+                .vault
+                .notes()
+                .iter()
+                .filter(|n| n.folder() == Some(id) && !n.in_trash())
+                .count(),
+            Screen::Locked(_) => return,
+        };
+        let done = match count {
+            0 => "Carpeta eliminada".to_string(),
+            1 => "Carpeta eliminada; su nota está en la papelera".to_string(),
+            n => format!("Carpeta eliminada; sus {n} notas están en la papelera"),
+        };
+        if self.change_vault(done, |v| v.delete_folder(id), cx) {
+            self.collapsed_folders.remove(&id);
+            // Si la nota abierta estaba en la carpeta, ahora está en la papelera.
+            if let Screen::Unlocked(u) = &self.screen
+                && let Some(editor) = &u.editor
+                && !editor.trashed
+                && u.vault.get(editor.id).is_some_and(|n| n.in_trash())
+            {
+                self.open_first(window, cx);
+            }
+        }
     }
 
     fn set_appearance(
@@ -818,43 +1084,7 @@ impl NotesApp {
 
     fn render_unlocked(&self, u: &Unlocked, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let selected = u.editor.as_ref().map(|e| e.id);
-
-        let list = newest_first(&u.vault)
-            .into_iter()
-            .enumerate()
-            .map(|(ix, id)| {
-                let note = u.vault.get(id).expect("id de la lista");
-                let title = if Some(id) == selected {
-                    // El título en edición puede ir por delante de lo guardado.
-                    u.editor
-                        .as_ref()
-                        .map(|e| e.title.read(cx).value().to_string())
-                        .unwrap_or_default()
-                } else {
-                    note.title().to_string()
-                };
-                let (title, color) = if title.trim().is_empty() {
-                    ("Sin título".to_string(), theme.muted_foreground)
-                } else {
-                    (title, theme.sidebar_foreground)
-                };
-                div()
-                    .id(("note", ix))
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .text_sm()
-                    .text_color(color)
-                    .truncate()
-                    .when(Some(id) == selected, |d| d.bg(theme.sidebar_accent))
-                    .hover(|s| s.bg(theme.sidebar_accent))
-                    .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_note(id, window, cx)),
-                    )
-                    .child(title)
-            });
+        let list = self.render_tree(u, cx);
 
         let sidebar = div()
             .v_flex()
@@ -886,8 +1116,22 @@ impl NotesApp {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Notas")),
                     )
                     .child(
-                        icon_button("new", IconName::SquarePen, "Nueva nota")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .child(
+                                icon_button("new-folder", IconName::FolderPlus, "Nueva carpeta")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_folder(window, cx)
+                                    })),
+                            )
+                            .child(
+                                icon_button("new", IconName::SquarePen, "Nueva nota").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.new_note(this.current_folder(), window, cx)
+                                    }),
+                                ),
+                            ),
                     ),
             )
             .child(
@@ -957,8 +1201,11 @@ impl NotesApp {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     )
                     .child(
-                        icon_button("new-collapsed", IconName::SquarePen, "Nueva nota")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+                        icon_button("new-collapsed", IconName::SquarePen, "Nueva nota").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.new_note(this.current_folder(), window, cx)
+                            }),
+                        ),
                     )
                     .child(
                         icon_button("lock-collapsed", IconName::Lock, "Bloquear")
@@ -980,7 +1227,7 @@ impl NotesApp {
                                 )
                                 .into_any_element(),
                         })
-                        .child(self.render_note_actions(cx)),
+                        .child(self.render_note_actions(u, cx)),
                 )
             });
         let main = div()
@@ -1112,21 +1359,343 @@ impl NotesApp {
             .into_any_element()
     }
 
-    /// Menú ⋯ con las opciones de la nota.
-    fn render_note_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Menú ⋯ con las opciones de la nota abierta.
+    fn render_note_actions(&self, u: &Unlocked, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
+        let trashed = u.editor.as_ref().is_some_and(|e| e.trashed);
+        let current = u
+            .editor
+            .as_ref()
+            .and_then(|e| u.vault.get(e.id))
+            .and_then(|n| n.folder());
+        let folders: Vec<(FolderId, SharedString)> = sorted_folders(&u.vault)
+            .into_iter()
+            .map(|f| (f.id(), f.name().to_string().into()))
+            .collect();
+        let trash_icon = move || Icon::new(IconName::Trash).text_color(theme.danger);
+
         icon_button("note-menu", IconName::Ellipsis, "Opciones de la nota")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                let on = |f: fn(&mut NotesApp, &mut Window, &mut Context<NotesApp>)| {
+                    let this = this.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        this.update(cx, |this, cx| f(this, window, cx)).ok();
+                    }
+                };
+                if trashed {
+                    return menu
+                        .item(
+                            PopupMenuItem::new("Restaurar")
+                                .icon(Icon::new(IconName::Undo2))
+                                .on_click(on(Self::restore_current)),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Borrar del todo")
+                                .icon(trash_icon())
+                                .danger()
+                                .on_click(on(Self::delete_current_forever)),
+                        );
+                }
+                let mut menu = menu;
+                if !folders.is_empty() {
+                    let folders = folders.clone();
+                    let this = this.clone();
+                    menu = menu.submenu_with_icon(
+                        Some(Icon::new(IconName::Folder)),
+                        "Mover a",
+                        window,
+                        cx,
+                        move |sub, _, _| {
+                            let move_to = |folder: Option<FolderId>| {
+                                let this = this.clone();
+                                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                    this.update(cx, |this, cx| this.move_current(folder, cx))
+                                        .ok();
+                                }
+                            };
+                            let mut sub = sub
+                                .item(
+                                    PopupMenuItem::new("Sin carpeta")
+                                        .checked(current.is_none())
+                                        .on_click(move_to(None)),
+                                )
+                                .separator();
+                            for (id, name) in &folders {
+                                sub = sub.item(
+                                    PopupMenuItem::new(name.clone())
+                                        .checked(current == Some(*id))
+                                        .on_click(move_to(Some(*id))),
+                                );
+                            }
+                            sub
+                        },
+                    );
+                }
+                menu.item(
+                    PopupMenuItem::new("Eliminar nota")
+                        .icon(trash_icon())
+                        .danger()
+                        .on_click(on(Self::trash_current)),
+                )
+            })
+            .into_any_element()
+    }
+
+    // ---------- Árbol de la barra lateral ----------
+
+    /// Carpetas (desplegables) con sus notas, luego las notas sueltas y al final la
+    /// papelera.
+    fn render_tree(&self, u: &Unlocked, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        let mut ix = 0;
+        for (fix, folder) in sorted_folders(&u.vault).into_iter().enumerate() {
+            let id = folder.id();
+            let notes = sorted_notes(&u.vault, |n| !n.in_trash() && n.folder() == Some(id));
+            let open = !self.collapsed_folders.contains(&id);
+            rows.push(self.render_folder_row(u, folder, fix, notes.len(), open, cx));
+            if open {
+                for note in notes {
+                    rows.push(self.render_note_row(u, note, ix, true, cx));
+                    ix += 1;
+                }
+            }
+        }
+        for note in sorted_notes(&u.vault, |n| !n.in_trash() && n.folder().is_none()) {
+            rows.push(self.render_note_row(u, note, ix, false, cx));
+            ix += 1;
+        }
+        let mut trashed = sorted_notes(&u.vault, |n| n.in_trash());
+        trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
+        rows.push(self.render_trash_row(trashed.len(), cx));
+        if self.trash_open {
+            for note in trashed {
+                rows.push(self.render_note_row(u, note, ix, true, cx));
+                ix += 1;
+            }
+        }
+        rows
+    }
+
+    fn render_note_row(
+        &self,
+        u: &Unlocked,
+        note: &Note,
+        ix: usize,
+        indent: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = note.id();
+        let editor = u.editor.as_ref().filter(|e| e.id == id);
+        // El título en edición puede ir por delante de lo guardado.
+        let title = match editor {
+            Some(e) => e.title.read(cx).value().to_string(),
+            None => note.title().to_string(),
+        };
+        let (title, color) = if title.trim().is_empty() {
+            ("Sin título".to_string(), theme.muted_foreground)
+        } else if note.in_trash() {
+            (title, theme.muted_foreground)
+        } else {
+            (title, theme.sidebar_foreground)
+        };
+        div()
+            .id(("note", ix))
+            .py_1p5()
+            .pr_3()
+            .when(indent, |d| d.pl(px(38.)))
+            .when(!indent, |d| d.pl_3())
+            .rounded_md()
+            .text_sm()
+            .text_color(color)
+            .truncate()
+            .when(editor.is_some(), |d| d.bg(theme.sidebar_accent))
+            .hover(|s| s.bg(theme.sidebar_accent))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.open_note(id, window, cx)))
+            .child(title)
+            .into_any_element()
+    }
+
+    fn render_folder_row(
+        &self,
+        u: &Unlocked,
+        folder: &Folder,
+        fix: usize,
+        count: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let danger = theme.danger;
+        let id = folder.id();
+        let group: SharedString = format!("folder-{fix}").into();
+        let renaming = u.renaming.as_ref().filter(|r| r.folder == id);
+        let name = match renaming {
+            Some(r) => div()
+                .flex_1()
+                .child(Input::new(&r.input).small())
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(folder.name().to_string())
+                .into_any_element(),
+        };
+        let this = cx.entity().downgrade();
+        let menu = icon_button(
+            ("folder-menu", fix),
+            IconName::Ellipsis,
+            "Opciones de la carpeta",
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let on = |f: fn(&mut NotesApp, FolderId, &mut Window, &mut Context<NotesApp>)| {
+                let this = this.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| f(this, id, window, cx)).ok();
+                }
+            };
+            menu.item(
+                PopupMenuItem::new("Nueva nota aquí")
+                    .icon(Icon::new(IconName::SquarePen))
+                    .on_click(on(|this, id, window, cx| {
+                        this.new_note(Some(id), window, cx)
+                    })),
+            )
+            .item(PopupMenuItem::new("Cambiar nombre").on_click(on(Self::start_rename)))
+            .separator()
+            .item(
+                PopupMenuItem::new("Eliminar carpeta")
+                    .icon(Icon::new(IconName::Trash).text_color(danger))
+                    .danger()
+                    .on_click(on(Self::delete_folder)),
+            )
+        });
+
+        div()
+            .id(("folder", fix))
+            .group(group.clone())
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(32.))
+            .pl_2()
+            .pr_1()
+            .rounded_md()
+            .text_sm()
+            .text_color(theme.sidebar_foreground)
+            .hover(|s| s.bg(theme.sidebar_accent))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(id, cx)))
+            .when(renaming.is_some(), |d| {
+                d.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.finish_rename(id, false, window, cx);
+                    }
+                }))
+            })
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .small()
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                Icon::new(IconName::Folder)
+                    .small()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(name)
+            .when(renaming.is_none(), |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .group_hover(group.clone(), |s| s.invisible())
+                        .child(count.to_string()),
+                )
+                .child(
+                    // El ⋯ solo se ve al pasar el ratón, pero es transparente y no invisible:
+                    // así se puede pulsar también con el teclado o VoiceOver. Su clic no
+                    // pliega la carpeta.
+                    div()
+                        .opacity(0.)
+                        .group_hover(group, |s| s.opacity(1.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(menu),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_trash_row(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let danger = theme.danger;
+        let this = cx.entity().downgrade();
+        let menu = icon_button("trash-menu", IconName::Ellipsis, "Opciones de la papelera")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let this = this.clone();
                 menu.item(
-                    PopupMenuItem::new("Eliminar nota")
-                        .icon(Icon::new(IconName::Trash).text_color(theme.danger))
+                    PopupMenuItem::new("Vaciar papelera")
+                        .icon(Icon::new(IconName::Trash).text_color(danger))
                         .danger()
                         .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.delete_current(window, cx))
+                            this.update(cx, |this, cx| this.empty_trash(window, cx))
                                 .ok();
                         }),
+                )
+            });
+        div()
+            .id("trash-row")
+            .group("trash-row")
+            .h_flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(32.))
+            .mt_2()
+            .pl_2()
+            .pr_1()
+            .rounded_md()
+            .text_sm()
+            .text_color(theme.sidebar_foreground)
+            .hover(|s| s.bg(theme.sidebar_accent))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx)))
+            .child(
+                Icon::new(if self.trash_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .small()
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                Icon::new(IconName::Trash)
+                    .small()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(div().flex_1().child("Papelera"))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .group_hover("trash-row", |s| s.invisible())
+                        .child(count.to_string()),
+                )
+                .child(
+                    div()
+                        .opacity(0.)
+                        .group_hover("trash-row", |s| s.opacity(1.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(menu),
                 )
             })
             .into_any_element()
@@ -1145,6 +1714,35 @@ impl NotesApp {
                     .min_h_0()
                     .px_8()
                     .pb_4()
+                    .when(editor.trashed, |d| {
+                        let deleted = u.vault.get(editor.id).and_then(|n| n.deleted_at());
+                        d.child(
+                            div()
+                                .h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap_3()
+                                .mb_3()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(theme.muted)
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(trash_notice(deleted))
+                                .child(
+                                    Button::new("restore")
+                                        .tab_stop(false)
+                                        .small()
+                                        .outline()
+                                        .icon(Icon::new(IconName::Undo2))
+                                        .label("Restaurar")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.restore_current(window, cx)
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         Input::new(&editor.title)
                             .appearance(false)
@@ -1178,7 +1776,9 @@ impl NotesApp {
                     Button::new("new-empty")
                         .primary()
                         .label("Crear una nota")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.new_note(this.current_folder(), window, cx)
+                        })),
                 ),
         }
     }
@@ -1279,15 +1879,47 @@ impl Render for NotesApp {
     }
 }
 
-/// Notas de más reciente a más antigua según su creación (estable mientras se edita).
-fn newest_first(vault: &Vault) -> Vec<NoteId> {
-    let mut v: Vec<_> = vault
-        .notes()
-        .iter()
-        .map(|n| (n.created(), n.id()))
-        .collect();
-    v.sort_by(|a, b| b.cmp(a));
-    v.into_iter().map(|(_, id)| id).collect()
+/// Notas que cumplen `keep`, de más reciente a más antigua según su creación (orden
+/// estable mientras se edita).
+fn sorted_notes(vault: &Vault, keep: impl Fn(&Note) -> bool) -> Vec<&Note> {
+    let mut v: Vec<&Note> = vault.notes().iter().filter(|n| keep(n)).collect();
+    v.sort_by_key(|n| std::cmp::Reverse((n.created(), n.id())));
+    v
+}
+
+/// Carpetas por orden alfabético.
+fn sorted_folders(vault: &Vault) -> Vec<&Folder> {
+    let mut v: Vec<&Folder> = vault.folders().iter().collect();
+    v.sort_by_cached_key(|f| f.name().to_lowercase());
+    v
+}
+
+/// La nota más reciente que no está en la papelera.
+fn first_note(vault: &Vault) -> Option<NoteId> {
+    sorted_notes(vault, |n| !n.in_trash())
+        .first()
+        .map(|n| n.id())
+}
+
+/// "En la papelera: se borrará del todo dentro de N días".
+fn trash_notice(deleted: Option<u64>) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let day = 24 * 60 * 60;
+    let left = deleted
+        .map(|t| {
+            (t + TRASH_MAX_AGE.as_secs())
+                .saturating_sub(now)
+                .div_ceil(day)
+        })
+        .unwrap_or(0);
+    match left {
+        0 => "En la papelera: se borrará del todo la próxima vez que abras el baúl".into(),
+        1 => "En la papelera: se borrará del todo mañana".into(),
+        n => format!("En la papelera: se borrará del todo dentro de {n} días"),
+    }
 }
 
 fn password_input(
@@ -1304,7 +1936,7 @@ fn password_input(
 
 /// Botón de solo icono, sin borde. El texto sale al pasar el ratón y es lo que lee
 /// VoiceOver. Fuera del orden de tabulación, como el resto de botones de la vista.
-fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
     Button::new(id)
         .tab_stop(false)
         .ghost()

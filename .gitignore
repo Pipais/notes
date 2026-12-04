@@ -2,3 +2,5 @@
 *.vault
 *.vault.bak
 .DS_Store
+# Excepción: baúles de prueba con datos inventados y contraseña conocida.
+!crates/notes-core/tests/fixtures/*.vault

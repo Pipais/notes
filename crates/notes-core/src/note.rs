@@ -30,6 +30,62 @@ impl fmt::Debug for NoteId {
     }
 }
 
+/// Identificador aleatorio de 128 bits de una carpeta.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FolderId(pub(crate) [u8; 16]);
+
+impl FolderId {
+    pub(crate) fn random() -> Result<Self, crate::Error> {
+        let mut id = [0u8; 16];
+        crate::crypto::fill_random(&mut id)?;
+        Ok(FolderId(id))
+    }
+}
+
+impl fmt::Debug for FolderId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FolderId(")?;
+        for b in self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+/// Una carpeta. Su nombre se borra de memoria al soltarla y no aparece en `Debug`.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct Folder {
+    #[zeroize(skip)]
+    pub(crate) id: FolderId,
+    pub(crate) created: u64,
+    /// Reservado para subcarpetas. De momento siempre `None`: el formato ya lo guarda
+    /// para poder añadirlas sin cambiar de versión.
+    #[zeroize(skip)]
+    pub(crate) parent: Option<FolderId>,
+    pub(crate) name: String,
+}
+
+impl Folder {
+    pub fn id(&self) -> FolderId {
+        self.id
+    }
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Debug for Folder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Folder")
+            .field("id", &self.id)
+            .field("name", &"<oculto>")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Una nota descifrada. Su contenido se borra de memoria al soltarla.
 ///
 /// `Debug` no muestra el título ni el cuerpo para que no acaben en logs por accidente.
@@ -40,6 +96,12 @@ pub struct Note {
     /// Segundos desde la época Unix.
     pub(crate) created: u64,
     pub(crate) updated: u64,
+    /// Carpeta en la que está, o `None` si está suelta.
+    #[zeroize(skip)]
+    pub(crate) folder: Option<FolderId>,
+    /// Cuándo se mandó a la papelera (segundos desde la época Unix), o `None`.
+    #[zeroize(skip)]
+    pub(crate) deleted: Option<u64>,
     pub(crate) title: String,
     pub(crate) body: String,
 }
@@ -60,6 +122,16 @@ impl Note {
     pub fn body(&self) -> &str {
         &self.body
     }
+    pub fn folder(&self) -> Option<FolderId> {
+        self.folder
+    }
+    /// Cuándo se mandó a la papelera, si está en ella.
+    pub fn deleted_at(&self) -> Option<u64> {
+        self.deleted
+    }
+    pub fn in_trash(&self) -> bool {
+        self.deleted.is_some()
+    }
 }
 
 impl fmt::Debug for Note {
@@ -68,6 +140,8 @@ impl fmt::Debug for Note {
             .field("id", &self.id)
             .field("created", &self.created)
             .field("updated", &self.updated)
+            .field("folder", &self.folder)
+            .field("deleted", &self.deleted)
             .field("title", &"<oculto>")
             .field("body", &"<oculto>")
             .finish()

@@ -5,15 +5,18 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
+## Seguridad (prioritario)
+
+- **La accesibilidad de macOS expone el texto de las notas.** Con el baúl abierto,
+  cualquier programa con permiso de Accesibilidad (los agentes que controlan el
+  ordenador lo tienen) puede leer el título y el cuerpo de la nota abierta, y
+  también escribir en ellos, aunque la ventana esté excluida de las capturas. Los
+  campos de contraseña sí salen ocultos. Hay que ver cómo hacer que los campos de
+  la nota no publiquen su contenido (como los de contraseña) sin dejar la app
+  inutilizable con VoiceOver.
+
 ## Organización
 
-- **Carpetas dentro del baúl** para agrupar las notas.
-  Cambia el formato: hay que subir `VERSION` y seguir leyendo los baúles v1
-  (regla 5 de `AGENTS.md`). Los nombres de carpeta se cifran como el resto.
-  - Botón para cambiar el nombre de una carpeta.
-- **Papelera.** Al eliminar, la nota va a la papelera en lugar de desaparecer; desde
-  ahí se puede restaurar o borrar del todo. También cambia el formato: conviene
-  hacerlo en la misma subida de versión que las carpetas.
 - **Varios baúles.** Crear otros baúles y elegir cuál abrir desde la pantalla de
   bloqueo. Cada uno con su propia contraseña.
 
@@ -35,6 +38,10 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
 - Probar a mano que Escape cierra el formulario de cambio de contraseña.
 
 ## A largo plazo
+
+- **Subcarpetas.** El formato ya guarda la carpeta madre (siempre vacía de momento),
+  así que no hace falta otra versión del formato para añadirlas.
+- **Arrastrar notas a una carpeta.** Hoy se mueven con ⋯ → "Mover a".
 
 - **Editor propio.** Hoy el título y el cuerpo son dos campos pegados que parecen una
   sola hoja, porque el editor de gpui-kit usa la misma altura para todas las líneas y
