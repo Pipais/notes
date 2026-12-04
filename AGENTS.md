@@ -36,6 +36,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
   src/hardening.rs     Sin volcados de memoria, sin depurador.
   src/capture.rs       Excluir la ventana de capturas de pantalla.
+  src/clipboard.rs     Copiar sin dejar el texto en el portapapeles: solo este Mac,
+                       confidencial y borrado al minuto.
   src/paths.rs         Ubicación del baúl por sistema operativo.
   src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
                        registradores de teclas).
@@ -71,7 +73,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
    anterior (como `v1.vault`) y un test que lo abra.
 6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
-   `synthetic_input.rs`, `secure_input.rs`, autobloqueo) salvo
+   `synthetic_input.rs`, `secure_input.rs`, `clipboard.rs`, autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
    claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
@@ -132,7 +134,11 @@ archivo temporal y bórralo al terminar.
 - Con el baúl abierto no funciona nada que teclee o pulse por el usuario (gestores de
   contraseñas, expansores de texto, Control Universal, control remoto). Un teclado o
   ratón virtual instalado como extensión del sistema sí pasa el filtro.
-- El filtro de entrada sintética y la entrada segura solo existen en macOS.
+- El filtro de entrada sintética, la entrada segura y el portapapeles protegido solo
+  existen en macOS. Fuera de macOS, copiar desde la app no hace nada.
+- Copiar y cortar no los atienden los campos de texto: la raíz de la ventana intercepta
+  las acciones `Copy` y `Cut` (`capture_action`) y copia con `clipboard.rs`. Si añades
+  un campo de texto nuevo, inclúyelo en `focused_selection` para que se pueda copiar.
 - Mientras `notes` está delante, las apps que escuchan el teclado (TextExpander, atajos
   de Keyboard Maestro) no ven lo que se teclea: es la entrada segura, a propósito.
 - Para comprobar si la entrada segura está activa: `ioreg -l -w 0 | grep SecureInput`

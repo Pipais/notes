@@ -5,6 +5,7 @@ mod app;
 mod appearance;
 mod assets;
 mod capture;
+mod clipboard;
 mod hardening;
 mod paths;
 mod secure_input;
