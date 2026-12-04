@@ -28,6 +28,8 @@ pub struct NotesApp {
     last_activity: Instant,
     /// Avisos de seguridad (protecciones que no se pudieron aplicar).
     warnings: Vec<SharedString>,
+    /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
+    sidebar_collapsed: bool,
     _auto_lock: Task<()>,
 }
 
@@ -119,6 +121,7 @@ impl NotesApp {
             screen,
             last_activity: Instant::now(),
             warnings,
+            sidebar_collapsed: false,
             _auto_lock: auto_lock,
         }
     }
@@ -607,6 +610,11 @@ impl NotesApp {
         cx.notify();
     }
 
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
     // ---------- Render ----------
 
     fn render_locked(&self, locked: &Locked, cx: &mut Context<Self>) -> AnyElement {
@@ -731,15 +739,23 @@ impl NotesApp {
                     .justify_between()
                     .items_center()
                     .p_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Notas"))
                     .child(
-                        Button::new("new")
-                            .tab_stop(false)
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::SquarePen))
-                            .tooltip("Nueva nota")
-                            .accessibility_label("Nueva nota")
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                icon_button(
+                                    "collapse",
+                                    IconName::PanelLeftClose,
+                                    "Ocultar barra lateral",
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                            )
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Notas")),
+                    )
+                    .child(
+                        icon_button("new", IconName::SquarePen, "Nueva nota")
                             .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
                     ),
             )
@@ -782,11 +798,45 @@ impl NotesApp {
                     ),
             );
 
-        let main = if let Some(form) = &u.password_form {
+        let content = if let Some(form) = &u.password_form {
             self.render_password_form(form, cx)
         } else {
             self.render_editor(u, cx)
         };
+        let show_note_menu = u.password_form.is_none() && u.editor.is_some();
+        let toolbar = div()
+            .h_flex()
+            .justify_between()
+            .items_center()
+            .h(px(44.))
+            .flex_none()
+            .px_3()
+            .child(
+                // Con la barra plegada, lo imprescindible sigue a mano: desplegarla,
+                // crear una nota y bloquear.
+                div().h_flex().gap_1().when(self.sidebar_collapsed, |d| {
+                    d.child(
+                        icon_button("expand", IconName::PanelLeftOpen, "Mostrar barra lateral")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
+                    .child(
+                        icon_button("new-collapsed", IconName::SquarePen, "Nueva nota")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+                    )
+                    .child(
+                        icon_button("lock-collapsed", IconName::Lock, "Bloquear")
+                            .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+                    )
+                }),
+            )
+            .when(show_note_menu, |d| d.child(self.render_note_actions(cx)));
+        let main = div()
+            .v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().v_flex().child(content));
         let status_bar = div()
             .h_flex()
             .justify_between()
@@ -805,7 +855,14 @@ impl NotesApp {
         div()
             .v_flex()
             .size_full()
-            .child(div().h_flex().flex_1().min_h_0().child(sidebar).child(main))
+            .child(
+                div()
+                    .h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.sidebar_collapsed, |d| d.child(sidebar))
+                    .child(main),
+            )
             .child(status_bar)
             .into_any_element()
     }
@@ -814,13 +871,7 @@ impl NotesApp {
     fn render_note_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
-        Button::new("note-menu")
-            .tab_stop(false)
-            .ghost()
-            .small()
-            .icon(Icon::new(IconName::Ellipsis))
-            .tooltip("Opciones de la nota")
-            .accessibility_label("Opciones de la nota")
+        icon_button("note-menu", IconName::Ellipsis, "Opciones de la nota")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let this = this.clone();
                 menu.item(
@@ -842,47 +893,33 @@ impl NotesApp {
             // Título y cuerpo son dos campos sin bordes, uno pegado al otro, para que se
             // vean como una sola hoja: la primera línea, grande y en negrita, es el título.
             // (gpui-kit no permite líneas de distinto tamaño en un mismo campo.)
-            Some(editor) => div()
-                .v_flex()
-                .flex_1()
-                .h_full()
-                .child(
-                    div()
-                        .h_flex()
-                        .justify_end()
-                        .items_center()
-                        .gap_2()
-                        .h(px(44.))
-                        .px_3()
-                        .child(self.render_note_actions(cx)),
-                )
-                .child(
-                    div()
-                        .v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .px_8()
-                        .pb_4()
-                        .child(
-                            Input::new(&editor.title)
-                                .appearance(false)
-                                .h(px(48.))
-                                .line_height(px(36.))
-                                .text_2xl()
-                                .font_weight(FontWeight::BOLD),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .capture_key_down(cx.listener(Self::on_body_key_down))
-                                .child(
-                                    Textarea::new(&editor.body)
-                                        .appearance(false)
-                                        .h(relative(1.)),
-                                ),
-                        ),
-                ),
+            Some(editor) => div().v_flex().flex_1().h_full().child(
+                div()
+                    .v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px_8()
+                    .pb_4()
+                    .child(
+                        Input::new(&editor.title)
+                            .appearance(false)
+                            .h(px(48.))
+                            .line_height(px(36.))
+                            .text_2xl()
+                            .font_weight(FontWeight::BOLD),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .capture_key_down(cx.listener(Self::on_body_key_down))
+                            .child(
+                                Textarea::new(&editor.body)
+                                    .appearance(false)
+                                    .h(relative(1.)),
+                            ),
+                    ),
+            ),
             None => div()
                 .v_flex()
                 .flex_1()
@@ -1016,4 +1053,16 @@ fn password_input(
             .masked(true)
             .placeholder(placeholder)
     })
+}
+
+/// Botón de solo icono, sin borde. El texto sale al pasar el ratón y es lo que lee
+/// VoiceOver. Fuera del orden de tabulación, como el resto de botones de la vista.
+fn icon_button(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .tab_stop(false)
+        .ghost()
+        .small()
+        .icon(Icon::new(icon))
+        .tooltip(label)
+        .accessibility_label(label)
 }
