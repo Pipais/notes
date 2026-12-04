@@ -6,7 +6,7 @@ use zeroize::Zeroize;
 
 use crate::crypto::{self, Key, NONCE_LEN};
 use crate::format::{self, KdfParams, MAX_FILE_LEN, PREFIX_LEN};
-use crate::note::{self, Note, NoteId};
+use crate::note::{self, Folder, FolderId, Note, NoteId};
 use crate::{Error, codec};
 
 /// Un baúl abierto. Mientras existe, la clave maestra y las notas están en memoria;
@@ -17,6 +17,7 @@ pub struct Vault {
     master: Key,
     wrap_nonce: [u8; NONCE_LEN],
     wrapped_key: Vec<u8>,
+    folders: Vec<Folder>,
     notes: Vec<Note>,
 }
 
@@ -24,6 +25,7 @@ impl std::fmt::Debug for Vault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vault")
             .field("path", &self.path)
+            .field("folders", &self.folders.len())
             .field("notes", &self.notes.len())
             .finish_non_exhaustive()
     }
@@ -52,6 +54,7 @@ impl Vault {
             master,
             wrap_nonce,
             wrapped_key,
+            folders: Vec::new(),
             notes: Vec::new(),
         };
         // `create_new` garantiza que nunca sobrescribimos un baúl existente al crear.
@@ -64,7 +67,7 @@ impl Vault {
         Ok(vault)
     }
 
-    /// Abre y descifra un baúl existente.
+    /// Abre y descifra un baúl existente, también de una versión anterior del formato.
     pub fn open(path: impl Into<PathBuf>, password: &[u8]) -> Result<Self, Error> {
         let path = path.into();
         let bytes = read_capped(&path)?;
@@ -76,14 +79,34 @@ impl Vault {
         master.copy_from_slice(&master_bytes);
 
         let plain = crypto::open(&master, &raw.payload_nonce, raw.payload, raw.prefix)?;
-        let notes = codec::decode(&plain)?;
+        let (folders, mut notes) = codec::decode(&plain, raw.version)?;
+        // Una nota que apunta a una carpeta que no existe queda suelta: mejor eso que no
+        // poder abrir el baúl.
+        for n in &mut notes {
+            if n.folder.is_some_and(|f| !folders.iter().any(|x| x.id == f)) {
+                n.folder = None;
+            }
+        }
+
+        // Baúl de una versión anterior: la cabecera (que incluye la versión) autentica la
+        // clave envuelta, así que se vuelve a envolver con la cabecera actual. Se usa la
+        // KEK ya derivada: no cuesta otro Argon2. El siguiente guardado escribe el archivo
+        // en la versión actual.
+        let (wrap_nonce, wrapped_key) = if raw.version < format::VERSION {
+            let nonce = crypto::random_nonce()?;
+            let header = format::encode_header(&raw.kdf);
+            (nonce, crypto::seal(&kek, &nonce, master.as_ref(), &header)?)
+        } else {
+            (raw.wrap_nonce, raw.wrapped_key.to_vec())
+        };
 
         Ok(Vault {
             path,
             kdf: raw.kdf.clone(),
             master,
-            wrap_nonce: raw.wrap_nonce,
-            wrapped_key: raw.wrapped_key.to_vec(),
+            wrap_nonce,
+            wrapped_key,
+            folders,
             notes,
         })
     }
@@ -108,6 +131,8 @@ impl Vault {
             id,
             created: t,
             updated: t,
+            folder: None,
+            deleted: None,
             title,
             body,
         });
@@ -129,6 +154,7 @@ impl Vault {
         Ok(())
     }
 
+    /// Borra la nota del todo (no pasa por la papelera; ver [`Vault::trash`]).
     pub fn delete(&mut self, id: NoteId) -> Result<(), Error> {
         let i = self
             .notes
@@ -138,6 +164,106 @@ impl Vault {
         // `Note` se borra al soltarse (ZeroizeOnDrop).
         self.notes.remove(i);
         Ok(())
+    }
+
+    fn note_mut(&mut self, id: NoteId) -> Result<&mut Note, Error> {
+        self.notes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .ok_or(Error::NoteNotFound)
+    }
+
+    // ---------- Carpetas ----------
+
+    pub fn folders(&self) -> &[Folder] {
+        &self.folders
+    }
+
+    pub fn folder(&self, id: FolderId) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+
+    /// Crea una carpeta en memoria. Llama a [`Vault::save`] para persistirla.
+    pub fn add_folder(&mut self, name: String) -> Result<FolderId, Error> {
+        let id = FolderId::random()?;
+        self.folders.push(Folder {
+            id,
+            created: note::now(),
+            parent: None,
+            name,
+        });
+        Ok(id)
+    }
+
+    /// Cambia el nombre de una carpeta. El nombre anterior se borra de memoria.
+    pub fn rename_folder(&mut self, id: FolderId, name: String) -> Result<(), Error> {
+        let f = self
+            .folders
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or(Error::FolderNotFound)?;
+        f.name.zeroize();
+        f.name = name;
+        Ok(())
+    }
+
+    /// Elimina una carpeta. Sus notas van a la papelera y quedan sueltas: si se
+    /// restauran, ya no tienen carpeta a la que volver.
+    pub fn delete_folder(&mut self, id: FolderId) -> Result<(), Error> {
+        let i = self
+            .folders
+            .iter()
+            .position(|f| f.id == id)
+            .ok_or(Error::FolderNotFound)?;
+        let t = note::now();
+        for n in self.notes.iter_mut().filter(|n| n.folder == Some(id)) {
+            n.folder = None;
+            n.deleted.get_or_insert(t);
+        }
+        // `Folder` se borra al soltarse (ZeroizeOnDrop).
+        self.folders.remove(i);
+        Ok(())
+    }
+
+    /// Mueve una nota a una carpeta, o la deja suelta con `None`.
+    pub fn move_note(&mut self, id: NoteId, folder: Option<FolderId>) -> Result<(), Error> {
+        if folder.is_some_and(|f| self.folder(f).is_none()) {
+            return Err(Error::FolderNotFound);
+        }
+        self.note_mut(id)?.folder = folder;
+        Ok(())
+    }
+
+    // ---------- Papelera ----------
+
+    /// Manda una nota a la papelera. Conserva su carpeta para volver a ella al restaurar.
+    pub fn trash(&mut self, id: NoteId) -> Result<(), Error> {
+        let t = note::now();
+        self.note_mut(id)?.deleted = Some(t);
+        Ok(())
+    }
+
+    /// Saca una nota de la papelera.
+    pub fn restore(&mut self, id: NoteId) -> Result<(), Error> {
+        self.note_mut(id)?.deleted = None;
+        Ok(())
+    }
+
+    /// Borra del todo las notas de la papelera. Devuelve cuántas había.
+    pub fn empty_trash(&mut self) -> usize {
+        let before = self.notes.len();
+        self.notes.retain(|n| n.deleted.is_none());
+        before - self.notes.len()
+    }
+
+    /// Borra del todo las notas que llevan en la papelera más de `max_age_secs`
+    /// segundos. Devuelve cuántas se han borrado.
+    pub fn purge_trash(&mut self, max_age_secs: u64) -> usize {
+        let limit = note::now().saturating_sub(max_age_secs);
+        let before = self.notes.len();
+        self.notes
+            .retain(|n| !n.deleted.is_some_and(|t| t <= limit));
+        before - self.notes.len()
     }
 
     /// Cambia la contraseña de una vez. Equivale a [`Vault::begin_password_change`],
@@ -202,7 +328,7 @@ impl Vault {
         prefix.extend_from_slice(&self.wrapped_key);
         debug_assert_eq!(prefix.len(), PREFIX_LEN);
 
-        let plain = codec::encode(&self.notes)?;
+        let plain = codec::encode(&self.folders, &self.notes)?;
         let payload_nonce = crypto::random_nonce()?;
         let payload = crypto::seal(&self.master, &payload_nonce, &plain, &prefix)?;
 
@@ -627,6 +753,188 @@ mod tests {
             Vault::create_with_params(tmp_vault(&dir), b"", fast()),
             Err(Error::EmptyPassword)
         ));
+    }
+
+    /// Copia el baúl v1 de `tests/fixtures` (creado con la versión anterior del código)
+    /// a un directorio temporal, para no modificar el original.
+    fn v1_fixture(dir: &tempfile::TempDir) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.vault");
+        let dst = dir.path().join("v1.vault");
+        fs::copy(src, &dst).unwrap();
+        dst
+    }
+
+    #[test]
+    fn opens_v1_vault_and_upgrades_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = v1_fixture(&dir);
+        assert_eq!(fs::read(&path).unwrap()[8..10], 1u16.to_le_bytes());
+
+        let mut v = Vault::open(&path, b"prueba-v1").unwrap();
+        assert_eq!(v.notes().len(), 2);
+        assert!(v.folders().is_empty());
+        let titles: Vec<_> = v.notes().iter().map(|n| n.title().to_string()).collect();
+        assert!(titles.contains(&"Nota de la v1".to_string()));
+        let second = v
+            .notes()
+            .iter()
+            .find(|n| n.title() == "Segunda nota")
+            .unwrap();
+        assert_eq!(second.body(), "Con acentos: cámara, año, ü.");
+        assert!(
+            v.notes()
+                .iter()
+                .all(|n| n.folder().is_none() && !n.in_trash())
+        );
+
+        let f = v.add_folder("Nueva".into()).unwrap();
+        let id = v.notes()[0].id();
+        v.move_note(id, Some(f)).unwrap();
+        v.save().unwrap();
+        drop(v);
+
+        // Ya está en la versión actual y conserva todo.
+        assert_eq!(
+            fs::read(&path).unwrap()[8..10],
+            format::VERSION.to_le_bytes()
+        );
+        let v = Vault::open(&path, b"prueba-v1").unwrap();
+        assert_eq!(v.notes().len(), 2);
+        assert_eq!(v.get(id).unwrap().folder(), Some(f));
+        // La copia .bak es la v1 original y se sigue abriendo.
+        Vault::open(sibling(&path, ".bak"), b"prueba-v1").unwrap();
+    }
+
+    #[test]
+    fn change_password_on_v1_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = v1_fixture(&dir);
+        let mut v = Vault::open(&path, b"prueba-v1").unwrap();
+        v.change_password(b"prueba-v1", b"nueva").unwrap();
+        drop(v);
+        assert_eq!(Vault::open(&path, b"nueva").unwrap().notes().len(), 2);
+    }
+
+    #[test]
+    fn rejects_newer_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[8..10].copy_from_slice(&(format::VERSION + 1).to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            Vault::open(&path, b"pw"),
+            Err(Error::UnsupportedVersion(_))
+        ));
+    }
+
+    #[test]
+    fn folders_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let f = v.add_folder("Viajes".into()).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        v.move_note(a, Some(f)).unwrap();
+        v.rename_folder(f, "Vacaciones".into()).unwrap();
+        v.save().unwrap();
+        drop(v);
+
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.folders().len(), 1);
+        assert_eq!(v.folder(f).unwrap().name(), "Vacaciones");
+        assert_eq!(v.get(a).unwrap().folder(), Some(f));
+        assert_eq!(v.get(b).unwrap().folder(), None);
+    }
+
+    #[test]
+    fn move_to_missing_folder_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let f = v.add_folder("x".into()).unwrap();
+        v.delete_folder(f).unwrap();
+        assert!(matches!(
+            v.move_note(a, Some(f)),
+            Err(Error::FolderNotFound)
+        ));
+    }
+
+    #[test]
+    fn deleting_folder_sends_notes_to_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let f = v.add_folder("Viajes".into()).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        v.move_note(a, Some(f)).unwrap();
+        v.delete_folder(f).unwrap();
+
+        assert!(v.folders().is_empty());
+        let a = v.get(a).unwrap();
+        assert!(a.in_trash());
+        assert_eq!(a.folder(), None);
+        assert!(!v.get(b).unwrap().in_trash());
+    }
+
+    #[test]
+    fn trash_restore_and_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let f = v.add_folder("Viajes".into()).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        v.move_note(a, Some(f)).unwrap();
+        v.trash(a).unwrap();
+        v.trash(b).unwrap();
+        v.save().unwrap();
+        drop(v);
+
+        let mut v = Vault::open(&path, b"pw").unwrap();
+        assert!(v.get(a).unwrap().in_trash());
+        v.restore(a).unwrap();
+        // Vuelve a su carpeta.
+        let restored = v.get(a).unwrap();
+        assert!(!restored.in_trash());
+        assert_eq!(restored.folder(), Some(f));
+
+        assert_eq!(v.empty_trash(), 1);
+        assert!(v.get(b).is_none());
+        assert!(v.get(a).is_some());
+    }
+
+    #[test]
+    fn purge_removes_only_old_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let old = v.add("vieja".into(), String::new()).unwrap();
+        let recent = v.add("reciente".into(), String::new()).unwrap();
+        let kept = v.add("fuera".into(), String::new()).unwrap();
+        const DAY: u64 = 24 * 60 * 60;
+        v.trash(recent).unwrap();
+        v.note_mut(old).unwrap().deleted = Some(note::now() - 31 * DAY);
+
+        assert_eq!(v.purge_trash(30 * DAY), 1);
+        assert!(v.get(old).is_none());
+        assert!(v.get(recent).is_some());
+        assert!(v.get(kept).is_some());
+    }
+
+    #[test]
+    fn note_in_missing_folder_is_loose_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        // Estado imposible con la API pública, simulando un fallo.
+        v.note_mut(a).unwrap().folder = Some(FolderId([1; 16]));
+        v.save().unwrap();
+        drop(v);
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.get(a).unwrap().folder(), None);
     }
 
     #[cfg(unix)]

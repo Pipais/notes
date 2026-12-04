@@ -24,6 +24,6 @@ mod vault;
 
 pub use error::Error;
 pub use format::KdfParams;
-pub use note::{Note, NoteId};
+pub use note::{Folder, FolderId, Note, NoteId};
 pub use vault::{NewKeys, PasswordChange, Vault};
 pub use zeroize::Zeroizing;

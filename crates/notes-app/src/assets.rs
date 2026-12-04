@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
 
-icon_assets!(ExtraIcons, [Lock, Monitor, SquarePen, Trash]);
+icon_assets!(ExtraIcons, [FolderPlus, Lock, Monitor, SquarePen, Trash]);
 
 pub struct AppAssets;
 

@@ -1,9 +1,13 @@
-//! Formato binario del archivo del baúl (versión 1).
+//! Formato binario del archivo del baúl (versión 2; se sigue leyendo la 1).
+//!
+//! Las dos versiones tienen la misma disposición de bytes; cambia lo que hay dentro del
+//! contenido cifrado (la 2 añade carpetas y papelera, ver `codec.rs`). La versión forma
+//! parte de la cabecera autenticada, así que no se puede cambiar sin romper el descifrado.
 //!
 //! ```text
 //! offset  tamaño  campo
 //! 0       8       magic "NOTESVLT"
-//! 8       2       versión (u16 LE) = 1
+//! 8       2       versión (u16 LE) = 2
 //! 10      4       Argon2 m_cost en KiB (u32 LE)
 //! 14      4       Argon2 t_cost (u32 LE)
 //! 18      4       Argon2 p_cost (u32 LE)
@@ -22,7 +26,10 @@ use crate::Error;
 use crate::crypto::{KEY_LEN, NONCE_LEN, TAG_LEN};
 
 pub const MAGIC: &[u8; 8] = b"NOTESVLT";
-pub const VERSION: u16 = 1;
+/// Versión que se escribe.
+pub const VERSION: u16 = 2;
+/// Versión más antigua que se sigue leyendo.
+pub const MIN_VERSION: u16 = 1;
 pub const SALT_LEN: usize = 16;
 
 pub const HEADER_LEN: usize = 8 + 2 + 4 + 4 + 4 + SALT_LEN; // 38
@@ -102,6 +109,7 @@ pub fn encode_header(kdf: &KdfParams) -> [u8; HEADER_LEN] {
 
 /// Partes de un archivo de baúl ya separadas, aún cifradas.
 pub struct RawVault<'a> {
+    pub version: u16,
     pub kdf: KdfParams,
     pub prefix: &'a [u8],
     pub header: &'a [u8],
@@ -116,7 +124,7 @@ pub fn parse(bytes: &[u8]) -> Result<RawVault<'_>, Error> {
         return Err(Error::NotAVault);
     }
     let version = u16::from_le_bytes([bytes[8], bytes[9]]);
-    if version != VERSION {
+    if !(MIN_VERSION..=VERSION).contains(&version) {
         return Err(Error::UnsupportedVersion(version));
     }
     if bytes.len() < MIN_FILE_LEN {
@@ -133,6 +141,7 @@ pub fn parse(bytes: &[u8]) -> Result<RawVault<'_>, Error> {
 
     let o = HEADER_LEN;
     Ok(RawVault {
+        version,
         kdf,
         prefix: &bytes[..PREFIX_LEN],
         header: &bytes[..HEADER_LEN],

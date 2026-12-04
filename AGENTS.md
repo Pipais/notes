@@ -22,6 +22,8 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
   src/format.rs        Formato binario v1 del archivo (cabecera, límites de Argon2).
   src/codec.rs         Serialización de las notas en claro, con relleno a 4 KiB.
   src/vault.rs         API pública `Vault` y guardado atómico con `.bak`.
+  tests/fixtures/      `v1.vault`: baúl real de la versión 1 del formato (contraseña
+                       `prueba-v1`), para comprobar que se sigue abriendo. No lo regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
   src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
