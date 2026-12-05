@@ -12,7 +12,10 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   bloqueo, y sale el último que abriste.
 - Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
   30 días; después se borra del todo.
-- Buscar dentro de la nota (Cmd+F).
+- Buscar dentro de la nota (⌘F).
+- Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado: nota nueva
+  (⌘N), carpeta nueva (⇧⌘N), nota de arriba y de abajo (fn⌃↑ y fn⌃↓), mandar la nota a
+  la papelera (⇧⌘⌫), mostrar u ocultar la barra lateral (⌃⌘S) y bloquear (⌘L).
 - Modo claro, oscuro o el del sistema.
 - Se bloquea a mano, tras un rato sin actividad (5 minutos si no eliges otro tiempo) y
   en cuanto el Mac se suspende o se bloquea la pantalla. Se puede cambiar la contraseña.
@@ -210,9 +213,13 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 
 - **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
   registros que un agente sí podría leer.
-- **Cómo:** la app no escribe nada sin cifrar salvo dos archivos pequeños junto a los
-  baúles: `apariencia` (modo claro u oscuro) y `ultimo-baul` (el nombre del último baúl
-  abierto, para que salga elegido al volver).
+- **Cómo:** la app no escribe nada sin cifrar salvo tres archivos pequeños junto a los
+  baúles: `apariencia` (modo claro u oscuro), `ultimo-baul` (el nombre del último baúl
+  abierto, para que salga elegido al volver) y `atajos` (las combinaciones de teclas).
+  Ninguno dice nada de las notas. Otro programa podría editarlos, pero como mucho
+  cambiaría el aspecto, qué baúl sale elegido o qué tecla hace qué (por ejemplo, que una
+  combinación mande la nota a la papelera, de donde se recupera); lo que sí afecta a la
+  seguridad, como el tiempo de autobloqueo, va cifrado dentro del baúl (punto 8).
 - **Coste:** no hay editores externos ni exportación sin cifrar.
 
 ### 12. Los nombres de los baúles se ven
