@@ -102,6 +102,9 @@ pub struct Note {
     /// Cuándo se mandó a la papelera (segundos desde la época Unix), o `None`.
     #[zeroize(skip)]
     pub(crate) deleted: Option<u64>,
+    /// Fijada arriba de su lista.
+    #[zeroize(skip)]
+    pub(crate) pinned: bool,
     pub(crate) title: String,
     pub(crate) body: String,
 }
@@ -132,6 +135,37 @@ impl Note {
     pub fn in_trash(&self) -> bool {
         self.deleted.is_some()
     }
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+}
+
+/// Cómo se ordenan las notas en la lista. Se guarda en el baúl.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    /// La última cambiada, primero.
+    #[default]
+    Modified,
+    /// La última creada, primero.
+    Created,
+    /// Por título, de la A a la Z.
+    Title,
+}
+
+impl SortOrder {
+    pub const ALL: [SortOrder; 3] = [SortOrder::Modified, SortOrder::Created, SortOrder::Title];
+
+    pub(crate) fn to_byte(self) -> u8 {
+        match self {
+            SortOrder::Modified => 0,
+            SortOrder::Created => 1,
+            SortOrder::Title => 2,
+        }
+    }
+
+    pub(crate) fn from_byte(b: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.to_byte() == b)
+    }
 }
 
 impl fmt::Debug for Note {
@@ -142,6 +176,7 @@ impl fmt::Debug for Note {
             .field("updated", &self.updated)
             .field("folder", &self.folder)
             .field("deleted", &self.deleted)
+            .field("pinned", &self.pinned)
             .field("title", &"<oculto>")
             .field("body", &"<oculto>")
             .finish()

@@ -18,6 +18,9 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   bloqueo, desplegable de baúles → Abrir una copia…
 - Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
   30 días; después se borra del todo.
+- Cada nota muestra cuándo se cambió ("hace 5 min", "ayer", "3 dic"). Se pueden fijar
+  arriba (⋯ → Fijar arriba) y ordenar por última modificación, fecha de creación o
+  título (Ajustes → Ordenar notas); el orden se guarda cifrado dentro del baúl.
 - Buscar en todas las notas (⇧⌘F), sin distinguir mayúsculas ni tildes, también en la
   papelera; y dentro de la nota abierta (⌘F). La búsqueda se hace en memoria, sobre el
   baúl abierto: no se guarda ningún índice en el disco.
@@ -260,9 +263,9 @@ con una franja amarilla.
 - Todas las notas y carpetas, títulos y nombres incluidos, se cifran juntas con
   **XChaCha20-Poly1305**. La cabecera está autenticada y el contenido se rellena en
   bloques de 4 KiB, para no revelar cuánto has escrito.
-- Formato del archivo en su versión 3 (la 2 añadió carpetas y papelera; la 3, el tiempo
-  de autobloqueo). Los baúles de las versiones 1 y 2 se siguen abriendo y pasan a la 3
-  al guardar.
+- Formato del archivo en su versión 4 (la 2 añadió carpetas y papelera; la 3, el tiempo
+  de autobloqueo; la 4, el orden de las notas y las fijadas). Los baúles de versiones
+  anteriores se siguen abriendo y pasan a la 4 al guardar.
 - Solo librerías de [RustCrypto](https://github.com/RustCrypto); nada de criptografía propia.
 
 ## Estructura

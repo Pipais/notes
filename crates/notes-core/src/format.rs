@@ -1,14 +1,14 @@
-//! Formato binario del archivo del baúl (versión 3; se siguen leyendo la 1 y la 2).
+//! Formato binario del archivo del baúl (versión 4; se siguen leyendo de la 1 a la 3).
 //!
 //! Todas las versiones tienen la misma disposición de bytes; cambia lo que hay dentro del
-//! contenido cifrado (la 2 añade carpetas y papelera, la 3 el autobloqueo; ver
-//! `codec.rs`). La versión forma
+//! contenido cifrado (la 2 añade carpetas y papelera, la 3 el autobloqueo, la 4 el orden
+//! de las notas y las fijadas; ver `codec.rs`). La versión forma
 //! parte de la cabecera autenticada, así que no se puede cambiar sin romper el descifrado.
 //!
 //! ```text
 //! offset  tamaño  campo
 //! 0       8       magic "NOTESVLT"
-//! 8       2       versión (u16 LE) = 3
+//! 8       2       versión (u16 LE) = 4
 //! 10      4       Argon2 m_cost en KiB (u32 LE)
 //! 14      4       Argon2 t_cost (u32 LE)
 //! 18      4       Argon2 p_cost (u32 LE)
@@ -28,7 +28,7 @@ use crate::crypto::{KEY_LEN, NONCE_LEN, TAG_LEN};
 
 pub const MAGIC: &[u8; 8] = b"NOTESVLT";
 /// Versión que se escribe.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// Versión más antigua que se sigue leyendo.
 pub const MIN_VERSION: u16 = 1;
 pub const SALT_LEN: usize = 16;

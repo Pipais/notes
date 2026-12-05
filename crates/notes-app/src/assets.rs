@@ -10,7 +10,17 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 icon_assets!(
     ExtraIcons,
-    [FolderPlus, Keyboard, Lock, Monitor, SquarePen, Trash]
+    [
+        ArrowUpDown,
+        FolderPlus,
+        Keyboard,
+        Lock,
+        Monitor,
+        Pin,
+        PinOff,
+        SquarePen,
+        Trash
+    ]
 );
 
 pub struct AppAssets;

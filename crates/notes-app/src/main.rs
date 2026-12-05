@@ -7,6 +7,7 @@ mod assets;
 mod auto_lock;
 mod capture;
 mod clipboard;
+mod dates;
 mod hardening;
 mod note_search;
 mod password_strength;

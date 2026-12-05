@@ -8,7 +8,7 @@ use crate::Error;
 use crate::codec::{self, Settings};
 use crate::crypto::{self, Key, NONCE_LEN};
 use crate::format::{self, KdfParams, MAX_FILE_LEN, PREFIX_LEN};
-use crate::note::{self, Folder, FolderId, Note, NoteId};
+use crate::note::{self, Folder, FolderId, Note, NoteId, SortOrder};
 
 /// Un baúl abierto. Mientras existe, la clave maestra y las notas están en memoria;
 /// al soltarlo se borran.
@@ -166,6 +166,7 @@ impl Vault {
             updated: t,
             folder: None,
             deleted: None,
+            pinned: false,
             title,
             body,
         });
@@ -219,6 +220,23 @@ impl Vault {
     /// Cambia el autobloqueo en memoria. Llama a [`Vault::save`] para persistirlo.
     pub fn set_auto_lock_secs(&mut self, secs: Option<u32>) {
         self.settings.auto_lock_secs = secs;
+    }
+
+    /// Orden de la lista de notas (los baúles anteriores a la versión 4 del formato, por
+    /// última modificación).
+    pub fn sort_order(&self) -> SortOrder {
+        self.settings.sort
+    }
+
+    /// Cambia el orden en memoria. Llama a [`Vault::save`] para persistirlo.
+    pub fn set_sort_order(&mut self, sort: SortOrder) {
+        self.settings.sort = sort;
+    }
+
+    /// Fija una nota arriba de su lista, o la suelta. No cambia su fecha de modificación.
+    pub fn set_pinned(&mut self, id: NoteId, pinned: bool) -> Result<(), Error> {
+        self.note_mut(id)?.pinned = pinned;
+        Ok(())
     }
 
     // ---------- Carpetas ----------
@@ -993,6 +1011,62 @@ mod tests {
         let path = tmp_vault(&dir);
         Vault::create_with_params(&path, b"pw", fast()).unwrap();
         assert!(Vault::check_file(&path).is_ok());
+    }
+
+    /// Copia el baúl v3 de `tests/fixtures` (creado con el código de la versión 3:
+    /// autobloqueo de 15 minutos, "Tortilla" en la carpeta "Recetas", "Ideas" suelta y
+    /// "Vieja" en la papelera).
+    fn v3_fixture(dir: &tempfile::TempDir) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v3.vault");
+        let dst = dir.path().join("v3.vault");
+        fs::copy(src, &dst).unwrap();
+        dst
+    }
+
+    #[test]
+    fn opens_v3_vault_and_upgrades_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = v3_fixture(&dir);
+        assert_eq!(fs::read(&path).unwrap()[8..10], 3u16.to_le_bytes());
+
+        let mut v = Vault::open(&path, b"prueba-v3").unwrap();
+        assert_eq!(v.auto_lock_secs(), Some(900));
+        assert_eq!(v.sort_order(), SortOrder::Modified);
+        assert_eq!(v.folders()[0].name(), "Recetas");
+        let by_title = |v: &Vault, t: &str| v.notes().iter().find(|n| n.title() == t).cloned();
+        let tortilla = by_title(&v, "Tortilla").unwrap();
+        assert_eq!(tortilla.folder(), Some(v.folders()[0].id()));
+        assert_eq!(tortilla.body(), "Huevos, patatas y cebolla");
+        assert!(by_title(&v, "Vieja").unwrap().in_trash());
+        assert!(v.notes().iter().all(|n| !n.pinned()));
+
+        v.set_pinned(tortilla.id(), true).unwrap();
+        v.set_sort_order(SortOrder::Title);
+        v.save().unwrap();
+        drop(v);
+
+        assert_eq!(
+            fs::read(&path).unwrap()[8..10],
+            format::VERSION.to_le_bytes()
+        );
+        let v = Vault::open(&path, b"prueba-v3").unwrap();
+        assert_eq!(v.sort_order(), SortOrder::Title);
+        assert_eq!(v.auto_lock_secs(), Some(900));
+        assert!(by_title(&v, "Tortilla").unwrap().pinned());
+        assert!(!by_title(&v, "Ideas").unwrap().pinned());
+        // La copia .bak es la v3 original y se sigue abriendo.
+        Vault::open(sibling(&path, ".bak"), b"prueba-v3").unwrap();
+    }
+
+    #[test]
+    fn pinning_keeps_modification_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let id = v.add("t".into(), "b".into()).unwrap();
+        let before = v.get(id).unwrap().updated();
+        v.set_pinned(id, true).unwrap();
+        assert!(v.get(id).unwrap().pinned());
+        assert_eq!(v.get(id).unwrap().updated(), before);
     }
 
     #[test]

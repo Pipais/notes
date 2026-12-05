@@ -5,12 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
-## Organización
-
-- **Ordenar y fijar notas.** Mostrar la fecha de modificación en cada fila ("hace 2
-  horas"; el baúl ya la guarda), ordenar por fecha o por título y fijar notas arriba.
-  Fijar cambia el formato del baúl: ver la regla 5 de `AGENTS.md`.
-
 ## Copias e importar
 
 - **Importar notas** desde archivos Markdown o de texto (Apple Notes no exporta fácil).
