@@ -108,10 +108,23 @@ struct Unlocked {
     shortcuts_panel: Option<ShortcutsPanel>,
     /// Panel del baúl (Ajustes): cambiarle el nombre o eliminarlo.
     vault_panel: Option<VaultPanel>,
+    /// Resultado de importar notas (ver import.rs).
+    import_panel: Option<ImportPanel>,
     /// Buscar en todas las notas: con texto, la barra lateral enseña los resultados en
     /// lugar del árbol (ver note_search.rs).
     filter: Entity<InputState>,
     _filter_subs: Vec<Subscription>,
+}
+
+struct ImportPanel {
+    /// Notas importadas.
+    imported: usize,
+    /// Carpetas del baúl creadas para las carpetas elegidas.
+    folders: Vec<String>,
+    /// Archivos que no se importaron, con el motivo.
+    skipped: Vec<(PathBuf, String)>,
+    /// Lo que se eligió, para enseñarlo en el Finder.
+    sources: Vec<PathBuf>,
 }
 
 struct VaultPanel {
@@ -486,6 +499,7 @@ impl NotesApp {
                     password_form: None,
                     shortcuts_panel: None,
                     vault_panel: None,
+                    import_panel: None,
                     search: None,
                     renaming: None,
                     filter,
@@ -596,6 +610,7 @@ impl NotesApp {
         };
         u.shortcuts_panel = None;
         u.vault_panel = None;
+        u.import_panel = None;
         u.password_form = Some(PasswordForm {
             current,
             new,
@@ -761,6 +776,7 @@ impl NotesApp {
         u.password_form = None;
         u.shortcuts_panel = None;
         u.vault_panel = None;
+        u.import_panel = None;
         let Some(note) = u.vault.get(id) else {
             return;
         };
@@ -1373,6 +1389,7 @@ impl NotesApp {
         };
         u.password_form = None;
         u.shortcuts_panel = None;
+        u.import_panel = None;
         u.search = None;
         u.vault_panel = Some(VaultPanel {
             name,
@@ -1563,6 +1580,118 @@ impl NotesApp {
         cx.notify();
     }
 
+    // ---------- Importar notas ----------
+
+    /// Elige archivos de texto o Markdown, o carpetas, y los añade como notas.
+    fn import_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password_change_running() {
+            return;
+        }
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Importar".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = answer.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.finish_import_notes(paths, window, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_import_notes(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Si entretanto se bloqueó, no se importa nada.
+        if !matches!(self.screen, Screen::Unlocked(_)) {
+            return;
+        }
+        self.flush(cx);
+        self.clear_filter(window, cx);
+        let target = self.current_folder();
+        let plan = crate::import::plan(&paths);
+        let mut skipped = plan.skipped.clone();
+        let mut imported = 0;
+        let mut folders = Vec::new();
+        let mut first = None;
+        let mut error = None;
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        for (folder_name, files) in &plan.groups {
+            let folder = match folder_name {
+                Some(name) => match u.vault.add_folder(name.clone()) {
+                    Ok(id) => {
+                        folders.push(name.clone());
+                        Some(id)
+                    }
+                    Err(e) => {
+                        error = Some(e.to_string());
+                        break;
+                    }
+                },
+                None => target,
+            };
+            for file in files {
+                match crate::import::read(file) {
+                    Ok(note) => {
+                        let added = u.vault.add(note.title, note.body).and_then(|id| {
+                            u.vault.move_note(id, folder)?;
+                            Ok(id)
+                        });
+                        match added {
+                            Ok(id) => {
+                                imported += 1;
+                                first.get_or_insert(id);
+                            }
+                            Err(e) => skipped.push((file.clone(), e.to_string())),
+                        }
+                    }
+                    Err(reason) => skipped.push((file.clone(), reason)),
+                }
+            }
+        }
+        if let Err(e) = u.vault.save() {
+            error = Some(e.to_string());
+        }
+        u.status = match error {
+            Some(e) => format!("Error al importar: {e}").into(),
+            None => format!("Importadas {imported} notas").into(),
+        };
+        if let Some(id) = first {
+            self.open_note(id, window, cx);
+        }
+        if let Screen::Unlocked(u) = &mut self.screen {
+            u.import_panel = Some(ImportPanel {
+                imported,
+                folders,
+                skipped,
+                sources: paths,
+            });
+        }
+        cx.notify();
+    }
+
+    fn close_import_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        u.import_panel = None;
+        if let Some(editor) = &u.editor {
+            editor.body.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     // ---------- Atajos de teclado ----------
 
     /// Atiende una pulsación antes que los campos de texto. Devuelve si era un atajo (o
@@ -1632,8 +1761,10 @@ impl NotesApp {
             return false;
         };
         // Con un formulario o un panel abierto, solo lo que no cambia de nota.
-        let busy =
-            u.password_form.is_some() || u.shortcuts_panel.is_some() || u.vault_panel.is_some();
+        let busy = u.password_form.is_some()
+            || u.shortcuts_panel.is_some()
+            || u.vault_panel.is_some()
+            || u.import_panel.is_some();
         let editing = u.editor.as_ref().map(|e| e.trashed);
         match command {
             Command::Lock => self.lock(window, cx),
@@ -1758,6 +1889,7 @@ impl NotesApp {
         };
         u.password_form = None;
         u.vault_panel = None;
+        u.import_panel = None;
         u.search = None;
         u.shortcuts_panel = Some(ShortcutsPanel::default());
         // Que el foco salga del editor: lo que se teclee aquí no debe ir a la nota.
@@ -2198,12 +2330,15 @@ impl NotesApp {
             self.render_shortcuts_panel(panel, cx)
         } else if let Some(panel) = &u.vault_panel {
             self.render_vault_panel(panel, cx)
+        } else if let Some(panel) = &u.import_panel {
+            self.render_import_panel(panel, cx)
         } else {
             self.render_editor(u, cx)
         };
         let show_note_menu = u.password_form.is_none()
             && u.shortcuts_panel.is_none()
             && u.vault_panel.is_none()
+            && u.import_panel.is_none()
             && u.editor.is_some();
         let toolbar = div()
             .h_flex()
@@ -2306,6 +2441,7 @@ impl NotesApp {
                 let for_lock = this.clone();
                 let for_shortcuts = this.clone();
                 let for_vault = this.clone();
+                let for_import = this.clone();
                 let for_sort = this.clone();
                 menu.submenu_with_icon(
                     Some(Icon::new(appearance_icon)),
@@ -2357,6 +2493,15 @@ impl NotesApp {
                     },
                 )
                 .separator()
+                .item(
+                    PopupMenuItem::new("Importar notas…")
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .on_click(move |_, window, cx| {
+                            for_import
+                                .update(cx, |this, cx| this.import_notes(window, cx))
+                                .ok();
+                        }),
+                )
                 .item(
                     PopupMenuItem::new("Baúl…")
                         .icon(Icon::new(IconName::Inbox))
@@ -3193,6 +3338,105 @@ impl NotesApp {
 }
 
 impl NotesApp {
+    fn render_import_panel(&self, panel: &ImportPanel, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let summary = match panel.imported {
+            0 => "No se ha importado ninguna nota.".to_string(),
+            1 => "Se ha importado 1 nota.".to_string(),
+            n => format!("Se han importado {n} notas."),
+        };
+        let mut card = div()
+            .v_flex()
+            .gap_3()
+            .w(px(460.))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Importar notas"),
+            )
+            .child(div().text_sm().child(summary));
+        if !panel.folders.is_empty() {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Carpetas nuevas: {}.", panel.folders.join(", "))),
+            );
+        }
+        if !panel.skipped.is_empty() {
+            let shown = panel.skipped.iter().take(8).map(|(path, reason)| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{name}: {reason}"))
+            });
+            card = card
+                .child(div().text_sm().child("No se han importado:"))
+                .child(div().v_flex().gap_1().children(shown));
+            if panel.skipped.len() > 8 {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("… y {} más.", panel.skipped.len() - 8)),
+                );
+            }
+        }
+        if panel.imported > 0 {
+            card = card.child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.warning)
+                    .child(div().text_sm().child(
+                        "Los archivos originales siguen sin cifrar en el disco, donde cualquier \
+                         programa puede leerlos. Las notas ya están en el baúl: si no los \
+                         necesitas, bórralos (y vacía la Papelera).",
+                    ))
+                    .child({
+                        let first = panel.sources.first().cloned();
+                        div().h_flex().child(
+                            Button::new("reveal-sources")
+                                .tab_stop(false)
+                                .outline()
+                                .label("Mostrar los originales en el Finder")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    if let Some(path) = &first {
+                                        cx.reveal_path(path);
+                                    }
+                                })),
+                        )
+                    }),
+            );
+        }
+        card = card.child(
+            div().h_flex().justify_end().child(
+                Button::new("close-import")
+                    .tab_stop(false)
+                    .primary()
+                    .label("Listo")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_import_panel(window, cx)),
+                    ),
+            ),
+        );
+        centered_panel("import-panel", card).on_key_down(cx.listener(
+            |this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close_import_panel(window, cx);
+                }
+            },
+        ))
+    }
+
     fn render_vault_panel(&self, panel: &VaultPanel, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let can_delete = panel.confirm.read(cx).value().trim() == self.current;

@@ -51,6 +51,7 @@ scripts/
                        confidencial y borrado al minuto.
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
                        textos en español y niveles pensados para Argon2).
+  src/import.rs        Importar notas de archivos Markdown o de texto (y de carpetas).
   src/note_search.rs   Buscar en todas las notas (sin mayúsculas ni tildes) y el
                        fragmento de texto de cada resultado.
   src/paths.rs         Ubicación del baúl por sistema operativo.
