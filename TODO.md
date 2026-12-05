@@ -12,11 +12,6 @@ y Linux queda al final, en "Más adelante".
   solo frenado por Argon2. Avisar si es débil (longitud, palabras comunes) sin
   impedirla. Mirar si hay un crate pequeño y fiable (p. ej. `zxcvbn`) o hacer algo
   simple; nada de enviar la contraseña a ningún sitio.
-- **Elegir el tiempo de autobloqueo.** Hoy el baúl se bloquea a los 5 minutos sin
-  usarlo. Poder elegirlo (p. ej. 5 min, 15 min, 1 hora, solo al suspender el Mac) y
-  guardarlo junto a `apariencia`. Con el baúl abierto ya protegen las demás defensas;
-  más tiempo abierto solo importa frente a root, que puede leer la memoria. Explicarlo
-  en el README.
 
 ## Organización
 

@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroize;
 
+use crate::Error;
+use crate::codec::{self, Settings};
 use crate::crypto::{self, Key, NONCE_LEN};
 use crate::format::{self, KdfParams, MAX_FILE_LEN, PREFIX_LEN};
 use crate::note::{self, Folder, FolderId, Note, NoteId};
-use crate::{Error, codec};
 
 /// Un baúl abierto. Mientras existe, la clave maestra y las notas están en memoria;
 /// al soltarlo se borran.
@@ -17,6 +18,7 @@ pub struct Vault {
     master: Key,
     wrap_nonce: [u8; NONCE_LEN],
     wrapped_key: Vec<u8>,
+    settings: Settings,
     folders: Vec<Folder>,
     notes: Vec<Note>,
 }
@@ -54,6 +56,7 @@ impl Vault {
             master,
             wrap_nonce,
             wrapped_key,
+            settings: Settings::default(),
             folders: Vec::new(),
             notes: Vec::new(),
         };
@@ -79,7 +82,11 @@ impl Vault {
         master.copy_from_slice(&master_bytes);
 
         let plain = crypto::open(&master, &raw.payload_nonce, raw.payload, raw.prefix)?;
-        let (folders, mut notes) = codec::decode(&plain, raw.version)?;
+        let codec::Content {
+            settings,
+            folders,
+            mut notes,
+        } = codec::decode(&plain, raw.version)?;
         // Una nota que apunta a una carpeta que no existe queda suelta: mejor eso que no
         // poder abrir el baúl.
         for n in &mut notes {
@@ -106,6 +113,7 @@ impl Vault {
             master,
             wrap_nonce,
             wrapped_key,
+            settings,
             folders,
             notes,
         })
@@ -171,6 +179,21 @@ impl Vault {
             .iter_mut()
             .find(|n| n.id == id)
             .ok_or(Error::NoteNotFound)
+    }
+
+    // ---------- Ajustes ----------
+
+    /// Segundos sin actividad tras los que la app debe bloquear el baúl, o `None` si solo
+    /// se bloquea al suspender o al bloquear la pantalla. Se guarda cifrado dentro del
+    /// baúl, así que otro programa no puede cambiarlo. Los baúles anteriores a la versión
+    /// 3 del formato tienen el de siempre, 5 minutos.
+    pub fn auto_lock_secs(&self) -> Option<u32> {
+        self.settings.auto_lock_secs
+    }
+
+    /// Cambia el autobloqueo en memoria. Llama a [`Vault::save`] para persistirlo.
+    pub fn set_auto_lock_secs(&mut self, secs: Option<u32>) {
+        self.settings.auto_lock_secs = secs;
     }
 
     // ---------- Carpetas ----------
@@ -328,7 +351,7 @@ impl Vault {
         prefix.extend_from_slice(&self.wrapped_key);
         debug_assert_eq!(prefix.len(), PREFIX_LEN);
 
-        let plain = codec::encode(&self.folders, &self.notes)?;
+        let plain = codec::encode(&self.settings, &self.folders, &self.notes)?;
         let payload_nonce = crypto::random_nonce()?;
         let payload = crypto::seal(&self.master, &payload_nonce, &plain, &prefix)?;
 
@@ -809,6 +832,66 @@ mod tests {
         assert_eq!(v.get(id).unwrap().folder(), Some(f));
         // La copia .bak es la v1 original y se sigue abriendo.
         Vault::open(sibling(&path, ".bak"), b"prueba-v1").unwrap();
+    }
+
+    /// Copia el baúl v2 de `tests/fixtures` (creado con el código de la versión 2: una
+    /// carpeta "Viajes" con "Billetes", "Suelta" sin carpeta y "Borrada" en la papelera).
+    fn v2_fixture(dir: &tempfile::TempDir) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2.vault");
+        let dst = dir.path().join("v2.vault");
+        fs::copy(src, &dst).unwrap();
+        dst
+    }
+
+    #[test]
+    fn opens_v2_vault_and_upgrades_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = v2_fixture(&dir);
+        assert_eq!(fs::read(&path).unwrap()[8..10], 2u16.to_le_bytes());
+
+        let mut v = Vault::open(&path, b"prueba-v2").unwrap();
+        assert_eq!(v.auto_lock_secs(), Some(codec::DEFAULT_AUTO_LOCK_SECS));
+        assert_eq!(v.folders().len(), 1);
+        let viajes = v.folders()[0].id();
+        assert_eq!(v.folders()[0].name(), "Viajes");
+        let by_title = |v: &Vault, t: &str| v.notes().iter().find(|n| n.title() == t).cloned();
+        let billetes = by_title(&v, "Billetes").unwrap();
+        assert_eq!(billetes.folder(), Some(viajes));
+        assert_eq!(billetes.body(), "Tren a Lisboa el día 3");
+        assert!(by_title(&v, "Suelta").unwrap().folder().is_none());
+        assert!(by_title(&v, "Borrada").unwrap().in_trash());
+
+        v.set_auto_lock_secs(None);
+        v.save().unwrap();
+        drop(v);
+
+        // Ya está en la versión actual y conserva todo, más el ajuste nuevo.
+        assert_eq!(
+            fs::read(&path).unwrap()[8..10],
+            format::VERSION.to_le_bytes()
+        );
+        let v = Vault::open(&path, b"prueba-v2").unwrap();
+        assert_eq!(v.auto_lock_secs(), None);
+        assert_eq!(v.notes().len(), 3);
+        assert_eq!(by_title(&v, "Billetes").unwrap().folder(), Some(viajes));
+        // La copia .bak es la v2 original y se sigue abriendo.
+        let bak = Vault::open(sibling(&path, ".bak"), b"prueba-v2").unwrap();
+        assert_eq!(bak.auto_lock_secs(), Some(codec::DEFAULT_AUTO_LOCK_SECS));
+    }
+
+    #[test]
+    fn auto_lock_setting_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        assert_eq!(v.auto_lock_secs(), Some(codec::DEFAULT_AUTO_LOCK_SECS));
+        v.set_auto_lock_secs(Some(3600));
+        v.save().unwrap();
+        drop(v);
+        assert_eq!(
+            Vault::open(&path, b"pw").unwrap().auto_lock_secs(),
+            Some(3600)
+        );
     }
 
     #[test]

@@ -9,13 +9,14 @@ use gpui_kit::component::input::{
     Backspace, Copy as CopyAction, Cut as CutAction, Input, InputEvent, InputState, Position,
     Search, Textarea, TextareaState,
 };
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, Vault, Zeroizing};
 
 use crate::appearance::{Appearance, settings_path};
+use crate::auto_lock;
 use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
 use crate::secure_input::SecureInput;
@@ -23,8 +24,6 @@ use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
 use crate::vaults::{self, VaultDir};
 
-/// Tiempo sin actividad tras el que el baúl se bloquea solo.
-const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
 /// Espera tras la última pulsación antes de cifrar y guardar.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 const MIN_PASSWORD_CHARS: usize = 10;
@@ -185,8 +184,10 @@ impl NotesApp {
                         .into();
                         cx.notify();
                     }
-                    if matches!(this.screen, Screen::Unlocked(_))
-                        && this.last_activity.elapsed() >= AUTO_LOCK
+                    // El tiempo lo guarda cada baúl (ver auto_lock.rs).
+                    if let Screen::Unlocked(u) = &this.screen
+                        && auto_lock::after(u.vault.auto_lock_secs())
+                            .is_some_and(|limit| this.last_activity.elapsed() >= limit)
                     {
                         this.lock(window, cx);
                     }
@@ -1186,6 +1187,20 @@ impl NotesApp {
         cx.notify();
     }
 
+    /// Cambia el tiempo de autobloqueo de este baúl y lo guarda dentro, cifrado.
+    fn set_auto_lock(&mut self, secs: Option<u32>, cx: &mut Context<Self>) {
+        self.last_activity = Clock::now();
+        let done = format!("Autobloqueo: {}", auto_lock::label(secs).to_lowercase());
+        self.change_vault(
+            done,
+            |vault| {
+                vault.set_auto_lock_secs(secs);
+                Ok(())
+            },
+            cx,
+        );
+    }
+
     // ---------- Portapapeles ----------
 
     /// Copia (o corta) lo seleccionado en el campo con el foco con las protecciones de
@@ -1514,7 +1529,7 @@ impl NotesApp {
                                         }
                                     })),
                             )
-                            .child(self.render_appearance_menu(cx)),
+                            .child(self.render_settings_menu(u.vault.auto_lock_secs(), cx)),
                     )
                     .child(
                         Button::new("lock")
@@ -1597,10 +1612,7 @@ impl NotesApp {
             .border_t_1()
             .border_color(theme.border)
             .child(u.status.clone())
-            .child(format!(
-                "Se bloquea tras {} min sin actividad",
-                AUTO_LOCK.as_secs() / 60
-            ));
+            .child(self.render_auto_lock_status(u.vault.auto_lock_secs(), cx));
 
         div()
             .v_flex()
@@ -1617,31 +1629,63 @@ impl NotesApp {
             .into_any_element()
     }
 
-    /// Botón con el modo actual (sistema, claro u oscuro) que abre el menú para cambiarlo.
-    fn render_appearance_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Engranaje con los ajustes: apariencia y autobloqueo.
+    fn render_settings_menu(&self, auto_lock: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
         let current = self.appearance;
-        let icon = match current {
+        let appearance_icon = match current {
             Appearance::System => IconName::Monitor,
             Appearance::Light => IconName::Sun,
             Appearance::Dark => IconName::Moon,
         };
         let this = cx.entity().downgrade();
-        icon_button("appearance", icon, "Apariencia")
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for appearance in Appearance::ALL {
-                    let this = this.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(appearance.label())
-                            .checked(appearance == current)
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.set_appearance(appearance, window, cx)
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                menu
+        icon_button("settings", IconName::Settings, "Ajustes")
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
+                let for_appearance = this.clone();
+                let for_lock = this.clone();
+                menu.submenu_with_icon(
+                    Some(Icon::new(appearance_icon)),
+                    "Apariencia",
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for appearance in Appearance::ALL {
+                            let this = for_appearance.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(appearance.label())
+                                    .checked(appearance == current)
+                                    .on_click(move |_, window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.set_appearance(appearance, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        sub
+                    },
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(IconName::Lock)),
+                    "Bloqueo automático",
+                    window,
+                    cx,
+                    move |sub, _, _| auto_lock_items(sub, &for_lock, auto_lock),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// El texto de la barra de estado con el autobloqueo; al pulsarlo, se puede cambiar.
+    fn render_auto_lock_status(&self, current: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        Button::new("auto-lock-status")
+            .tab_stop(false)
+            .ghost()
+            .xsmall()
+            .dropdown_caret(true)
+            .label(auto_lock::status(current))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                auto_lock_items(menu, &this, current)
             })
             .into_any_element()
     }
@@ -2311,6 +2355,26 @@ fn password_input(
 
 /// Botón de solo icono, sin borde. El texto sale al pasar el ratón y es lo que lee
 /// VoiceOver. Fuera del orden de tabulación, como el resto de botones de la vista.
+/// Las opciones de autobloqueo, con la actual marcada.
+fn auto_lock_items(
+    mut menu: PopupMenu,
+    this: &WeakEntity<NotesApp>,
+    current: Option<u32>,
+) -> PopupMenu {
+    for secs in auto_lock::CHOICES {
+        let this = this.clone();
+        menu = menu.item(
+            PopupMenuItem::new(auto_lock::label(secs))
+                .checked(secs == current)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.set_auto_lock(secs, cx))
+                        .ok();
+                }),
+        );
+    }
+    menu
+}
+
 fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
     Button::new(id)
         .tab_stop(false)
