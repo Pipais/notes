@@ -118,6 +118,46 @@ struct Unlocked {
     _filter_subs: Vec<Subscription>,
 }
 
+/// Lo que se lleva al arrastrar una nota por la barra lateral.
+#[derive(Clone)]
+struct DraggedNote {
+    id: NoteId,
+    title: SharedString,
+}
+
+/// La etiqueta que sigue al puntero mientras se arrastra una nota.
+struct DragPreview {
+    title: SharedString,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_3()
+            .py_1()
+            .max_w(px(220.))
+            .truncate()
+            .rounded_md()
+            .text_sm()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .child(self.title.clone())
+    }
+}
+
+/// Dónde se suelta una nota.
+#[derive(Clone, Copy)]
+enum DropTarget {
+    Folder(FolderId),
+    /// Sin carpeta.
+    Loose,
+    Trash,
+}
+
 struct SharePanel {
     note: NoteId,
     /// Contraseña del baúl que se comparte (no la del tuyo).
@@ -1155,6 +1195,87 @@ impl NotesApp {
         };
         if count > 0 && u.editor.as_ref().is_some_and(|e| e.trashed) {
             self.open_first(window, cx);
+        }
+    }
+
+    /// Una nota soltada en una carpeta, entre las sueltas o en la papelera. Sacarla de la
+    /// papelera la restaura; meterla, la elimina (se puede recuperar).
+    fn drop_note(
+        &mut self,
+        id: NoteId,
+        target: DropTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.password_change_running() {
+            return;
+        }
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let Some(note) = u.vault.get(id) else {
+            return;
+        };
+        let (folder, trashed) = (note.folder(), note.in_trash());
+        let was_open = self.open_id() == Some(id);
+        let done: String;
+        let changed = match target {
+            DropTarget::Trash => {
+                if trashed {
+                    return;
+                }
+                done = "Nota movida a la papelera".into();
+                self.change_vault(done, |v| v.trash(id), cx)
+            }
+            DropTarget::Folder(f) => {
+                if folder == Some(f) && !trashed {
+                    return;
+                }
+                let name = u.vault.folder(f).map(|f| f.name().to_string());
+                let name = name.unwrap_or_default();
+                done = if trashed {
+                    format!("Nota restaurada en «{name}»")
+                } else {
+                    format!("Nota movida a «{name}»")
+                };
+                self.collapsed_folders.remove(&f);
+                self.change_vault(
+                    done,
+                    |v| {
+                        v.restore(id)?;
+                        v.move_note(id, Some(f))
+                    },
+                    cx,
+                )
+            }
+            DropTarget::Loose => {
+                if folder.is_none() && !trashed {
+                    return;
+                }
+                done = if trashed {
+                    "Nota restaurada".into()
+                } else {
+                    "Nota sacada de su carpeta".into()
+                };
+                self.change_vault(
+                    done,
+                    |v| {
+                        v.restore(id)?;
+                        v.move_note(id, None)
+                    },
+                    cx,
+                )
+            }
+        };
+        if !changed {
+            return;
+        }
+        match target {
+            // La nota abierta se fue a la papelera: abrir otra.
+            DropTarget::Trash if was_open => self.open_first(window, cx),
+            // Volver a abrirla la hace editable si venía de la papelera.
+            _ if was_open && trashed => self.open_note(id, window, cx),
+            _ => {}
         }
     }
 
@@ -2540,6 +2661,11 @@ impl NotesApp {
                     .gap_1()
                     .px_2()
                     .overflow_y_scroll()
+                    // Soltar una nota en el hueco de la lista la deja sin carpeta (lo que
+                    // cae sobre una fila lo atiende esa fila).
+                    .on_drop(cx.listener(|this, dragged: &DraggedNote, window, cx| {
+                        this.drop_note(dragged.id, DropTarget::Loose, window, cx)
+                    }))
                     .children(list),
             )
             .child(
@@ -3134,6 +3260,15 @@ impl NotesApp {
         } else {
             (title, theme.sidebar_foreground)
         };
+        let accent = theme.sidebar_accent;
+        let place = if note.in_trash() {
+            DropTarget::Trash
+        } else {
+            match note.folder() {
+                Some(f) => DropTarget::Folder(f),
+                None => DropTarget::Loose,
+            }
+        };
         div()
             .id(("note", ix))
             .v_flex()
@@ -3151,6 +3286,22 @@ impl NotesApp {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected_folder = None;
                 this.open_note(id, window, cx)
+            }))
+            // Arrastrar la nota; y soltar otra encima la lleva a donde está esta.
+            .on_drag(
+                DraggedNote {
+                    id,
+                    title: title.clone().into(),
+                },
+                |dragged, _, _, cx| {
+                    cx.new(|_| DragPreview {
+                        title: dragged.title.clone(),
+                    })
+                },
+            )
+            .drag_over::<DraggedNote>(move |s, _, _, _| s.bg(accent))
+            .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
+                this.drop_note(dragged.id, place, window, cx)
             }))
             .child(
                 div()
@@ -3233,6 +3384,7 @@ impl NotesApp {
             )
         });
 
+        let accent = theme.sidebar_accent;
         div()
             .id(("folder", fix))
             .group(group.clone())
@@ -3249,6 +3401,10 @@ impl NotesApp {
             .cursor_pointer()
             .when(selected, |d| d.bg(theme.sidebar_accent))
             .on_click(cx.listener(move |this, _, _, cx| this.select_folder(id, cx)))
+            .drag_over::<DraggedNote>(move |s, _, _, _| s.bg(accent))
+            .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
+                this.drop_note(dragged.id, DropTarget::Folder(id), window, cx)
+            }))
             .when(renaming.is_some(), |d| {
                 d.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
@@ -3325,9 +3481,14 @@ impl NotesApp {
                         }),
                 )
             });
+        let accent = theme.sidebar_accent;
         div()
             .id("trash-row")
             .group("trash-row")
+            .drag_over::<DraggedNote>(move |s, _, _, _| s.bg(accent))
+            .on_drop(cx.listener(|this, dragged: &DraggedNote, window, cx| {
+                this.drop_note(dragged.id, DropTarget::Trash, window, cx)
+            }))
             .h_flex()
             .items_center()
             .gap_1p5()

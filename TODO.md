@@ -5,23 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
-## Organización
-
-- **Arrastrar notas y soltarlas en las carpetas.** Hoy se mueven con ⋯ → "Mover a".
-  Estudio de viabilidad: **se puede, y sin tocar el formato del baúl** (mover una nota
-  ya existe: `Vault::move_note`). GPUI trae arrastrar y soltar dentro de la ventana:
-  `on_drag(valor, vista_previa)` en cada fila de nota, `drag_over::<T>(estilo)` para
-  resaltar la carpeta sobre la que pasa y `on_drop::<T>(…)` para soltar. Destinos:
-  cada carpeta (aunque esté plegada), la zona de notas sueltas ("sin carpeta") y la
-  papelera (equivale a eliminar; soltar una nota de la papelera en una carpeta, a
-  restaurarla). GPUI distingue clic de arrastre por la distancia, así que abrir una nota
-  con un clic sigue igual. Seguridad: nada cambia; el arrastre es interno (no sale de
-  la ventana ni pasa por el portapapeles) y, con el baúl abierto, solo vale el ratón
-  real. Puntos a cuidar: que la vista previa del arrastre no tape la lista, que la
-  barra lateral se desplace al arrastrar cerca del borde si hay muchas notas, y
-  probarlo con el ratón real del usuario (las herramientas automáticas no arrastran
-  bien). Esfuerzo: medio día, aproximadamente.
-
 ## Archivos
 
 Toca el modelo de amenazas: hay que decidir el diseño antes de programar.
