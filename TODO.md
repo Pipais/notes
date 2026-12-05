@@ -7,8 +7,6 @@ y Linux queda al final, en "Más adelante".
 
 ## Organización
 
-- **Renombrar y eliminar baúles.** Hoy se pueden crear y elegir, pero no cambiarles el
-  nombre ni borrarlos desde la app.
 - **Ordenar y fijar notas.** Mostrar la fecha de modificación en cada fila ("hace 2
   horas"; el baúl ya la guarda), ordenar por fecha o por título y fijar notas arriba.
   Fijar cambia el formato del baúl: ver la regla 5 de `AGENTS.md`.
@@ -107,5 +105,7 @@ usar el agente).
   `Lock` de logind (D-Bus); en Windows, `WM_POWERBROADCAST` y
   `WTSRegisterSessionNotification`. El reloj del autobloqueo ya cuenta el tiempo
   suspendido en Linux (`CLOCK_BOOTTIME`); en Windows, comprobar si `Instant` lo cuenta.
+- Eliminar un baúl desde la app (mandarlo a la papelera del sistema): hoy solo en
+  macOS (`trash.rs`).
 - Windows: proteger la memoria del proceso (ver "Limitaciones conocidas" en
   `AGENTS.md`).

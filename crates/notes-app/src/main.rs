@@ -15,6 +15,7 @@ mod secure_input;
 mod shortcuts;
 mod synthetic_input;
 mod system_lock;
+mod trash;
 mod vaults;
 
 use gpui_kit::*;

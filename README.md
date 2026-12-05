@@ -9,7 +9,9 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
 
 - Notas con título y texto, que se guardan cifradas mientras escribes.
 - Varios baúles, cada uno con su contraseña: se elige cuál abrir en la pantalla de
-  bloqueo, y sale el último que abriste.
+  bloqueo, y sale el último que abriste. Con el baúl abierto, en Ajustes → Baúl… se le
+  cambia el nombre o se elimina (zona "Peligro": hay que escribir su nombre, y va a la
+  Papelera del Mac, cifrado, de donde se puede recuperar).
 - Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
   30 días; después se borra del todo.
 - Buscar en todas las notas (⇧⌘F), sin distinguir mayúsculas ni tildes, también en la
@@ -32,6 +34,7 @@ pensada para que, aun así, no pueda leer tus notas.
 | Un programa en tu máquina (p. ej. un agente de IA) que… | ¿Puede leer tus notas? |
 |---|---|
 | lee los archivos del disco | **No.** El baúl está cifrado. |
+| borra o estropea los archivos del disco | **No puede leerlas, pero sí hacerte perderlas.** Ningún programa puede impedir que otro con acceso a tus archivos los borre: guarda copias del baúl en otro sitio. |
 | lista la carpeta de la app | **Solo los nombres de tus baúles**, no lo que contienen: son los nombres de los archivos. |
 | lee la memoria de la app, sin ser administrador | **No.** El sistema se lo impide. |
 | hace capturas de pantalla o graba la pantalla | **No.** La ventana queda fuera. |
@@ -233,8 +236,9 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Por qué:** para poder elegir el baúl por su nombre en la pantalla de bloqueo. La
   alternativa, archivos con nombres genéricos y el nombre real cifrado dentro, obligaría
   a recordar cuál es "Baúl 1" y cuál "Baúl 2".
-- **Cómo se compensa:** al crear un baúl, la app avisa de que el nombre se ve sin
-  abrirlo, para que uses uno neutro si importa.
+- **Cómo se compensa:** al crear un baúl y al cambiarle el nombre, la app avisa de que
+  el nombre se ve sin abrirlo, para que uses uno neutro si importa. Se puede cambiar
+  cuando quieras en Ajustes → Baúl…; el contenido no cambia.
 
 ### Excepciones para desarrollo
 
