@@ -9,9 +9,6 @@ y Linux queda al final, en "Más adelante".
 
 - **Renombrar y eliminar baúles.** Hoy se pueden crear y elegir, pero no cambiarles el
   nombre ni borrarlos desde la app.
-- **Buscar en todas las notas.** Hoy solo se busca dentro de la nota abierta. Un campo
-  arriba de la barra lateral que filtre por título y texto, en memoria (nada al disco).
-  Con su atajo (⇧⌘F) en `shortcuts.rs`.
 - **Ordenar y fijar notas.** Mostrar la fecha de modificación en cada fila ("hace 2
   horas"; el baúl ya la guarda), ordenar por fecha o por título y fijar notas arriba.
   Fijar cambia el formato del baúl: ver la regla 5 de `AGENTS.md`.

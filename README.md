@@ -12,8 +12,11 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   bloqueo, y sale el último que abriste.
 - Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
   30 días; después se borra del todo.
-- Buscar dentro de la nota (⌘F).
-- Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado: nota nueva
+- Buscar en todas las notas (⇧⌘F), sin distinguir mayúsculas ni tildes, también en la
+  papelera; y dentro de la nota abierta (⌘F). La búsqueda se hace en memoria, sobre el
+  baúl abierto: no se guarda ningún índice en el disco.
+- Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado: buscar en
+  todas (⇧⌘F), nota nueva
   (⌘N), carpeta nueva (⇧⌘N), nota de arriba y de abajo (fn⌃↑ y fn⌃↓), mandar la nota a
   la papelera (⇧⌘⌫), mostrar u ocultar la barra lateral (⌃⌘S) y bloquear (⌘L).
 - Modo claro, oscuro o el del sistema.

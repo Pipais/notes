@@ -17,6 +17,7 @@ use gpui_kit::Keystroke;
 /// Lo que se puede hacer con un atajo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
+    SearchAll,
     NewNote,
     NewFolder,
     PreviousNote,
@@ -28,7 +29,8 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 8] = [
+    pub const ALL: [Command; 9] = [
+        Command::SearchAll,
         Command::NewNote,
         Command::NewFolder,
         Command::PreviousNote,
@@ -41,6 +43,7 @@ impl Command {
 
     pub fn label(self) -> &'static str {
         match self {
+            Command::SearchAll => "Buscar en todas las notas",
             Command::NewNote => "Nueva nota",
             Command::NewFolder => "Nueva carpeta",
             Command::PreviousNote => "Nota de arriba",
@@ -55,6 +58,7 @@ impl Command {
     /// Nombre en el archivo `atajos`.
     fn key(self) -> &'static str {
         match self {
+            Command::SearchAll => "buscar-en-todas",
             Command::NewNote => "nueva-nota",
             Command::NewFolder => "nueva-carpeta",
             Command::PreviousNote => "nota-anterior",
@@ -73,6 +77,7 @@ impl Command {
     /// papelera sin querer.
     fn default_shortcut(self) -> Shortcut {
         let s = match self {
+            Command::SearchAll => "cmd-shift-f",
             Command::NewNote => "cmd-n",
             Command::NewFolder => "cmd-shift-n",
             // fn + ⌃ + ↑ / ↓ en un teclado de Mac.

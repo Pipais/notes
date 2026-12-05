@@ -19,6 +19,7 @@ use crate::appearance::{Appearance, settings_path};
 use crate::auto_lock;
 use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
+use crate::note_search::{Query, Snippet};
 use crate::password_strength::{self, Level, Strength};
 use crate::secure_input::SecureInput;
 use crate::shortcuts::{Command, Shortcut, Shortcuts};
@@ -102,6 +103,10 @@ struct Unlocked {
     renaming: Option<Renaming>,
     /// Panel de atajos de teclado (Ajustes); ocupa el panel principal como el formulario.
     shortcuts_panel: Option<ShortcutsPanel>,
+    /// Buscar en todas las notas: con texto, la barra lateral enseña los resultados en
+    /// lugar del árbol (ver note_search.rs).
+    filter: Entity<InputState>,
+    _filter_subs: Vec<Subscription>,
 }
 
 #[derive(Default)]
@@ -444,6 +449,21 @@ impl NotesApp {
                     },
                 };
                 let first = first_note(&vault);
+                let filter = cx
+                    .new(|cx| InputState::new(window, cx).placeholder("Buscar en todas las notas"));
+                let filter_subs = vec![cx.subscribe_in(
+                    &filter,
+                    window,
+                    |this, _, ev: &InputEvent, window, cx| match ev {
+                        // Lo que se está escribiendo en la nota abierta cuenta ya.
+                        InputEvent::Change => {
+                            this.flush(cx);
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } => this.step_note(true, window, cx),
+                        _ => {}
+                    },
+                )];
                 self.screen = Screen::Unlocked(Box::new(Unlocked {
                     vault,
                     editor: None,
@@ -453,6 +473,8 @@ impl NotesApp {
                     shortcuts_panel: None,
                     search: None,
                     renaming: None,
+                    filter,
+                    _filter_subs: filter_subs,
                 }));
                 if let Some(id) = first {
                     self.open_note(id, window, cx);
@@ -939,6 +961,8 @@ impl NotesApp {
         if self.password_change_running() {
             return;
         }
+        // Una nota nueva no coincide con nada: si no, desaparecería de la lista.
+        self.clear_filter(window, cx);
         self.flush(cx);
         if let Some(f) = folder {
             self.collapsed_folders.remove(&f);
@@ -1341,6 +1365,7 @@ impl NotesApp {
             Command::Lock => self.lock(window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(cx),
             _ if busy => return false,
+            Command::SearchAll => self.focus_filter(window, cx),
             Command::NewNote => self.new_note(self.current_folder(), window, cx),
             Command::NewFolder => self.new_folder(window, cx),
             Command::PreviousNote => self.step_note(false, window, cx),
@@ -1358,7 +1383,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &self.screen else {
             return;
         };
-        let order = self.visible_notes(u);
+        let order = self.visible_notes(u, cx);
         let current = u
             .editor
             .as_ref()
@@ -1370,12 +1395,61 @@ impl NotesApp {
             (None, false) => order.last(),
         };
         if let Some(&id) = next {
-            self.open_note(id, window, cx);
+            self.open_result(id, window, cx);
+        }
+    }
+
+    /// Abre una nota; si se está buscando en todas, busca también dentro de ella para
+    /// resaltar dónde aparece (la primera palabra buscada).
+    fn open_result(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_note(id, window, cx);
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let text = u.filter.read(cx).value();
+        let Some(word) = text.split_whitespace().next().map(str::to_string) else {
+            return;
+        };
+        let filter = u.filter.clone();
+        self.open_search(window, cx);
+        if let Screen::Unlocked(u) = &self.screen
+            && let Some(search) = &u.search
+        {
+            let input = search.input.clone();
+            input.update(cx, |s, cx| s.set_value(word, window, cx));
+            self.run_search(cx);
+        }
+        // El foco vuelve a la búsqueda general, para seguir escribiendo o pasar de nota.
+        filter.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Pone el foco en "Buscar en todas las notas" (desplegando la barra lateral).
+    fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = false;
+        if let Screen::Unlocked(u) = &self.screen {
+            let filter = u.filter.clone();
+            filter.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Vacía la búsqueda general y vuelve el árbol.
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &self.screen {
+            let filter = u.filter.clone();
+            if !filter.read(cx).value().is_empty() {
+                filter.update(cx, |s, cx| s.set_value("", window, cx));
+                cx.notify();
+            }
         }
     }
 
     /// Las notas en el orden en que se ven en la barra lateral (el mismo que `render_tree`).
-    fn visible_notes(&self, u: &Unlocked) -> Vec<NoteId> {
+    fn visible_notes(&self, u: &Unlocked, cx: &App) -> Vec<NoteId> {
+        if let Some(query) = filter_query(u, cx) {
+            let (found, trashed) = search_notes(u, &query);
+            return found.iter().chain(&trashed).map(|n| n.id()).collect();
+        }
         let mut order = Vec::new();
         for folder in sorted_folders(&u.vault) {
             let id = folder.id();
@@ -1497,6 +1571,7 @@ impl NotesApp {
             u.editor.as_ref().map(|e| &e.title),
             u.search.as_ref().map(|s| &s.input),
             u.renaming.as_ref().map(|r| &r.input),
+            Some(&u.filter),
         ];
         for input in inputs.into_iter().flatten() {
             let state = input.read(cx);
@@ -1690,7 +1765,10 @@ impl NotesApp {
 
     fn render_unlocked(&self, u: &Unlocked, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let list = self.render_tree(u, cx);
+        let list = match filter_query(u, cx) {
+            Some(query) => self.render_results(u, &query, cx),
+            None => self.render_tree(u, cx),
+        };
 
         let sidebar = div()
             .v_flex()
@@ -1744,6 +1822,27 @@ impl NotesApp {
                                     }),
                                 ),
                             ),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .pb_2()
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "escape" {
+                            this.clear_filter(window, cx);
+                            if let Screen::Unlocked(u) = &this.screen
+                                && let Some(editor) = &u.editor
+                            {
+                                editor.body.update(cx, |s, cx| s.focus(window, cx));
+                            }
+                        }
+                    }))
+                    .child(
+                        Input::new(&u.filter)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
                     ),
             )
             .child(
@@ -2131,6 +2230,126 @@ impl NotesApp {
             }
         }
         rows
+    }
+
+    /// Resultados de buscar en todas las notas: las que coinciden y, aparte, las de la
+    /// papelera.
+    fn render_results(
+        &self,
+        u: &Unlocked,
+        query: &Query,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let (found, trashed) = search_notes(u, query);
+        let total = found.len() + trashed.len();
+        let mut rows = Vec::new();
+        let summary = match total {
+            0 => "Ninguna nota coincide".to_string(),
+            1 => "1 nota".to_string(),
+            n => format!("{n} notas"),
+        };
+        rows.push(
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(summary)
+                .into_any_element(),
+        );
+        for (ix, note) in found.iter().chain(&trashed).enumerate() {
+            rows.push(self.render_result_row(u, note, query, ix, cx));
+        }
+        rows
+    }
+
+    fn render_result_row(
+        &self,
+        u: &Unlocked,
+        note: &Note,
+        query: &Query,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = note.id();
+        let open = u.editor.as_ref().is_some_and(|e| e.id == id);
+        let title = if note.title().trim().is_empty() {
+            "Sin título".to_string()
+        } else {
+            note.title().to_string()
+        };
+        let place = if note.in_trash() {
+            Some("En la papelera".to_string())
+        } else {
+            note.folder()
+                .and_then(|f| u.vault.folder(f))
+                .map(|f| f.name().to_string())
+        };
+        let snippet = query.snippet(note.body()).map(
+            |Snippet {
+                 before,
+                 matched,
+                 after,
+             }| {
+                let start = before.len();
+                let end = start + matched.len();
+                let highlight = HighlightStyle {
+                    color: Some(theme.foreground),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                StyledText::new(format!("{before}{matched}{after}"))
+                    .with_highlights((start < end).then_some((start..end, highlight)))
+            },
+        );
+        div()
+            .id(("result", ix))
+            .v_flex()
+            .gap_0p5()
+            .py_1p5()
+            .px_3()
+            .rounded_md()
+            .when(open, |d| d.bg(theme.sidebar_accent))
+            .hover(|s| s.bg(theme.sidebar_accent))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.selected_folder = None;
+                this.open_result(id, window, cx)
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .gap_1()
+                    .text_sm()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(if note.in_trash() {
+                                theme.muted_foreground
+                            } else {
+                                theme.sidebar_foreground
+                            })
+                            .child(title),
+                    )
+                    .children(place.map(|p| {
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("· {p}"))
+                    })),
+            )
+            .children(snippet.map(|text| {
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .line_clamp(2)
+                    .child(text)
+            }))
+            .into_any_element()
     }
 
     fn render_note_row(
@@ -2669,6 +2888,21 @@ fn sorted_notes(vault: &Vault, keep: impl Fn(&Note) -> bool) -> Vec<&Note> {
     let mut v: Vec<&Note> = vault.notes().iter().filter(|n| keep(n)).collect();
     v.sort_by_key(|n| std::cmp::Reverse((n.created(), n.id())));
     v
+}
+
+/// Lo que hay escrito en "Buscar en todas las notas", si hay algo.
+fn filter_query(u: &Unlocked, cx: &App) -> Option<Query> {
+    Query::new(&u.filter.read(cx).value())
+}
+
+/// Notas que coinciden con la búsqueda: las normales (de más reciente a más antigua) y,
+/// aparte, las de la papelera (la última eliminada primero).
+fn search_notes<'a>(u: &'a Unlocked, query: &Query) -> (Vec<&'a Note>, Vec<&'a Note>) {
+    let hit = |n: &Note| query.matches(n.title(), n.body());
+    let found = sorted_notes(&u.vault, |n| !n.in_trash() && hit(n));
+    let mut trashed = sorted_notes(&u.vault, |n| n.in_trash() && hit(n));
+    trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
+    (found, trashed)
 }
 
 /// Carpetas por orden alfabético.
