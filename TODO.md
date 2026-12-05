@@ -18,10 +18,6 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
   el portapapeles tampoco es seguro. Opciones: exportar con un aviso claro, o
   compartir cifrado (p. ej. un archivo protegido con otra contraseña).
 
-## Por comprobar
-
-- Probar a mano que Escape cierra el formulario de cambio de contraseña.
-
 ## A largo plazo
 
 - **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae
