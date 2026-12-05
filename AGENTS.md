@@ -28,8 +28,8 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
   src/note.rs          `Note`, `Folder` y sus identificadores.
   src/vault.rs         API pública `Vault`, guardado atómico con `.bak`, cambio de
                        nombre del archivo sin sobrescribir nunca (`move_to`), copias
-                       cifradas (`save_copy`) y comprobar un archivo sin contraseña
-                       (`check_file`).
+                       cifradas (`save_copy`), compartir una nota como baúl propio
+                       (`share_note`) y comprobar un archivo sin contraseña (`check_file`).
   tests/fixtures/      Baúles reales de versiones anteriores del formato, para comprobar
                        que se siguen abriendo: `v1.vault` (contraseña `prueba-v1`),
                        `v2.vault` (`prueba-v2`) y `v3.vault` (`prueba-v3`). No los
@@ -55,6 +55,8 @@ scripts/
   src/note_search.rs   Buscar en todas las notas (sin mayúsculas ni tildes) y el
                        fragmento de texto de cada resultado.
   src/paths.rs         Ubicación del baúl por sistema operativo.
+  src/share.rs         Compartir una nota: nombre de archivo y Markdown (el baúl cifrado
+                       lo crea `Vault::share_note`).
   src/shortcuts.rs     Atajos de teclado y el archivo `atajos` donde se guardan.
   src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
                        registradores de teclas).

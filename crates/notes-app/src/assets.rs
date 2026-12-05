@@ -18,6 +18,7 @@ icon_assets!(
         Monitor,
         Pin,
         PinOff,
+        Share2,
         SquarePen,
         Trash
     ]

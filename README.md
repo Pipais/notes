@@ -16,6 +16,9 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   quieras (un USB, iCloud Drive…), que se abre con la contraseña que tenía el baúl al
   exportarla. Para recuperarla, o para llevar tus notas a otro Mac: en la pantalla de
   bloqueo, desplegable de baúles → Abrir una copia…
+- Compartir una nota (⋯ → Compartir…): como baúl cifrado con una contraseña nueva, que
+  quien lo reciba abre en `notes` con "Abrir una copia…", o como Markdown sin cifrar,
+  con aviso.
 - Importar notas de archivos Markdown o de texto (Ajustes → Importar notas…): cada
   archivo es una nota (el título, su primer encabezado `#` o el nombre del archivo) y
   cada carpeta elegida, con sus subcarpetas, una carpeta del baúl. Los originales no se
@@ -238,7 +241,11 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   cambiaría el aspecto, qué baúl sale elegido o qué tecla hace qué (por ejemplo, que una
   combinación mande la nota a la papelera, de donde se recupera); lo que sí afecta a la
   seguridad, como el tiempo de autobloqueo, va cifrado dentro del baúl (punto 8).
-- **Coste:** no hay editores externos ni exportación sin cifrar. Importar notas lee
+- **Coste:** no hay editores externos. La única forma de sacar una nota en claro es
+  pedirlo a propósito (⋯ → Compartir… → Como Markdown), después de un aviso de que
+  cualquier programa podrá leer ese archivo; lo recomendado es compartirla como baúl
+  cifrado, con una contraseña propia y una clave maestra nueva, que no abre nada más
+  de tu baúl. Importar notas lee
   archivos en claro, pero no escribe ninguno: los originales son tuyos y la app avisa de
   que siguen ahí, sin cifrar, hasta que los borres.
 
