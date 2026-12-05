@@ -14,8 +14,8 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   30 días; después se borra del todo.
 - Buscar dentro de la nota (Cmd+F).
 - Modo claro, oscuro o el del sistema.
-- Se bloquea a mano, tras 5 minutos sin actividad y en cuanto el Mac se suspende o se
-  bloquea la pantalla. Se puede cambiar la contraseña.
+- Se bloquea a mano, tras un rato sin actividad (5 minutos si no eliges otro tiempo) y
+  en cuanto el Mac se suspende o se bloquea la pantalla. Se puede cambiar la contraseña.
 
 ## Qué protege y qué no
 
@@ -39,7 +39,7 @@ pensada para que, aun así, no pueda leer tus notas.
 
 Con el baúl **bloqueado**, lo único que hay en tu ordenador es el archivo cifrado: sin la
 contraseña no se puede leer, tenga los permisos que tenga quien lo intente. Bloquéalo
-cuando no lo uses; la app lo hace sola tras 5 minutos sin actividad y al suspenderse el
+cuando no lo uses; la app lo hace sola tras un rato sin actividad y al suspenderse el
 Mac o bloquearse la pantalla.
 
 ## Decisiones de seguridad
@@ -145,7 +145,13 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   tenga delante vería las notas, y mientras duerme su memoria puede acabar en la imagen
   de hibernación del disco.
 - **Cómo:**
-  - Se bloquea tras 5 minutos sin actividad.
+  - Se bloquea tras un tiempo sin actividad que eliges en Ajustes → Bloqueo automático
+    o pulsando el texto de abajo a la derecha: 1, 5 (por defecto), 15 o 30 minutos,
+    1 hora, o solo al suspender o bloquear la pantalla.
+  - Ese tiempo se guarda **cifrado dentro de cada baúl**, no en un archivo aparte. Un
+    archivo de ajustes sin cifrar lo podría editar cualquier programa para alargar el
+    tiempo y que el baúl siguiera abierto más rato sin que lo notaras; dentro del baúl,
+    nadie puede cambiarlo sin la contraseña. Por eso cada baúl tiene el suyo.
   - Se bloquea en el acto cuando macOS avisa de que el Mac se suspende, de que se
     bloquea la pantalla o de que se cambia a otro usuario. La pantalla de bloqueo dice
     por qué. Comprobado: al cerrar la tapa, el baúl se bloqueó 4,5 segundos antes de que
@@ -158,7 +164,10 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
     la interfaz guardan copias que no se pueden borrar; por eso importa que nadie más
     pueda leer esa memoria, punto 2.)
 - **Coste:** hay que volver a escribir la contraseña, también al volver de la
-  suspensión o del bloqueo de pantalla.
+  suspensión o del bloqueo de pantalla. Cuanto más largo el tiempo que elijas, más rato
+  está el baúl abierto (ver la tabla de arriba: con el baúl abierto, root puede leerlo).
+  "Solo al suspender o bloquear la pantalla" deja el baúl abierto mientras el Mac esté
+  encendido y en uso.
 - **No cubre:** un Mac que no se suspende ni se bloquea (la tapa cerrada con una pantalla
   externa conectada, o sin contraseña para desbloquear la pantalla); ahí solo queda el
   bloqueo por inactividad. Cualquier programa puede mandar el aviso de "pantalla
@@ -210,8 +219,9 @@ con una franja amarilla.
 - Todas las notas y carpetas, títulos y nombres incluidos, se cifran juntas con
   **XChaCha20-Poly1305**. La cabecera está autenticada y el contenido se rellena en
   bloques de 4 KiB, para no revelar cuánto has escrito.
-- Formato del archivo en su versión 2. Los baúles de la versión 1 se siguen abriendo y
-  pasan a la 2 al guardar.
+- Formato del archivo en su versión 3 (la 2 añadió carpetas y papelera; la 3, el tiempo
+  de autobloqueo). Los baúles de las versiones 1 y 2 se siguen abriendo y pasan a la 3
+  al guardar.
 - Solo librerías de [RustCrypto](https://github.com/RustCrypto); nada de criptografía propia.
 
 ## Estructura
