@@ -26,7 +26,8 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
   src/codec.rs         Serialización en claro de ajustes, carpetas y notas (v1 a v3), con
                        relleno a 4 KiB.
   src/note.rs          `Note`, `Folder` y sus identificadores.
-  src/vault.rs         API pública `Vault` y guardado atómico con `.bak`.
+  src/vault.rs         API pública `Vault`, guardado atómico con `.bak` y cambio de
+                       nombre del archivo sin sobrescribir nunca (`move_to`).
   tests/fixtures/      Baúles reales de versiones anteriores del formato, para comprobar
                        que se siguen abriendo: `v1.vault` (contraseña `prueba-v1`) y
                        `v2.vault` (`prueba-v2`). No los regeneres.
@@ -51,6 +52,7 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        registradores de teclas).
   src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
                        teclado y el ratón reales.
+  src/trash.rs         Mandar un baúl eliminado a la Papelera del Mac.
   src/system_lock.rs   Bloquear al suspender el Mac, bloquear la pantalla o cambiar de
                        usuario; reloj del autobloqueo que cuenta el tiempo dormido.
   src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos y el
@@ -137,6 +139,8 @@ archivo temporal y bórralo al terminar.
   entró en suspensión, para comprobar que el baúl se bloqueó antes.
 - Para medir tiempos de inactividad no uses `Instant`: en macOS no cuenta el tiempo
   dormido. Usa `system_lock::Clock`.
+- Al probar "Eliminar baúl", el archivo de prueba acaba en la Papelera del usuario
+  (`~/.Trash`): bórralo de allí al terminar, solo ese archivo.
 - El usuario puede tener su propia instancia de `notes` abierta: cierra solo la tuya,
   por su PID. No uses `pkill`.
 

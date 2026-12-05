@@ -123,6 +123,31 @@ impl Vault {
         &self.path
     }
 
+    /// Cambia el nombre (o la carpeta) del archivo del baúl, junto con su copia `.bak`.
+    ///
+    /// Nunca sobrescribe: si ya hay un archivo con el nombre nuevo, falla sin tocar nada.
+    /// Para eso enlaza primero los nombres nuevos (`hard_link` falla si existen) y solo
+    /// después quita los viejos. El contenido no cambia: sigue cifrado igual.
+    pub fn move_to(&mut self, new_path: impl Into<PathBuf>) -> Result<(), Error> {
+        let new_path = new_path.into();
+        fs::hard_link(&self.path, &new_path)?;
+        let (old_bak, new_bak) = (sibling(&self.path, ".bak"), sibling(&new_path, ".bak"));
+        let has_bak = old_bak.exists();
+        if has_bak && let Err(e) = fs::hard_link(&old_bak, &new_bak) {
+            let _ = fs::remove_file(&new_path);
+            return Err(e.into());
+        }
+        // Desde aquí el baúl ya está con su nombre nuevo. Si no se pudiera quitar el
+        // viejo, quedaría una copia cifrada con el nombre anterior, nada se pierde.
+        let old = std::mem::replace(&mut self.path, new_path);
+        let removed = fs::remove_file(&old);
+        if has_bak {
+            let _ = fs::remove_file(&old_bak);
+        }
+        sync_parent_dir(&self.path);
+        removed.map_err(Error::from)
+    }
+
     pub fn notes(&self) -> &[Note] {
         &self.notes
     }
@@ -877,6 +902,35 @@ mod tests {
         // La copia .bak es la v2 original y se sigue abriendo.
         let bak = Vault::open(sibling(&path, ".bak"), b"prueba-v2").unwrap();
         assert_eq!(bak.auto_lock_secs(), Some(codec::DEFAULT_AUTO_LOCK_SECS));
+    }
+
+    #[test]
+    fn move_to_renames_with_backup_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Viejo.vault");
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        v.add("t".into(), "b".into()).unwrap();
+        v.save().unwrap(); // crea el .bak
+        assert!(sibling(&path, ".bak").exists());
+
+        // Otro baúl ya ocupa el nombre: no se toca nada.
+        let other = dir.path().join("Otro.vault");
+        Vault::create_with_params(&other, b"otra", fast()).unwrap();
+        assert!(v.move_to(&other).is_err());
+        assert_eq!(v.path(), path.as_path());
+        assert!(path.exists());
+        Vault::open(&other, b"otra").unwrap();
+
+        let new = dir.path().join("Nuevo.vault");
+        v.move_to(&new).unwrap();
+        assert_eq!(v.path(), new.as_path());
+        assert!(!path.exists() && !sibling(&path, ".bak").exists());
+        assert!(sibling(&new, ".bak").exists());
+        // Se sigue guardando y abriendo con el nombre nuevo.
+        v.add("otra".into(), String::new()).unwrap();
+        v.save().unwrap();
+        drop(v);
+        assert_eq!(Vault::open(&new, b"pw").unwrap().notes().len(), 2);
     }
 
     #[test]
