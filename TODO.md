@@ -45,6 +45,11 @@ La condición es que la llave no quede en ningún archivo: lo que la app pudiera
 ti, también lo leería un agente. La contraseña sigue siendo siempre la llave de
 respaldo. Antes de empezar, explicar en el README qué protege y qué cuesta.
 
+- **Firmar las releases con Developer ID y notarizarlas.** Con la misma cuenta de
+  desarrollador de Apple que pide Touch ID: así macOS no avisa al abrir la `notes.app`
+  descargada. Se haría en `.github/workflows/release.yml`, con el certificado y las
+  credenciales de notarización como secretos del repositorio, sin quitar el runtime
+  endurecido.
 - **Touch ID con el llavero de macOS.** La primera vez se abre con la contraseña y la
   clave del baúl se guarda en el llavero protegida con Touch ID
   (`SecAccessControl` con `biometryCurrentSet`); después basta el dedo. Tras reiniciar

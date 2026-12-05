@@ -308,6 +308,29 @@ con una franja amarilla.
 - `crates/notes-core`: formato del baúl y cifrado. Sin interfaz ni código de plataforma.
 - `crates/notes-app`: aplicación de escritorio con [GPUI](https://www.gpui.rs) y gpui-kit.
 
+## Instalar desde una release
+
+Cada release trae `notes-X.Y.Z-macos-universal.zip` (Apple Silicon e Intel, macOS 12 o
+posterior) y su SHA-256. Se compila en GitHub, no en el ordenador de nadie.
+
+1. Comprueba que el archivo es el publicado:
+   ```sh
+   shasum -a 256 notes-X.Y.Z-macos-universal.zip   # igual que el de la release
+   gh attestation verify notes-X.Y.Z-macos-universal.zip --repo Pipais/notes
+   ```
+   La atestación prueba que el .zip salió de este código y del flujo de
+   `.github/workflows/release.yml` (solo existe mientras el repositorio sea público).
+2. Descomprímelo y arrastra `notes.app` a Aplicaciones.
+3. La primera vez macOS avisará de que no puede comprobar la app: está firmada ad hoc
+   (con el runtime endurecido del punto 13), sin cuenta de desarrollador de Apple. Ábrela
+   una vez y en Ajustes del Sistema → Privacidad y seguridad pulsa «Abrir igualmente».
+   Hazlo solo si el paso 1 ha salido bien: es tu decisión de fiarte de ese archivo.
+4. Para comprobar la firma ya instalada: `codesign -dv /Applications/notes.app` debe decir
+   `flags=0x10002(adhoc,runtime)`.
+
+Para que macOS no avise haría falta firmarla con Developer ID y notarizarla (ver
+`TODO.md`).
+
 ## Desarrollo
 
 ```sh
@@ -315,6 +338,7 @@ cargo test --workspace
 cargo run -p notes-app
 ./scripts/empaquetar-macos.sh              # crea target/release/notes.app
 ./scripts/empaquetar-macos.sh --instalar   # y la copia a /Applications
+./scripts/empaquetar-macos.sh --universal  # para Apple Silicon e Intel
 ```
 
 Para usar `notes` a diario, instala `notes.app` (punto 13): el binario de `cargo run` no

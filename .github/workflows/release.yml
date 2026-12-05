@@ -1,0 +1,97 @@
+# Publica notes.app en las releases de GitHub al subir una etiqueta `vX.Y.Z`.
+#
+# Compila aquí, en un Mac de GitHub, y no en el de nadie: con la atestación de
+# procedencia, cualquiera puede comprobar que el .zip salió de este código y de este
+# flujo (`gh attestation verify`). Ver "Instalar desde una release" en el README.
+#
+# Lanzado a mano (workflow_dispatch) compila y deja el .zip como artefacto, sin publicar
+# nada: sirve para probar el flujo.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    permissions:
+      contents: write # crear la release
+      id-token: write # firmar la atestación
+      attestations: write
+    steps:
+      # Acciones fijadas por commit: una etiqueta se puede mover, un commit no.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust con los dos destinos de macOS
+        run: |
+          rustup toolchain install stable --profile minimal \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default stable
+          rustc --version
+
+      - name: La etiqueta coincide con la versión
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/notes-app/Cargo.toml | head -n 1)
+          if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "La etiqueta $GITHUB_REF_NAME no coincide con la versión $VERSION de Cargo.toml" >&2
+            exit 1
+          fi
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Empaquetar notes.app (universal, runtime endurecido)
+        run: ./scripts/empaquetar-macos.sh --universal
+
+      - name: Comprobar la firma
+        run: |
+          codesign --verify --strict --verbose=2 target/release/notes.app
+          codesign -dv target/release/notes.app 2>&1 | grep -q 'flags=0x10002(adhoc,runtime)'
+
+      - name: Comprimir y calcular el SHA-256
+        id: zip
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/notes-app/Cargo.toml | head -n 1)
+          ZIP="notes-$VERSION-macos-universal.zip"
+          ditto -c -k --keepParent target/release/notes.app "$ZIP"
+          shasum -a 256 "$ZIP" > "$ZIP.sha256"
+          cat "$ZIP.sha256"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Las atestaciones solo existen en repositorios públicos (o con GitHub Enterprise).
+      - name: Atestación de procedencia
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.zip.outputs.zip }}
+
+      - name: Guardar como artefacto (prueba manual)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes-macos
+          path: |
+            ${{ steps.zip.outputs.zip }}
+            ${{ steps.zip.outputs.zip }}.sha256
+
+      - name: Publicar la release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.zip.outputs.zip }}
+          VERSION: ${{ steps.zip.outputs.version }}
+        run: |
+          SHA=$(cut -d' ' -f1 "$ZIP.sha256")
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@ZIP@/$ZIP/g" -e "s/@SHA256@/$SHA/g" \
+            .github/release-notes.md > notas.md
+          gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
+            --title "notes $VERSION" --notes-file notas.md --verify-tag
