@@ -44,6 +44,7 @@ pensada para que, aun así, no pueda leer tus notas.
 | borra o estropea los archivos del disco | **No puede leerlas, pero sí hacerte perderlas.** Ningún programa puede impedir que otro con acceso a tus archivos los borre: guarda copias del baúl en otro sitio (Ajustes → Baúl… → Exportar copia…). Las copias van cifradas igual que el baúl; si las guardas en la nube, todo depende de la contraseña (punto 10). |
 | lista la carpeta de la app | **Solo los nombres de tus baúles**, no lo que contienen: son los nombres de los archivos. |
 | lee la memoria de la app, sin ser administrador | **No.** El sistema se lo impide. |
+| arranca `notes` con una librería suya dentro (`DYLD_INSERT_LIBRARIES`) | **No**, usando `notes.app`: el runtime endurecido no la carga. |
 | hace capturas de pantalla o graba la pantalla | **No.** La ventana queda fuera. |
 | lee el contenido de la ventana con la accesibilidad del sistema | **No.** La app no publica nada por accesibilidad. |
 | manda teclas o clics a la ventana (p. ej. Cmd+A y Cmd+C) | **No**, con el baúl abierto: se ignoran. |
@@ -247,6 +248,25 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   el nombre se ve sin abrirlo, para que uses uno neutro si importa. Se puede cambiar
   cuando quieras en Ajustes → Baúl…; el contenido no cambia.
 
+### 13. La app, firmada con el runtime endurecido
+
+- **Qué protege:** que otro programa meta código suyo dentro de `notes`. Con la
+  variable `DYLD_INSERT_LIBRARIES` (o `launchctl setenv`, que la pone para todo lo que se
+  abra después, también desde el Dock), macOS carga una librería cualquiera dentro de la
+  app al arrancar; desde dentro se leen las notas ya descifradas, y ninguna de las
+  demás protecciones lo impide.
+- **Cómo:** `scripts/empaquetar-macos.sh` crea `notes.app` y la firma (ad hoc, en local)
+  con el runtime endurecido y sin ningún derecho extra: macOS se niega a cargar
+  librerías inyectadas o de terceros, a que se adjunte un depurador y a ejecutar código
+  generado en memoria. Comprobado: una librería de prueba se cargó dentro del binario sin
+  firmar así y no dentro de `notes.app`.
+- **Coste:** hay que usar `notes.app` (el binario de `cargo run` no tiene esta
+  protección). La firma ad hoc solo vale en el Mac donde se crea; para dar la app a
+  otras personas haría falta una cuenta de desarrollador de Apple y notarizarla.
+- **No cubre:** root, ni un programa que sustituya `notes.app` por otra (la carpeta
+  Aplicaciones la puede escribir un usuario administrador). Comprueba la firma si
+  sospechas: `codesign -dv /Applications/notes.app` debe decir `flags=0x10002(adhoc,runtime)`.
+
 ### Excepciones para desarrollo
 
 Para probar la interfaz con herramientas automáticas, algunas protecciones se pueden
@@ -278,7 +298,10 @@ con una franja amarilla.
 ```sh
 cargo test --workspace
 cargo run -p notes-app
+./scripts/empaquetar-macos.sh              # crea target/release/notes.app
+./scripts/empaquetar-macos.sh --instalar   # y la copia a /Applications
 ```
 
-Para probar sin tocar tu baúl, usa `NOTES_VAULT=/ruta/temporal.vault`. El resto de
+Para usar `notes` a diario, instala `notes.app` (punto 13): el binario de `cargo run` no
+tiene el runtime endurecido. Para probar sin tocar tu baúl, usa `NOTES_VAULT=/ruta/temporal.vault`. El resto de
 la guía de desarrollo está en `AGENTS.md`.
