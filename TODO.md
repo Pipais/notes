@@ -5,11 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
-## Copias e importar
-
-- **Importar notas** desde archivos Markdown o de texto (Apple Notes no exporta fácil).
-  Los originales siguen en claro en el disco: avisar de que conviene borrarlos.
-
 ## Archivos y compartir
 
 Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de programar.

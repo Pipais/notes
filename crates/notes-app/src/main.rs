@@ -9,6 +9,7 @@ mod capture;
 mod clipboard;
 mod dates;
 mod hardening;
+mod import;
 mod note_search;
 mod password_strength;
 mod paths;
