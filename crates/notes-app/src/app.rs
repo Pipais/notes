@@ -19,6 +19,7 @@ use crate::appearance::{Appearance, settings_path};
 use crate::auto_lock;
 use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
+use crate::password_strength::{self, Level, Strength};
 use crate::secure_input::SecureInput;
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
@@ -63,7 +64,7 @@ pub struct NotesApp {
 }
 
 enum Screen {
-    Locked(Locked),
+    Locked(Box<Locked>),
     Unlocked(Box<Unlocked>),
 }
 
@@ -78,6 +79,8 @@ struct Locked {
     error: Option<SharedString>,
     /// Por qué se bloqueó solo (suspensión, pantalla bloqueada…).
     notice: Option<SharedString>,
+    /// Fuerza de la contraseña nueva (solo al crear).
+    strength: Option<Strength>,
     busy: bool,
     _subs: Vec<Subscription>,
 }
@@ -113,6 +116,8 @@ struct PasswordForm {
     new: Entity<InputState>,
     confirm: Entity<InputState>,
     error: Option<SharedString>,
+    /// Fuerza de la contraseña nueva.
+    strength: Option<Strength>,
     /// Argon2 en marcha. Mientras tanto no se puede cancelar ni cambiar de nota.
     busy: bool,
     _subs: Vec<Subscription>,
@@ -254,7 +259,7 @@ impl NotesApp {
         error: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Locked {
+    ) -> Box<Locked> {
         // El primer baúl se llama como el de siempre, salvo que se cambie.
         let first = names.is_empty();
         let name = cx.new(|cx| {
@@ -280,8 +285,10 @@ impl NotesApp {
                         ev: &InputEvent,
                         window: &mut Window,
                         cx: &mut Context<Self>| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.submit_password(window, cx);
+            match ev {
+                InputEvent::PressEnter { .. } => this.submit_password(window, cx),
+                InputEvent::Change => this.update_strength(cx),
+                _ => {}
             }
         };
         let subs = vec![
@@ -294,7 +301,7 @@ impl NotesApp {
         } else {
             password.update(cx, |s, cx| s.focus(window, cx));
         }
-        Locked {
+        Box::new(Locked {
             creating,
             names,
             name,
@@ -302,9 +309,10 @@ impl NotesApp {
             confirm,
             error,
             notice: None,
+            strength: None,
             busy: false,
             _subs: subs,
-        }
+        })
     }
 
     fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -501,8 +509,10 @@ impl NotesApp {
                         ev: &InputEvent,
                         window: &mut Window,
                         cx: &mut Context<Self>| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.submit_password_change(window, cx);
+            match ev {
+                InputEvent::PressEnter { .. } => this.submit_password_change(window, cx),
+                InputEvent::Change => this.update_strength(cx),
+                _ => {}
             }
         };
         let subs = vec![
@@ -520,9 +530,30 @@ impl NotesApp {
             new,
             confirm,
             error,
+            strength: None,
             busy: false,
             _subs: subs,
         });
+        cx.notify();
+    }
+
+    /// Vuelve a medir la contraseña nueva (al crear un baúl o al cambiarla) mientras se
+    /// escribe (ver password_strength.rs). El nombre del baúl cuenta como palabra fácil.
+    fn update_strength(&mut self, cx: &mut Context<Self>) {
+        match &mut self.screen {
+            Screen::Locked(l) if l.creating => {
+                let name = l.name.read(cx).value();
+                let password = l.password.read(cx).value();
+                l.strength = password_strength::measure(&password, &[&name]);
+            }
+            Screen::Unlocked(u) => {
+                if let Some(form) = &mut u.password_form {
+                    let password = form.new.read(cx).value();
+                    form.strength = password_strength::measure(&password, &[&self.current]);
+                }
+            }
+            _ => return,
+        }
         cx.notify();
     }
 
@@ -1333,12 +1364,13 @@ impl NotesApp {
 
         card = card.child(Input::new(&locked.password));
         if locked.creating {
-            card = card.child(Input::new(&locked.confirm)).child(
-                div().text_xs().text_color(theme.muted_foreground).child(
+            card = card
+                .children(strength_meter(locked.strength.as_ref(), &theme))
+                .child(Input::new(&locked.confirm))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(
                     "Si olvidas la contraseña, las notas no se pueden recuperar. \
                      No se guarda en ningún sitio.",
-                ),
-            );
+                ));
         }
         if let Some(notice) = &locked.notice {
             card = card.child(
@@ -2209,6 +2241,7 @@ impl NotesApp {
             )
             .child(Input::new(&form.current))
             .child(Input::new(&form.new))
+            .children(strength_meter(form.strength.as_ref(), &theme))
             .child(Input::new(&form.confirm))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
                 "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
@@ -2355,6 +2388,41 @@ fn password_input(
 
 /// Botón de solo icono, sin borde. El texto sale al pasar el ratón y es lo que lee
 /// VoiceOver. Fuera del orden de tabulación, como el resto de botones de la vista.
+/// Barra de 4 tramos con el nivel y, si es floja, qué falla. Nada si el campo está vacío.
+fn strength_meter(strength: Option<&Strength>, theme: &Theme) -> Option<AnyElement> {
+    let strength = strength?;
+    let color = match strength.level {
+        Level::VeryWeak | Level::Weak => theme.danger,
+        Level::Fair => theme.warning,
+        Level::Good | Level::Strong => theme.success,
+    };
+    let filled = strength.level.bars();
+    let bars = div().h_flex().gap_1().children((0..4).map(|i| {
+        div()
+            .flex_1()
+            .h(px(4.))
+            .rounded_full()
+            .bg(if i < filled { color } else { theme.border })
+    }));
+    let text = match &strength.hint {
+        Some(hint) => format!("{} · {hint}", strength.level.label()),
+        None => strength.level.label().to_string(),
+    };
+    Some(
+        div()
+            .v_flex()
+            .gap_1()
+            .child(bars)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+            )
+            .into_any_element(),
+    )
+}
+
 /// Las opciones de autobloqueo, con la actual marcada.
 fn auto_lock_items(
     mut menu: PopupMenu,

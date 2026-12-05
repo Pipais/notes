@@ -41,6 +41,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/capture.rs       Excluir la ventana de capturas de pantalla.
   src/clipboard.rs     Copiar sin dejar el texto en el portapapeles: solo este Mac,
                        confidencial y borrado al minuto.
+  src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
+                       textos en español y niveles pensados para Argon2).
   src/paths.rs         Ubicación del baúl por sistema operativo.
   src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
                        registradores de teclas).
@@ -86,7 +88,8 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
-   claro; en `notes-app`, prefiere lo que ya trae gpui-kit.
+   claro; en `notes-app`, prefiere lo que ya trae gpui-kit. Excepción aceptada:
+   `zxcvbn` para el medidor de fuerza de la contraseña.
 
 ## Variables de entorno
 
