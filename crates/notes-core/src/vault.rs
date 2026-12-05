@@ -394,19 +394,41 @@ impl Vault {
     /// misma contraseña. Si `dest` ya existe, lo sustituye (de forma atómica); no crea
     /// `.bak` allí. No cambia el baúl abierto.
     pub fn save_copy(&self, dest: &Path) -> Result<(), Error> {
-        let bytes = self.encrypted()?;
-        // Un nombre que no choque con archivos del usuario en esa carpeta.
-        let tmp = sibling(dest, ".notes-tmp");
-        let _ = fs::remove_file(&tmp);
-        {
-            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            restrict_permissions(&f)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
+        write_replacing(dest, &self.encrypted()?)
+    }
+
+    /// Crea en `dest` un baúl nuevo con solo una copia de `note` (suelta, sin fijar y
+    /// fuera de la papelera), con su propia contraseña y su propia clave maestra: quien lo
+    /// reciba no puede abrir con ella nada más. Sirve para compartir una nota cifrada; se
+    /// abre en `notes` como cualquier copia. Si `dest` existe, lo sustituye.
+    ///
+    /// Tarda lo que Argon2: llámalo fuera del hilo de la interfaz.
+    pub fn share_note(
+        note: &Note,
+        dest: &Path,
+        password: &[u8],
+        kdf: KdfParams,
+    ) -> Result<(), Error> {
+        if password.is_empty() {
+            return Err(Error::EmptyPassword);
         }
-        fs::rename(&tmp, dest)?;
-        sync_parent_dir(dest);
-        Ok(())
+        let master = crypto::random_key()?;
+        let (wrap_nonce, wrapped_key) = wrap(&master, password, &kdf)?;
+        let mut copy = note.clone();
+        copy.folder = None;
+        copy.deleted = None;
+        copy.pinned = false;
+        let shared = Vault {
+            path: dest.to_path_buf(),
+            kdf,
+            master,
+            wrap_nonce,
+            wrapped_key,
+            settings: Settings::default(),
+            folders: Vec::new(),
+            notes: vec![copy],
+        };
+        write_replacing(dest, &shared.encrypted()?)
     }
 
     /// Comprueba, sin contraseña, que `path` parece un baúl de `notes` (cabecera válida y
@@ -519,6 +541,23 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, Error> {
         return Err(Error::WrongPasswordOrCorrupted);
     }
     Ok(bytes)
+}
+
+/// Escribe `bytes` en `dest` de forma atómica (temporal y renombrado), solo legible por el
+/// usuario y sin `.bak`. Sustituye `dest` si existe.
+fn write_replacing(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
+    // Un nombre que no choque con archivos del usuario en esa carpeta.
+    let tmp = sibling(dest, ".notes-tmp");
+    let _ = fs::remove_file(&tmp);
+    {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        restrict_permissions(&f)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, dest)?;
+    sync_parent_dir(dest);
+    Ok(())
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -1000,6 +1039,28 @@ mod tests {
         v.add("otra".into(), String::new()).unwrap();
         v.save_copy(&dest).unwrap();
         assert_eq!(Vault::open(&dest, b"pw").unwrap().notes().len(), 2);
+    }
+
+    #[test]
+    fn share_note_has_only_that_note_and_its_own_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"mia", fast()).unwrap();
+        let f = v.add_folder("Privado".into()).unwrap();
+        let id = v.add("Compartida".into(), "texto".into()).unwrap();
+        v.add("Secreta".into(), "no".into()).unwrap();
+        v.move_note(id, Some(f)).unwrap();
+        v.set_pinned(id, true).unwrap();
+
+        let dest = dir.path().join("Compartida.vault");
+        Vault::share_note(v.get(id).unwrap(), &dest, b"otra", fast()).unwrap();
+        assert!(Vault::open(&dest, b"mia").is_err());
+        let shared = Vault::open(&dest, b"otra").unwrap();
+        assert_eq!(shared.notes().len(), 1);
+        assert!(shared.folders().is_empty());
+        let n = &shared.notes()[0];
+        assert_eq!((n.title(), n.body()), ("Compartida", "texto"));
+        assert!(n.folder().is_none() && !n.pinned() && !n.in_trash());
+        assert!(!sibling(&dest, ".bak").exists() && !sibling(&dest, ".notes-tmp").exists());
     }
 
     #[test]

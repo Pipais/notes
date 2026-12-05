@@ -5,18 +5,34 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
-## Archivos y compartir
+## Organización
 
-Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de programar.
+- **Arrastrar notas y soltarlas en las carpetas.** Hoy se mueven con ⋯ → "Mover a".
+  Estudio de viabilidad: **se puede, y sin tocar el formato del baúl** (mover una nota
+  ya existe: `Vault::move_note`). GPUI trae arrastrar y soltar dentro de la ventana:
+  `on_drag(valor, vista_previa)` en cada fila de nota, `drag_over::<T>(estilo)` para
+  resaltar la carpeta sobre la que pasa y `on_drop::<T>(…)` para soltar. Destinos:
+  cada carpeta (aunque esté plegada), la zona de notas sueltas ("sin carpeta") y la
+  papelera (equivale a eliminar; soltar una nota de la papelera en una carpeta, a
+  restaurarla). GPUI distingue clic de arrastre por la distancia, así que abrir una nota
+  con un clic sigue igual. Seguridad: nada cambia; el arrastre es interno (no sale de
+  la ventana ni pasa por el portapapeles) y, con el baúl abierto, solo vale el ratón
+  real. Puntos a cuidar: que la vista previa del arrastre no tape la lista, que la
+  barra lateral se desplace al arrastrar cerca del borde si hay muchas notas, y
+  probarlo con el ratón real del usuario (las herramientas automáticas no arrastran
+  bien). Esfuerzo: medio día, aproximadamente.
 
-- **Adjuntar archivos a una nota.** Se guardarían cifrados dentro del baúl (ojo con
-  el límite de 256 MiB del archivo y con que cada guardado vuelve a cifrarlo todo).
-  Abrir un adjunto con otra app obliga a escribirlo en claro en el disco, lo que
-  choca con la regla 2 de `AGENTS.md`. Quizá solo se puedan ver dentro de `notes`, o
-  exportar a propósito con un aviso.
-- **Compartir una nota.** En cuanto sale del baúl, cualquier programa puede leerla;
-  el portapapeles tampoco es seguro. Opciones: exportar con un aviso claro, o
-  compartir cifrado (p. ej. un archivo protegido con otra contraseña).
+## Archivos
+
+Toca el modelo de amenazas: hay que decidir el diseño antes de programar.
+
+- **Adjuntar archivos a una nota.** Lo propuesto: cada adjunto en su propio archivo
+  cifrado con la clave del baúl, con nombre aleatorio, en una carpeta junto al baúl
+  (así cada autoguardado no vuelve a cifrar los adjuntos y no se ven sus nombres; sí
+  cuántos hay y cuánto ocupan). Imágenes, vistas dentro de `notes`; el resto, solo
+  "Guardar una copia…" con aviso de que queda sin cifrar. Nunca abrirlos con otra app:
+  obligaría a escribirlos en claro en el disco (regla 2 de `AGENTS.md`). Cambia el
+  formato del baúl.
 
 ## A largo plazo
 
@@ -32,8 +48,6 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
 
 - **Subcarpetas.** El formato ya guarda la carpeta madre (siempre vacía de momento),
   así que no hace falta otra versión del formato para añadirlas.
-- **Arrastrar notas a una carpeta.** Hoy se mueven con ⋯ → "Mover a".
-
 - **Editor propio.** Hoy el título y el cuerpo son dos campos pegados que parecen una
   sola hoja, porque el editor de gpui-kit usa la misma altura para todas las líneas y
   no permite un título más grande dentro del mismo campo. Con un editor propio sobre

@@ -14,6 +14,7 @@ mod note_search;
 mod password_strength;
 mod paths;
 mod secure_input;
+mod share;
 mod shortcuts;
 mod synthetic_input;
 mod system_lock;
