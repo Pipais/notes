@@ -23,13 +23,6 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
   el portapapeles tampoco es seguro. Opciones: exportar con un aviso claro, o
   compartir cifrado (p. ej. un archivo protegido con otra contraseña).
 
-## Empaquetar como app
-
-- **`notes.app` con icono**, para tenerla en Aplicaciones y en el Dock sin `cargo run`.
-  Firmarla (primero en local, sin cuenta de Apple) con el runtime endurecido, que
-  refuerza las protecciones contra depuradores e inyección de código. Es el paso previo
-  a Touch ID (ver "A muy largo plazo").
-
 ## Por comprobar
 
 - Probar a mano que Escape cierra el formulario de cambio de contraseña.
@@ -69,8 +62,8 @@ respaldo. Antes de empezar, explicar en el README qué protege y qué cuesta.
   (`SecAccessControl` con `biometryCurrentSet`); después basta el dedo. Tras reiniciar
   o cambiar las huellas vuelve a pedir la contraseña. macOS solo da la clave a la app
   firmada y con el dedo puesto, así que un agente no la consigue. Requisitos: cuenta
-  de desarrollador de Apple (99 $/año), empaquetar `notes` como `.app` firmada con
-  runtime endurecido y el permiso del llavero (`keychain-access-groups`, con perfil de
+  de desarrollador de Apple (99 $/año), firmar `notes.app` con ella (hoy se firma ad
+  hoc con `scripts/empaquetar-macos.sh`) y el permiso del llavero (`keychain-access-groups`, con perfil de
   aprovisionamiento). Riesgo: que el usuario ponga el dedo en un aviso que no pidió.
   Ojo: un aviso de Touch ID sin llavero (solo `LAContext`) no protege nada.
 - **Llave física (YubiKey o similar).** Abrir tocando la llave: la app le pide un

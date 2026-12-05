@@ -35,6 +35,9 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        `v2.vault` (`prueba-v2`) y `v3.vault` (`prueba-v3`). No los
                        regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
+  macos/               `Info.plist` e icono (1024 px) de `notes.app`.
+scripts/
+  empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido.
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
   src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
@@ -70,6 +73,7 @@ cargo test --workspace                      # tests (los del núcleo son rápido
 cargo clippy --workspace --all-targets      # debe quedar sin avisos
 cargo fmt --all
 cargo run -p notes-app                      # abre la app
+./scripts/empaquetar-macos.sh               # notes.app firmada (ad hoc, runtime endurecido)
 ```
 
 Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verde.
@@ -92,7 +96,8 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    anterior (como `v1.vault`, `v2.vault` y `v3.vault`) y un test que lo abra. Los ajustes que
    afectan a la seguridad (como el autobloqueo) van dentro del baúl, no en archivos
    sin cifrar que otro programa podría editar.
-6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
+6. **No debilites las protecciones** (el runtime endurecido de `empaquetar-macos.sh`,
+   sin derechos extra; `hardening.rs`, `capture.rs`, `accessibility.rs`,
    `synthetic_input.rs`, `secure_input.rs`, `clipboard.rs`, `system_lock.rs`,
    autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
