@@ -100,6 +100,33 @@ impl VaultDir {
         std::fs::write(self.dir.join(LAST_USED_FILE), name)
     }
 
+    /// Añade a la carpeta una copia de un baúl (exportada antes o traída de otro Mac). Se
+    /// copia tal cual, cifrada; el original no se toca. Se llama como el archivo, o con un
+    /// número detrás si ese nombre ya está cogido. Devuelve el nombre.
+    pub fn import(&self, src: &Path) -> Result<String, String> {
+        notes_core::Vault::check_file(src).map_err(|_| {
+            "Ese archivo no es un baúl de notes, o es de una versión más nueva de la app."
+                .to_string()
+        })?;
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let base = if self.validate_new_name(&stem).is_ok() || self.list().contains(&stem) {
+            stem
+        } else {
+            "Copia".to_string()
+        };
+        let name = std::iter::once(base.clone())
+            .chain((2..100).map(|n| format!("{base} {n}")))
+            .find_map(|n| self.validate_new_name(&n).ok())
+            .ok_or("No se encontró un nombre libre para la copia.")?;
+        let bytes = std::fs::read(src).map_err(|e| format!("No se pudo leer la copia: {e}"))?;
+        write_new(&self.path(&name), &bytes)
+            .map_err(|e| format!("No se pudo guardar la copia: {e}"))?;
+        Ok(name)
+    }
+
     /// Comprueba el nombre de un baúl nuevo y lo devuelve limpio.
     pub fn validate_new_name(&self, name: &str) -> Result<String, &'static str> {
         let name = name.trim();
@@ -123,6 +150,18 @@ impl VaultDir {
         }
         Ok(name.to_string())
     }
+}
+
+/// Crea un archivo nuevo (falla si ya existe) solo legible por el usuario.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 #[cfg(test)]
@@ -174,6 +213,35 @@ mod tests {
         assert_eq!(env.initial(), "x");
         assert_eq!(env.dir(), dir.as_path());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn imports_copies_without_overwriting() {
+        let dir = temp_dir("importar");
+        let src_dir = temp_dir("importar-origen");
+        let src = src_dir.join("Trabajo.vault");
+        let mut v = notes_core::Vault::create_with_params(
+            &src,
+            b"pw",
+            notes_core::KdfParams::with_costs(8, 1, 1).unwrap(),
+        )
+        .unwrap();
+        v.add("t".into(), "b".into()).unwrap();
+        v.save().unwrap();
+        drop(v);
+
+        let vaults = VaultDir::new(dir.clone(), None);
+        assert_eq!(vaults.import(&src).unwrap(), "Trabajo");
+        // Otra vez: no pisa el anterior, se llama distinto.
+        assert_eq!(vaults.import(&src).unwrap(), "Trabajo 2");
+        assert_eq!(vaults.list(), vec!["Trabajo", "Trabajo 2"]);
+        notes_core::Vault::open(vaults.path("Trabajo 2"), b"pw").unwrap();
+        // Lo que no es un baúl, no entra.
+        let txt = src_dir.join("nota.vault");
+        std::fs::write(&txt, "hola").unwrap();
+        assert!(vaults.import(&txt).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(src_dir).unwrap();
     }
 
     #[test]

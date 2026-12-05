@@ -1,6 +1,7 @@
 //! Vista principal: pantalla de bloqueo y editor de notas.
 
 use std::collections::HashSet;
+use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -1444,6 +1445,92 @@ impl NotesApp {
         cx.notify();
     }
 
+    // ---------- Copias ----------
+
+    /// Guarda una copia cifrada del baúl abierto donde elija el usuario.
+    fn export_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush(cx);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let documents = home.join("Documents");
+        let dir = if documents.is_dir() { documents } else { home };
+        let suggested = format!("{} copia {}.vault", self.current, today());
+        let answer = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = answer.await else {
+                return;
+            };
+            this.update(cx, |this, cx| this.finish_export(&dest, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn finish_export(&mut self, dest: &FsPath, cx: &mut Context<Self>) {
+        // Si entretanto se bloqueó, no hay nada que copiar.
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let result = u.vault.save_copy(dest);
+        if let Some(panel) = &mut u.vault_panel {
+            panel.message = Some(match result {
+                Ok(()) => (
+                    format!("Copia guardada en {}", dest.display()).into(),
+                    false,
+                ),
+                Err(e) => (format!("No se pudo guardar la copia: {e}").into(), true),
+            });
+        }
+        cx.notify();
+    }
+
+    /// Añade a los baúles una copia elegida por el usuario y la deja elegida para abrir.
+    fn import_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Abrir".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = answer.await else {
+                return;
+            };
+            let Some(src) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.finish_import(&src, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn finish_import(&mut self, src: &FsPath, window: &mut Window, cx: &mut Context<Self>) {
+        // Solo desde la pantalla de bloqueo.
+        if !matches!(&self.screen, Screen::Locked(l) if !l.busy) {
+            return;
+        }
+        match self.vaults.import(src) {
+            Ok(name) => {
+                self.current = name.clone();
+                self.show_lock_screen(false, window, cx);
+                if let Screen::Locked(locked) = &mut self.screen {
+                    locked.notice = Some(
+                        format!("Se ha añadido «{name}» desde la copia. Ábrelo con su contraseña.")
+                            .into(),
+                    );
+                }
+            }
+            Err(e) => {
+                if let Screen::Locked(locked) = &mut self.screen {
+                    locked.error = Some(e.into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
     // ---------- Atajos de teclado ----------
 
     /// Atiende una pulsación antes que los campos de texto. Devuelve si era un atajo (o
@@ -1857,6 +1944,15 @@ impl NotesApp {
                     )
                     .child(submit),
             )
+        } else if locked.creating {
+            // Primera vez: también se puede empezar desde una copia (p. ej. en otro Mac).
+            card.child(submit).child(
+                Button::new("import-first")
+                    .ghost()
+                    .label("Abrir una copia…")
+                    .disabled(locked.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.import_vault(window, cx))),
+            )
         } else {
             card.child(submit)
         };
@@ -1908,15 +2004,27 @@ impl NotesApp {
                             }),
                     );
                 }
-                let this = this.clone();
-                menu.separator().item(
-                    PopupMenuItem::new("Crear baúl nuevo…")
-                        .icon(Icon::new(IconName::Plus))
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.show_lock_screen(true, window, cx))
-                                .ok();
-                        }),
-                )
+                let for_create = this.clone();
+                let for_import = this.clone();
+                menu.separator()
+                    .item(
+                        PopupMenuItem::new("Crear baúl nuevo…")
+                            .icon(Icon::new(IconName::Plus))
+                            .on_click(move |_, window, cx| {
+                                for_create
+                                    .update(cx, |this, cx| this.show_lock_screen(true, window, cx))
+                                    .ok();
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Abrir una copia…")
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .on_click(move |_, window, cx| {
+                                for_import
+                                    .update(cx, |this, cx| this.import_vault(window, cx))
+                                    .ok();
+                            }),
+                    )
             })
             .into_any_element()
     }
@@ -2898,18 +3006,13 @@ impl NotesApp {
                 ),
         );
 
-        div()
-            .v_flex()
-            .flex_1()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+        centered_panel("password-panel", card).on_key_down(cx.listener(
+            |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     this.close_password_form(window, cx);
                 }
-            }))
-            .child(card)
+            },
+        ))
     }
 }
 
@@ -2996,13 +3099,7 @@ impl NotesApp {
                         })),
                 ),
         );
-        div()
-            .v_flex()
-            .flex_1()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .child(card)
+        centered_panel("shortcuts-panel", card)
     }
 }
 
@@ -3057,6 +3154,30 @@ impl NotesApp {
                     .child(message.clone()),
             );
         }
+        card = card
+            .child(
+                div()
+                    .mt_2()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Copia de seguridad"),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Guarda una copia cifrada del baúl donde quieras (un USB, iCloud Drive…). \
+                 Se abre con la contraseña de ahora; si la cambias después, la copia sigue \
+                 abriéndose con la anterior. Para recuperarla, en la pantalla de bloqueo: \
+                 desplegable de baúles → Abrir una copia…",
+            ))
+            .child(
+                div().h_flex().child(
+                    Button::new("export-vault")
+                        .tab_stop(false)
+                        .outline()
+                        .icon(Icon::new(IconName::HardDrive))
+                        .label("Exportar copia…")
+                        .on_click(cx.listener(|this, _, window, cx| this.export_copy(window, cx))),
+                ),
+            );
         card = card.child(
             div()
                 .v_flex()
@@ -3103,23 +3224,36 @@ impl NotesApp {
                     ),
             ),
         );
-        div()
-            .v_flex()
-            .flex_1()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+        centered_panel("vault-panel", card).on_key_down(cx.listener(
+            |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     this.close_vault_panel(window, cx);
                 }
-            }))
-            .child(card)
+            },
+        ))
     }
 }
 
+/// Panel centrado en el hueco del editor (formularios y ajustes). Si no cabe, se
+/// desplaza en vez de salirse por arriba (pasa con las franjas de aviso o una ventana
+/// baja).
+fn centered_panel(id: &'static str, card: impl IntoElement) -> Div {
+    div().flex_1().h_full().min_h_0().child(
+        div().id(id).size_full().overflow_y_scroll().child(
+            div()
+                .min_h_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .py_6()
+                .px_4()
+                .child(card),
+        ),
+    )
+}
+
 /// Guarda los atajos; si no se puede, devuelve el aviso.
-fn save_shortcuts(shortcuts: &Shortcuts, vault_dir: &std::path::Path) -> Option<SharedString> {
+fn save_shortcuts(shortcuts: &Shortcuts, vault_dir: &FsPath) -> Option<SharedString> {
     shortcuts
         .save(&Shortcuts::path(vault_dir))
         .err()
@@ -3172,6 +3306,25 @@ fn sorted_notes(vault: &Vault, keep: impl Fn(&Note) -> bool) -> Vec<&Note> {
     let mut v: Vec<&Note> = vault.notes().iter().filter(|n| keep(n)).collect();
     v.sort_by_key(|n| std::cmp::Reverse((n.created(), n.id())));
     v
+}
+
+/// La fecha de hoy (UTC) como `2026-12-05`, para el nombre de las copias.
+fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Días desde 1970 a fecha civil (algoritmo de Howard Hinnant).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// Lo que hay escrito en "Buscar en todas las notas", si hay algo.

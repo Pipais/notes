@@ -12,6 +12,10 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   bloqueo, y sale el último que abriste. Con el baúl abierto, en Ajustes → Baúl… se le
   cambia el nombre o se elimina (zona "Peligro": hay que escribir su nombre, y va a la
   Papelera del Mac, cifrado, de donde se puede recuperar).
+- Copias de seguridad: Ajustes → Baúl… → Exportar copia… guarda una copia cifrada donde
+  quieras (un USB, iCloud Drive…), que se abre con la contraseña que tenía el baúl al
+  exportarla. Para recuperarla, o para llevar tus notas a otro Mac: en la pantalla de
+  bloqueo, desplegable de baúles → Abrir una copia…
 - Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
   30 días; después se borra del todo.
 - Buscar en todas las notas (⇧⌘F), sin distinguir mayúsculas ni tildes, también en la
@@ -34,7 +38,7 @@ pensada para que, aun así, no pueda leer tus notas.
 | Un programa en tu máquina (p. ej. un agente de IA) que… | ¿Puede leer tus notas? |
 |---|---|
 | lee los archivos del disco | **No.** El baúl está cifrado. |
-| borra o estropea los archivos del disco | **No puede leerlas, pero sí hacerte perderlas.** Ningún programa puede impedir que otro con acceso a tus archivos los borre: guarda copias del baúl en otro sitio. |
+| borra o estropea los archivos del disco | **No puede leerlas, pero sí hacerte perderlas.** Ningún programa puede impedir que otro con acceso a tus archivos los borre: guarda copias del baúl en otro sitio (Ajustes → Baúl… → Exportar copia…). Las copias van cifradas igual que el baúl; si las guardas en la nube, todo depende de la contraseña (punto 10). |
 | lista la carpeta de la app | **Solo los nombres de tus baúles**, no lo que contienen: son los nombres de los archivos. |
 | lee la memoria de la app, sin ser administrador | **No.** El sistema se lo impide. |
 | hace capturas de pantalla o graba la pantalla | **No.** La ventana queda fuera. |

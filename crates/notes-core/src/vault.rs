@@ -369,6 +369,37 @@ impl Vault {
     /// Cifra y escribe el baúl de forma atómica, conservando la versión anterior en
     /// `<archivo>.bak`. Cada guardado usa un nonce nuevo.
     pub fn save(&self) -> Result<(), Error> {
+        write_atomic(&self.path, &self.encrypted()?)
+    }
+
+    /// Guarda una copia del baúl en `dest`, cifrada igual que el original: se abre con la
+    /// misma contraseña. Si `dest` ya existe, lo sustituye (de forma atómica); no crea
+    /// `.bak` allí. No cambia el baúl abierto.
+    pub fn save_copy(&self, dest: &Path) -> Result<(), Error> {
+        let bytes = self.encrypted()?;
+        // Un nombre que no choque con archivos del usuario en esa carpeta.
+        let tmp = sibling(dest, ".notes-tmp");
+        let _ = fs::remove_file(&tmp);
+        {
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            restrict_permissions(&f)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        fs::rename(&tmp, dest)?;
+        sync_parent_dir(dest);
+        Ok(())
+    }
+
+    /// Comprueba, sin contraseña, que `path` parece un baúl de `notes` (cabecera válida y
+    /// de una versión que se sabe leer). No dice nada de si la contraseña lo abrirá.
+    pub fn check_file(path: &Path) -> Result<(), Error> {
+        let bytes = read_capped(path)?;
+        format::parse(&bytes).map(|_| ())
+    }
+
+    /// El archivo completo cifrado, con un nonce nuevo.
+    fn encrypted(&self) -> Result<Vec<u8>, Error> {
         let header = format::encode_header(&self.kdf);
         let mut prefix = Vec::with_capacity(PREFIX_LEN);
         prefix.extend_from_slice(&header);
@@ -383,7 +414,7 @@ impl Vault {
         let mut file_bytes = prefix;
         file_bytes.extend_from_slice(&payload_nonce);
         file_bytes.extend_from_slice(&payload);
-        write_atomic(&self.path, &file_bytes)
+        Ok(file_bytes)
     }
 }
 
@@ -931,6 +962,37 @@ mod tests {
         v.save().unwrap();
         drop(v);
         assert_eq!(Vault::open(&new, b"pw").unwrap().notes().len(), 2);
+    }
+
+    #[test]
+    fn save_copy_opens_with_same_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        v.add("copia".into(), "texto".into()).unwrap();
+        let dest = dir.path().join("copia.vault");
+        v.save_copy(&dest).unwrap();
+        assert!(Vault::check_file(&dest).is_ok());
+        assert!(!sibling(&dest, ".bak").exists() && !sibling(&dest, ".notes-tmp").exists());
+        let copy = Vault::open(&dest, b"pw").unwrap();
+        assert_eq!(copy.notes()[0].title(), "copia");
+        // El original no ha cambiado de sitio y sigue abriéndose.
+        assert_eq!(v.path(), path.as_path());
+        // Sustituir una copia anterior.
+        v.add("otra".into(), String::new()).unwrap();
+        v.save_copy(&dest).unwrap();
+        assert_eq!(Vault::open(&dest, b"pw").unwrap().notes().len(), 2);
+    }
+
+    #[test]
+    fn check_file_rejects_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("nota.txt");
+        fs::write(&other, "hola").unwrap();
+        assert!(Vault::check_file(&other).is_err());
+        let path = tmp_vault(&dir);
+        Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        assert!(Vault::check_file(&path).is_ok());
     }
 
     #[test]
