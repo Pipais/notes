@@ -183,7 +183,30 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Coste:** ninguno. Las copias de seguridad que hayas hecho tú (p. ej. Time Machine)
   siguen abriéndose con la contraseña anterior.
 
-### 10. El texto en claro nunca toca el disco
+### 10. Contraseñas fuertes: el medidor avisa de las débiles
+
+- **Qué protege:** el archivo del baúl copiado. Quien lo tenga puede probar contraseñas
+  en su propio equipo todo el tiempo que quiera; solo lo frena Argon2. Contra eso, lo
+  único que sirve es una contraseña difícil de adivinar.
+- **Cómo:** al crear un baúl y al cambiar la contraseña, una barra de 4 tramos dice si
+  la nueva es muy débil, débil, mejorable, buena o muy buena, y qué falla (palabra
+  común, año, fila del teclado…). La estimación es de
+  [zxcvbn](https://github.com/shssoichiro/zxcvbn-rs) (de Dropbox), que reconoce
+  contraseñas filtradas comunes, palabras, nombres, fechas, secuencias y repeticiones.
+  Los niveles los fijamos nosotros pensando en un atacante con el archivo y muchas GPU,
+  unos 10.000 intentos por segundo contra Argon2: "débil" se adivina en horas,
+  "mejorable" en días, "buena" en años y "muy buena" en siglos. Solo avisa: la app no
+  impide usar una contraseña débil (sí exige un mínimo de 10 caracteres).
+- **Coste:** unos 800 KB de diccionarios en la app. zxcvbn hace copias de la contraseña
+  en memoria que no se borran al terminar, igual que el campo de texto; por eso importa
+  que nadie más pueda leer esa memoria (punto 2). Nada sale de la app.
+- **No cubre:** sus diccionarios son casi todos en inglés. Se le añade una lista corta
+  de palabras típicas de contraseñas en español y el nombre del baúl, pero una frase de
+  palabras en español la puede valorar mejor de lo que es (p. ej. "gato azul mesa" sale
+  "muy buena"; un atacante con un diccionario español la adivinaría antes). Para estar
+  seguro, usa cuatro o más palabras sin relación entre ellas.
+
+### 11. El texto en claro nunca toca el disco
 
 - **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
   registros que un agente sí podría leer.
@@ -192,7 +215,7 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   abierto, para que salga elegido al volver).
 - **Coste:** no hay editores externos ni exportación sin cifrar.
 
-### 11. Los nombres de los baúles se ven
+### 12. Los nombres de los baúles se ven
 
 - **Qué se acepta:** cada baúl es un archivo que se llama como el baúl
   (`Trabajo.vault`), así que su nombre, y cuántos baúles tienes, se ven sin abrirlos.

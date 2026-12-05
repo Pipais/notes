@@ -5,14 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
-## Seguridad
-
-- **Medidor de fuerza de la contraseña** al crear un baúl y al cambiar la contraseña.
-  Todo depende de ella: quien copie el archivo puede probar contraseñas sin límite,
-  solo frenado por Argon2. Avisar si es débil (longitud, palabras comunes) sin
-  impedirla. Mirar si hay un crate pequeño y fiable (p. ej. `zxcvbn`) o hacer algo
-  simple; nada de enviar la contraseña a ningún sitio.
-
 ## Organización
 
 - **Renombrar y eliminar baúles.** Hoy se pueden crear y elegir, pero no cambiarles el
@@ -60,6 +52,11 @@ Las dos tocan el modelo de amenazas: hay que decidir el diseño antes de program
 - Probar a mano que Escape cierra el formulario de cambio de contraseña.
 
 ## A largo plazo
+
+- **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae
+  diccionarios en inglés y valora de más las frases en español ("gato azul mesa" sale
+  "muy buena"). Habría que añadir una lista de palabras frecuentes en español (unas
+  10.000, con licencia compatible) como diccionario propio.
 
 - **VoiceOver sin exponer las notas.** La app se crea sin accesibilidad para que otros
   programas no lean el contenido, así que los lectores de pantalla no pueden usarla.
