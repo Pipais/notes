@@ -5,6 +5,21 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante".
 
+## Publicar
+
+En este orden, para que la primera release ya salga con atestación de procedencia (GitHub
+solo las da en repositorios públicos y no se pueden añadir a una release ya hecha):
+
+1. **Revisar antes de abrirlo:** el README como portada del proyecto, que no haya nada
+   privado en el historial (commits, PR, comentarios; los autores ya usan la dirección
+   `noreply` de GitHub) y la licencia (MIT o Apache-2.0).
+2. **Pasar el repositorio a público** (GitHub → Settings → General → Danger Zone).
+3. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
+   (`gh workflow run release.yml`) y descargar el .zip del artefacto para comprobarlo.
+4. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
+   una release" en `AGENTS.md`) y comprobar la descarga con
+   `gh attestation verify … --repo Pipais/notes`.
+
 ## Archivos
 
 Toca el modelo de amenazas: hay que decidir el diseño antes de programar.
