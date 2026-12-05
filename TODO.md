@@ -7,12 +7,6 @@ y Linux queda al final, en "Más adelante".
 
 ## Seguridad
 
-- **Bloquear al suspender el Mac o al bloquear la pantalla.** Es un fallo: el
-  autobloqueo mide el tiempo con `Instant`, que en macOS no avanza mientras el Mac
-  duerme. Si se cierra la tapa con el baúl abierto, al día siguiente sigue abierto.
-  Escuchar `NSWorkspaceWillSleepNotification` y `com.apple.screenIsLocked` y bloquear
-  en el acto. Comprobarlo de verdad (suspender y bloquear la pantalla con el baúl
-  abierto) y explicarlo en el README.
 - **Medidor de fuerza de la contraseña** al crear un baúl y al cambiar la contraseña.
   Todo depende de ella: quien copie el archivo puede probar contraseñas sin límite,
   solo frenado por Argon2. Avisar si es débil (longitud, palabras comunes) sin
@@ -121,5 +115,9 @@ usar el agente).
 - Ignorar teclas y clics sintéticos con el baúl abierto, entrada segura contra
   registradores de teclas y portapapeles protegido (hoy solo en macOS; fuera de macOS
   copiar desde la app no hace nada).
+- Bloquear al suspender o al bloquear la pantalla: en Linux, `PrepareForSleep` y
+  `Lock` de logind (D-Bus); en Windows, `WM_POWERBROADCAST` y
+  `WTSRegisterSessionNotification`. El reloj del autobloqueo ya cuenta el tiempo
+  suspendido en Linux (`CLOCK_BOOTTIME`); en Windows, comprobar si `Instant` lo cuenta.
 - Windows: proteger la memoria del proceso (ver "Limitaciones conocidas" en
   `AGENTS.md`).

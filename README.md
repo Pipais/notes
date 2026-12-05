@@ -14,7 +14,8 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   30 días; después se borra del todo.
 - Buscar dentro de la nota (Cmd+F).
 - Modo claro, oscuro o el del sistema.
-- Se bloquea a mano o tras 5 minutos sin actividad, y se puede cambiar la contraseña.
+- Se bloquea a mano, tras 5 minutos sin actividad y en cuanto el Mac se suspende o se
+  bloquea la pantalla. Se puede cambiar la contraseña.
 
 ## Qué protege y qué no
 
@@ -38,7 +39,8 @@ pensada para que, aun así, no pueda leer tus notas.
 
 Con el baúl **bloqueado**, lo único que hay en tu ordenador es el archivo cifrado: sin la
 contraseña no se puede leer, tenga los permisos que tenga quien lo intente. Bloquéalo
-cuando no lo uses; la app lo hace sola tras 5 minutos sin actividad.
+cuando no lo uses; la app lo hace sola tras 5 minutos sin actividad y al suspenderse el
+Mac o bloquearse la pantalla.
 
 ## Decisiones de seguridad
 
@@ -135,14 +137,32 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **No cubre:** un programa que lea el portapapeles durante ese minuto, ni un gestor de
   historial que no respete el convenio.
 
-### 8. Bloqueo automático
+### 8. Bloqueo automático, también al suspender el Mac
 
 - **Qué protege:** el baúl abierto y olvidado. Mientras está abierto, las notas están en
-  memoria y root podría leerlas.
-- **Cómo:** se bloquea tras 5 minutos sin actividad. Al bloquear, el baúl y sus claves se
-  borran de la memoria. (Los campos de texto de la interfaz guardan copias que no se
-  pueden borrar; por eso importa que nadie más pueda leer esa memoria, punto 2.)
-- **Coste:** hay que volver a escribir la contraseña.
+  memoria y root podría leerlas; cuanto menos tiempo esté abierto, menos ocasiones hay.
+  También el Mac que se queda dormido con el baúl abierto: al despertarlo, tú o quien lo
+  tenga delante vería las notas, y mientras duerme su memoria puede acabar en la imagen
+  de hibernación del disco.
+- **Cómo:**
+  - Se bloquea tras 5 minutos sin actividad.
+  - Se bloquea en el acto cuando macOS avisa de que el Mac se suspende, de que se
+    bloquea la pantalla o de que se cambia a otro usuario. La pantalla de bloqueo dice
+    por qué. Comprobado: al cerrar la tapa, el baúl se bloqueó 4,5 segundos antes de que
+    el Mac se durmiera.
+  - El tiempo sin actividad se mide con un reloj que sigue contando mientras el Mac
+    duerme, por si se pierde el aviso. Antes se medía con el reloj habitual de Rust
+    (`Instant`), que en macOS se para al dormir: con la tapa cerrada, el baúl seguía
+    abierto al despertar aunque hubieran pasado días.
+  - Al bloquear, el baúl y sus claves se borran de la memoria. (Los campos de texto de
+    la interfaz guardan copias que no se pueden borrar; por eso importa que nadie más
+    pueda leer esa memoria, punto 2.)
+- **Coste:** hay que volver a escribir la contraseña, también al volver de la
+  suspensión o del bloqueo de pantalla.
+- **No cubre:** un Mac que no se suspende ni se bloquea (la tapa cerrada con una pantalla
+  externa conectada, o sin contraseña para desbloquear la pantalla); ahí solo queda el
+  bloqueo por inactividad. Cualquier programa puede mandar el aviso de "pantalla
+  bloqueada" y bloquear el baúl: es una molestia, pero no le da acceso a nada.
 
 ### 9. Cambiar la contraseña invalida la anterior de verdad
 
