@@ -14,7 +14,9 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use notes_core::{Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, Vault, Zeroizing};
+use notes_core::{
+    Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, SortOrder, Vault, Zeroizing,
+};
 
 use crate::appearance::{Appearance, settings_path};
 use crate::auto_lock;
@@ -1122,6 +1124,36 @@ impl NotesApp {
         }
     }
 
+    /// Fija la nota abierta arriba de su lista, o la suelta.
+    fn toggle_pin_current(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_id() else {
+            return;
+        };
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let pinned = u.vault.get(id).is_some_and(|n| n.pinned());
+        let done = if pinned {
+            "Nota sin fijar"
+        } else {
+            "Nota fijada arriba"
+        };
+        self.change_vault(done, |v| v.set_pinned(id, !pinned), cx);
+    }
+
+    /// Cambia el orden de la lista; se guarda en el baúl.
+    fn set_sort_order(&mut self, sort: SortOrder, cx: &mut Context<Self>) {
+        let done = format!("Notas ordenadas por {}", sort_label(sort).to_lowercase());
+        self.change_vault(
+            done,
+            |v| {
+                v.set_sort_order(sort);
+                Ok(())
+            },
+            cx,
+        );
+    }
+
     fn move_current(&mut self, folder: Option<FolderId>, cx: &mut Context<Self>) {
         let Some(id) = self.open_id() else {
             return;
@@ -2143,7 +2175,11 @@ impl NotesApp {
                                         }
                                     })),
                             )
-                            .child(self.render_settings_menu(u.vault.auto_lock_secs(), cx)),
+                            .child(self.render_settings_menu(
+                                u.vault.auto_lock_secs(),
+                                u.vault.sort_order(),
+                                cx,
+                            )),
                     )
                     .child(
                         Button::new("lock")
@@ -2251,7 +2287,12 @@ impl NotesApp {
     }
 
     /// Engranaje con los ajustes: apariencia y autobloqueo.
-    fn render_settings_menu(&self, auto_lock: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_settings_menu(
+        &self,
+        auto_lock: Option<u32>,
+        sort_order: SortOrder,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let current = self.appearance;
         let appearance_icon = match current {
             Appearance::System => IconName::Monitor,
@@ -2265,6 +2306,7 @@ impl NotesApp {
                 let for_lock = this.clone();
                 let for_shortcuts = this.clone();
                 let for_vault = this.clone();
+                let for_sort = this.clone();
                 menu.submenu_with_icon(
                     Some(Icon::new(appearance_icon)),
                     "Apariencia",
@@ -2293,6 +2335,26 @@ impl NotesApp {
                     window,
                     cx,
                     move |sub, _, _| auto_lock_items(sub, &for_lock, auto_lock),
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(IconName::ArrowUpDown)),
+                    "Ordenar notas",
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for sort in SortOrder::ALL {
+                            let this = for_sort.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(sort_label(sort))
+                                    .checked(sort == sort_order)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.set_sort_order(sort, cx))
+                                            .ok();
+                                    }),
+                            );
+                        }
+                        sub
+                    },
                 )
                 .separator()
                 .item(
@@ -2398,11 +2460,9 @@ impl NotesApp {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
         let trashed = u.editor.as_ref().is_some_and(|e| e.trashed);
-        let current = u
-            .editor
-            .as_ref()
-            .and_then(|e| u.vault.get(e.id))
-            .and_then(|n| n.folder());
+        let open_note = u.editor.as_ref().and_then(|e| u.vault.get(e.id));
+        let current = open_note.and_then(|n| n.folder());
+        let pinned = open_note.is_some_and(|n| n.pinned());
         let folders: Vec<(FolderId, SharedString)> = sorted_folders(&u.vault)
             .into_iter()
             .map(|f| (f.id(), f.name().to_string().into()))
@@ -2432,7 +2492,15 @@ impl NotesApp {
                                 .on_click(on(Self::delete_current_forever)),
                         );
                 }
-                let mut menu = menu;
+                let mut menu = menu.item(if pinned {
+                    PopupMenuItem::new("Dejar de fijar")
+                        .icon(Icon::new(IconName::PinOff))
+                        .on_click(on(Self::toggle_pin_current))
+                } else {
+                    PopupMenuItem::new("Fijar arriba")
+                        .icon(Icon::new(IconName::Pin))
+                        .on_click(on(Self::toggle_pin_current))
+                });
                 if !folders.is_empty() {
                     let folders = folders.clone();
                     let this = this.clone();
@@ -2657,6 +2725,7 @@ impl NotesApp {
         };
         div()
             .id(("note", ix))
+            .v_flex()
             .py_1p5()
             .pr_3()
             .when(indent, |d| d.pl(px(38.)))
@@ -2664,7 +2733,7 @@ impl NotesApp {
             .rounded_md()
             .text_sm()
             .text_color(color)
-            .truncate()
+            .min_w_0()
             .when(editor.is_some(), |d| d.bg(theme.sidebar_accent))
             .hover(|s| s.bg(theme.sidebar_accent))
             .cursor_pointer()
@@ -2672,7 +2741,27 @@ impl NotesApp {
                 this.selected_folder = None;
                 this.open_note(id, window, cx)
             }))
-            .child(title)
+            .child(
+                div()
+                    .h_flex()
+                    .gap_1()
+                    .items_center()
+                    .min_w_0()
+                    .when(note.pinned(), |d| {
+                        d.child(
+                            Icon::new(IconName::Pin)
+                                .xsmall()
+                                .text_color(theme.muted_foreground),
+                        )
+                    })
+                    .child(div().truncate().child(title)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(crate::dates::relative(note.updated())),
+            )
             .into_any_element()
     }
 
@@ -3300,12 +3389,35 @@ impl Render for NotesApp {
     }
 }
 
-/// Notas que cumplen `keep`, de más reciente a más antigua según su creación (orden
-/// estable mientras se edita).
+/// Notas que cumplen `keep`: las fijadas primero y luego según el orden del baúl.
 fn sorted_notes(vault: &Vault, keep: impl Fn(&Note) -> bool) -> Vec<&Note> {
     let mut v: Vec<&Note> = vault.notes().iter().filter(|n| keep(n)).collect();
-    v.sort_by_key(|n| std::cmp::Reverse((n.created(), n.id())));
+    match vault.sort_order() {
+        SortOrder::Modified => {
+            v.sort_by_key(|n| std::cmp::Reverse((n.pinned(), n.updated(), n.created(), n.id())))
+        }
+        SortOrder::Created => {
+            v.sort_by_key(|n| std::cmp::Reverse((n.pinned(), n.created(), n.id())))
+        }
+        // De la A a la Z sin distinguir mayúsculas; las que no tienen título, al final.
+        SortOrder::Title => v.sort_by_cached_key(|n| {
+            (
+                !n.pinned(),
+                n.title().trim().is_empty(),
+                n.title().to_lowercase(),
+                n.id(),
+            )
+        }),
+    }
     v
+}
+
+fn sort_label(sort: SortOrder) -> &'static str {
+    match sort {
+        SortOrder::Modified => "Última modificación",
+        SortOrder::Created => "Fecha de creación",
+        SortOrder::Title => "Título",
+    }
 }
 
 /// La fecha de hoy (UTC) como `2026-12-05`, para el nombre de las copias.
@@ -3314,16 +3426,7 @@ fn today() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // Días desde 1970 a fecha civil (algoritmo de Howard Hinnant).
-    let z = (secs / 86_400) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = crate::dates::utc_date(secs);
     format!("{year:04}-{month:02}-{day:02}")
 }
 

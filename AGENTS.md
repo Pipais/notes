@@ -21,9 +21,9 @@ está en `TODO.md`.
 ```
 crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de plataforma.
   src/crypto.rs        Todas las primitivas (Argon2id, XChaCha20-Poly1305, RNG).
-  src/format.rs        Formato binario del archivo (v3; lee la v1 y la v2): cabecera, límites
+  src/format.rs        Formato binario del archivo (v4; lee de la v1 a la v3): cabecera, límites
                        de Argon2.
-  src/codec.rs         Serialización en claro de ajustes, carpetas y notas (v1 a v3), con
+  src/codec.rs         Serialización en claro de ajustes, carpetas y notas (v1 a v4), con
                        relleno a 4 KiB.
   src/note.rs          `Note`, `Folder` y sus identificadores.
   src/vault.rs         API pública `Vault`, guardado atómico con `.bak`, cambio de
@@ -31,8 +31,9 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        cifradas (`save_copy`) y comprobar un archivo sin contraseña
                        (`check_file`).
   tests/fixtures/      Baúles reales de versiones anteriores del formato, para comprobar
-                       que se siguen abriendo: `v1.vault` (contraseña `prueba-v1`) y
-                       `v2.vault` (`prueba-v2`). No los regeneres.
+                       que se siguen abriendo: `v1.vault` (contraseña `prueba-v1`),
+                       `v2.vault` (`prueba-v2`) y `v3.vault` (`prueba-v3`). No los
+                       regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
@@ -42,6 +43,7 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
   src/hardening.rs     Sin volcados de memoria, sin depurador.
   src/capture.rs       Excluir la ventana de capturas de pantalla.
+  src/dates.rs         Fechas de la lista ("hace 5 min", "ayer", "3 dic") en hora local.
   src/clipboard.rs     Copiar sin dejar el texto en el portapapeles: solo este Mac,
                        confidencial y borrado al minuto.
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
@@ -87,7 +89,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
 5. **Cambiar el formato del baúl exige subir `VERSION`** en `format.rs` y mantener la
    lectura de versiones anteriores. Un usuario nunca debe perder un baúl por actualizar.
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
-   anterior (como `v1.vault` y `v2.vault`) y un test que lo abra. Los ajustes que
+   anterior (como `v1.vault`, `v2.vault` y `v3.vault`) y un test que lo abra. Los ajustes que
    afectan a la seguridad (como el autobloqueo) van dentro del baúl, no en archivos
    sin cifrar que otro programa podría editar.
 6. **No debilites las protecciones** (`hardening.rs`, `capture.rs`, `accessibility.rs`,
@@ -134,8 +136,8 @@ archivo temporal y bórralo al terminar.
   controles que solo se ven al pasar el ratón, usa `opacity(0.)` con `group_hover`.
 - La accesibilidad de macOS puede escribir en un campo de solo lectura: `set_readonly`
   no protege datos por sí solo (ver cómo lo trata `on_edit` con la papelera).
-- Para probar la migración de formato, abre una copia de `tests/fixtures/v1.vault` o
-  `v2.vault`.
+- Para probar la migración de formato, abre una copia de un baúl de `tests/fixtures/`
+  (`v1.vault`, `v2.vault` o `v3.vault`).
 - El bloqueo al suspender o al bloquear la pantalla solo se puede probar de verdad
   haciéndolo: pídeselo al usuario. `pmset -g log` da la hora exacta a la que el Mac
   entró en suspensión, para comprobar que el baúl se bloqueó antes.
