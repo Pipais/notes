@@ -44,6 +44,7 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
                        textos en español y niveles pensados para Argon2).
   src/paths.rs         Ubicación del baúl por sistema operativo.
+  src/shortcuts.rs     Atajos de teclado y el archivo `atajos` donde se guardan.
   src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
                        registradores de teclas).
   src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
@@ -161,6 +162,13 @@ archivo temporal y bórralo al terminar.
 - Copiar y cortar no los atienden los campos de texto: la raíz de la ventana intercepta
   las acciones `Copy` y `Cut` (`capture_action`) y copia con `clipboard.rs`. Si añades
   un campo de texto nuevo, inclúyelo en `focused_selection` para que se pueda copiar.
+- Los atajos de teclado no son acciones de GPUI: los atiende `handle_keystroke` con
+  `intercept_keystrokes`, antes que los campos de texto, para que funcionen también
+  mientras se escribe y se puedan cambiar sin tocar el mapa de teclas. Por eso todos
+  llevan ⌘, ⌃ o ⌥. Para añadir uno, crea una variante en `shortcuts::Command` y
+  atiéndela en `run_command`.
+- Los atajos de fábrica tienen que funcionar con un teclado español: evita teclas que
+  en él lleven ⌥ (`\`, `[`, `]`, `{`, `}`, `@`, `#`).
 - Mientras `notes` está delante, las apps que escuchan el teclado (TextExpander, atajos
   de Keyboard Maestro) no ven lo que se teclea: es la entrada segura, a propósito.
 - Para comprobar si la entrada segura está activa: `ioreg -l -w 0 | grep SecureInput`

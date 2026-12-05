@@ -11,6 +11,7 @@ mod hardening;
 mod password_strength;
 mod paths;
 mod secure_input;
+mod shortcuts;
 mod synthetic_input;
 mod system_lock;
 mod vaults;

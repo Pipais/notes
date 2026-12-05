@@ -21,6 +21,7 @@ use crate::clipboard::{self, Copied};
 use crate::hardening::Hardening;
 use crate::password_strength::{self, Level, Strength};
 use crate::secure_input::SecureInput;
+use crate::shortcuts::{Command, Shortcut, Shortcuts};
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
 use crate::vaults::{self, VaultDir};
@@ -54,6 +55,9 @@ pub struct NotesApp {
     appearance: Appearance,
     _auto_lock: Task<()>,
     _system_lock: Task<()>,
+    /// Atajos de teclado (ver shortcuts.rs).
+    shortcuts: Shortcuts,
+    _shortcut_interceptor: Subscription,
     _appearance_changed: Subscription,
     /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
     secure_input: SecureInput,
@@ -96,6 +100,16 @@ struct Unlocked {
     search: Option<SearchBar>,
     /// Carpeta a la que se le está cambiando el nombre.
     renaming: Option<Renaming>,
+    /// Panel de atajos de teclado (Ajustes); ocupa el panel principal como el formulario.
+    shortcuts_panel: Option<ShortcutsPanel>,
+}
+
+#[derive(Default)]
+struct ShortcutsPanel {
+    /// Orden a la que se le está grabando un atajo: la siguiente pulsación es el nuevo.
+    recording: Option<Command>,
+    /// Aviso tras el último cambio (p. ej. que se le quitó el atajo a otra orden).
+    message: Option<SharedString>,
 }
 
 struct Renaming {
@@ -173,6 +187,21 @@ impl NotesApp {
             }
         });
 
+        // Los atajos se atienden antes que los campos de texto, para que funcionen también
+        // mientras se escribe (ver shortcuts.rs).
+        let shortcuts = Shortcuts::load(&Shortcuts::path(vaults.dir()));
+        let this = cx.entity().downgrade();
+        let shortcut_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = this.upgrade().is_some_and(|this| {
+                this.update(cx, |this, cx| {
+                    this.handle_keystroke(&event.keystroke, window, cx)
+                })
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+
         let auto_lock = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
@@ -243,6 +272,8 @@ impl NotesApp {
             appearance,
             _auto_lock: auto_lock,
             _system_lock: system_lock,
+            shortcuts,
+            _shortcut_interceptor: shortcut_interceptor,
             _appearance_changed: appearance_changed,
             secure_input: SecureInput::new(),
             _activation_changed: activation_changed,
@@ -419,6 +450,7 @@ impl NotesApp {
                     status,
                     pending_save: None,
                     password_form: None,
+                    shortcuts_panel: None,
                     search: None,
                     renaming: None,
                 }));
@@ -525,6 +557,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
+        u.shortcuts_panel = None;
         u.password_form = Some(PasswordForm {
             current,
             new,
@@ -688,6 +721,7 @@ impl NotesApp {
             return;
         };
         u.password_form = None;
+        u.shortcuts_panel = None;
         let Some(note) = u.vault.get(id) else {
             return;
         };
@@ -1232,6 +1266,189 @@ impl NotesApp {
         );
     }
 
+    // ---------- Atajos de teclado ----------
+
+    /// Atiende una pulsación antes que los campos de texto. Devuelve si era un atajo (o
+    /// la combinación que se estaba grabando) para que no llegue a ningún otro sitio.
+    fn handle_keystroke(
+        &mut self,
+        k: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return false;
+        };
+        self.last_activity = Clock::now();
+        let plain =
+            !(k.modifiers.platform || k.modifiers.control || k.modifiers.alt || k.modifiers.shift);
+        if let Some(panel) = &mut u.shortcuts_panel {
+            if let Some(command) = panel.recording {
+                panel.message = None;
+                if plain && k.key == "escape" {
+                    panel.recording = None;
+                } else if plain && matches!(k.key.as_str(), "backspace" | "delete") {
+                    panel.recording = None;
+                    self.shortcuts.set(command, None);
+                    panel.message = save_shortcuts(&self.shortcuts, self.vaults.dir());
+                } else if let Some(shortcut) = Shortcut::from_keystroke(k) {
+                    panel.recording = None;
+                    let taken = self.shortcuts.set(command, Some(shortcut));
+                    panel.message = save_shortcuts(&self.shortcuts, self.vaults.dir()).or(taken
+                        .map(|c| {
+                            format!(
+                                "Se lo ha quitado a «{}», que se queda sin atajo.",
+                                c.label()
+                            )
+                            .into()
+                        }));
+                } else {
+                    panel.message = Some(
+                        "Un atajo tiene que llevar ⌘, ⌃ o ⌥ además de otra tecla: si no, esa \
+                         tecla dejaría de escribirse."
+                            .into(),
+                    );
+                }
+                cx.notify();
+                return true;
+            }
+            if plain && k.key == "escape" {
+                self.close_shortcuts_panel(window, cx);
+                return true;
+            }
+        }
+        let Some(command) = self.shortcuts.find(k) else {
+            return false;
+        };
+        self.run_command(command, window, cx)
+    }
+
+    /// Hace lo que pide un atajo. Devuelve `false` si ahora no se puede (y la pulsación
+    /// sigue su camino normal).
+    fn run_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Screen::Unlocked(u) = &self.screen else {
+            return false;
+        };
+        // Con un formulario o un panel abierto, solo lo que no cambia de nota.
+        let busy = u.password_form.is_some() || u.shortcuts_panel.is_some();
+        let editing = u.editor.as_ref().map(|e| e.trashed);
+        match command {
+            Command::Lock => self.lock(window, cx),
+            Command::ToggleSidebar => self.toggle_sidebar(cx),
+            _ if busy => return false,
+            Command::NewNote => self.new_note(self.current_folder(), window, cx),
+            Command::NewFolder => self.new_folder(window, cx),
+            Command::PreviousNote => self.step_note(false, window, cx),
+            Command::NextNote => self.step_note(true, window, cx),
+            Command::FindInNote if editing.is_some() => self.open_search(window, cx),
+            Command::DeleteNote if editing == Some(false) => self.trash_current(window, cx),
+            Command::FindInNote | Command::DeleteNote => return false,
+        }
+        true
+    }
+
+    /// Abre la nota de abajo (`down`) o de arriba en la barra lateral, contando solo las
+    /// que se ven (no las de carpetas plegadas ni las de la papelera cerrada).
+    fn step_note(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let order = self.visible_notes(u);
+        let current = u
+            .editor
+            .as_ref()
+            .and_then(|e| order.iter().position(|&id| id == e.id));
+        let next = match (current, down) {
+            (Some(i), true) => order.get(i + 1),
+            (Some(i), false) => i.checked_sub(1).and_then(|i| order.get(i)),
+            (None, true) => order.first(),
+            (None, false) => order.last(),
+        };
+        if let Some(&id) = next {
+            self.open_note(id, window, cx);
+        }
+    }
+
+    /// Las notas en el orden en que se ven en la barra lateral (el mismo que `render_tree`).
+    fn visible_notes(&self, u: &Unlocked) -> Vec<NoteId> {
+        let mut order = Vec::new();
+        for folder in sorted_folders(&u.vault) {
+            let id = folder.id();
+            if !self.collapsed_folders.contains(&id) {
+                order.extend(
+                    sorted_notes(&u.vault, |n| !n.in_trash() && n.folder() == Some(id))
+                        .iter()
+                        .map(|n| n.id()),
+                );
+            }
+        }
+        order.extend(
+            sorted_notes(&u.vault, |n| !n.in_trash() && n.folder().is_none())
+                .iter()
+                .map(|n| n.id()),
+        );
+        if self.trash_open {
+            let mut trashed = sorted_notes(&u.vault, |n| n.in_trash());
+            trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
+            order.extend(trashed.iter().map(|n| n.id()));
+        }
+        order
+    }
+
+    fn open_shortcuts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password_change_running() {
+            return;
+        }
+        self.flush(cx);
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        u.password_form = None;
+        u.search = None;
+        u.shortcuts_panel = Some(ShortcutsPanel::default());
+        // Que el foco salga del editor: lo que se teclee aquí no debe ir a la nota.
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn close_shortcuts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        u.shortcuts_panel = None;
+        if let Some(editor) = &u.editor {
+            editor.body.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn record_shortcut(&mut self, command: Command, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &mut self.screen
+            && let Some(panel) = &mut u.shortcuts_panel
+        {
+            panel.recording = Some(command);
+            panel.message = None;
+            cx.notify();
+        }
+    }
+
+    fn reset_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts = Shortcuts::default();
+        let error = save_shortcuts(&self.shortcuts, self.vaults.dir());
+        if let Screen::Unlocked(u) = &mut self.screen
+            && let Some(panel) = &mut u.shortcuts_panel
+        {
+            panel.recording = None;
+            panel.message = error.or(Some("Atajos de fábrica restaurados.".into()));
+        }
+        cx.notify();
+    }
+
     // ---------- Portapapeles ----------
 
     /// Copia (o corta) lo seleccionado en el campo con el foco con las protecciones de
@@ -1576,10 +1793,13 @@ impl NotesApp {
 
         let content = if let Some(form) = &u.password_form {
             self.render_password_form(form, cx)
+        } else if let Some(panel) = &u.shortcuts_panel {
+            self.render_shortcuts_panel(panel, cx)
         } else {
             self.render_editor(u, cx)
         };
-        let show_note_menu = u.password_form.is_none() && u.editor.is_some();
+        let show_note_menu =
+            u.password_form.is_none() && u.shortcuts_panel.is_none() && u.editor.is_some();
         let toolbar = div()
             .h_flex()
             .justify_between()
@@ -1674,6 +1894,7 @@ impl NotesApp {
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
                 let for_appearance = this.clone();
                 let for_lock = this.clone();
+                let for_shortcuts = this.clone();
                 menu.submenu_with_icon(
                     Some(Icon::new(appearance_icon)),
                     "Apariencia",
@@ -1702,6 +1923,16 @@ impl NotesApp {
                     window,
                     cx,
                     move |sub, _, _| auto_lock_items(sub, &for_lock, auto_lock),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Atajos de teclado…")
+                        .icon(Icon::new(IconName::Keyboard))
+                        .on_click(move |_, window, cx| {
+                            for_shortcuts
+                                .update(cx, |this, cx| this.open_shortcuts_panel(window, cx))
+                                .ok();
+                        }),
                 )
             })
             .into_any_element()
@@ -2289,6 +2520,107 @@ impl NotesApp {
             }))
             .child(card)
     }
+}
+
+impl NotesApp {
+    fn render_shortcuts_panel(&self, panel: &ShortcutsPanel, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let rows = Command::ALL.into_iter().map(|command| {
+            let recording = panel.recording == Some(command);
+            let label = if recording {
+                "Pulsa la combinación…".to_string()
+            } else {
+                self.shortcuts
+                    .get(command)
+                    .map_or("Sin atajo".to_string(), Shortcut::display)
+            };
+            div()
+                .h_flex()
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .child(div().text_sm().child(command.label()))
+                .child(
+                    Button::new(SharedString::from(format!("shortcut-{command:?}")))
+                        .tab_stop(false)
+                        .small()
+                        .min_w(px(150.))
+                        .map(|b| if recording { b.primary() } else { b.outline() })
+                        .label(label)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.record_shortcut(command, cx)),
+                        ),
+                )
+        });
+        let mut card = div()
+            .v_flex()
+            .gap_3()
+            .w(px(460.))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Atajos de teclado"),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Funcionan también mientras escribes. Pulsa uno para cambiarlo; cada atajo \
+                 tiene que llevar ⌘, ⌃ o ⌥.",
+            ))
+            .child(div().v_flex().gap_2().children(rows));
+        if panel.recording.is_some() {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Esc para cancelar · ⌫ para dejarla sin atajo"),
+            );
+        }
+        if let Some(message) = &panel.message {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.warning)
+                    .child(message.clone()),
+            );
+        }
+        card = card.child(
+            div()
+                .h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("reset-shortcuts")
+                        .tab_stop(false)
+                        .ghost()
+                        .label("Restaurar los de fábrica")
+                        .on_click(cx.listener(|this, _, _, cx| this.reset_shortcuts(cx))),
+                )
+                .child(
+                    Button::new("close-shortcuts")
+                        .tab_stop(false)
+                        .primary()
+                        .label("Listo")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_shortcuts_panel(window, cx)
+                        })),
+                ),
+        );
+        div()
+            .v_flex()
+            .flex_1()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .child(card)
+    }
+}
+
+/// Guarda los atajos; si no se puede, devuelve el aviso.
+fn save_shortcuts(shortcuts: &Shortcuts, vault_dir: &std::path::Path) -> Option<SharedString> {
+    shortcuts
+        .save(&Shortcuts::path(vault_dir))
+        .err()
+        .map(|e| format!("No se pudieron guardar los atajos: {e}").into())
 }
 
 impl Render for NotesApp {
