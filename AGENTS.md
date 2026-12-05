@@ -140,6 +140,9 @@ archivo temporal y bórralo al terminar.
 - Para comprobar que una protección funciona, pruébala sin las variables: lo que tiene
   que fallar, debe fallar. Esas se
   pulsan por coordenadas, en puntos (la mitad de los píxeles de una captura a 2x).
+- Arrastrar notas (`on_drag`/`on_drop` en `render_note_row`, `render_folder_row`,
+  `render_trash_row` y la lista) se puede probar con `orca computer drag` por
+  coordenadas, con la entrada sintética permitida; la prueba final, con el ratón real.
 - Un elemento con `invisible()` no recibe clics, ni de ratón ni por accesibilidad. Para
   controles que solo se ven al pasar el ratón, usa `opacity(0.)` con `group_hover`.
 - La accesibilidad de macOS puede escribir en un campo de solo lectura: `set_readonly`
