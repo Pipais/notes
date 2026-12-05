@@ -13,11 +13,6 @@ y Linux queda al final, en "Más adelante".
 
 ## Copias e importar
 
-- **Exportar una copia del baúl.** Si el archivo se borra o se estropea, se pierde
-  todo: el `.bak` está en la misma carpeta. Un botón que guarde una copia cifrada donde
-  elija el usuario (USB, iCloud Drive…); sirve también para pasar las notas a otro Mac.
-  Va cifrada, así que es seguro tenerla fuera. Pensar también cómo abrir o recuperar
-  desde una copia.
 - **Importar notas** desde archivos Markdown o de texto (Apple Notes no exporta fácil).
   Los originales siguen en claro en el disco: avisar de que conviene borrarlos.
 
