@@ -8,6 +8,7 @@ mod auto_lock;
 mod capture;
 mod clipboard;
 mod hardening;
+mod note_search;
 mod password_strength;
 mod paths;
 mod secure_input;

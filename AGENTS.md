@@ -43,6 +43,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        confidencial y borrado al minuto.
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
                        textos en español y niveles pensados para Argon2).
+  src/note_search.rs   Buscar en todas las notas (sin mayúsculas ni tildes) y el
+                       fragmento de texto de cada resultado.
   src/paths.rs         Ubicación del baúl por sistema operativo.
   src/shortcuts.rs     Atajos de teclado y el archivo `atajos` donde se guardan.
   src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
