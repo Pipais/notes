@@ -72,6 +72,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
 scripts/
   empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido
                        (`--universal`: Apple Silicon e Intel; `--instalar`).
+LICENSE              Licencia MIT.
+SECURITY.md          Cómo avisar de un fallo de seguridad (en privado) y qué cuenta.
 .github/
   workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,
                        publica el .zip con su SHA-256 y la atestación de procedencia.
@@ -94,12 +96,19 @@ cargo run -p notes-app                      # abre la app
 2. Ya en `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. El flujo
    `.github/workflows/release.yml` comprueba que la etiqueta coincide con la versión,
    pasa los tests, crea `notes.app` universal, comprueba la firma y publica la release.
-3. Mientras el repositorio sea privado no hay atestación (GitHub solo la da en
+3. Las etiquetas `v*` solo las crea el administrador del repositorio y no se pueden
+   mover ni borrar (reglas del repositorio): si una release sale mal, se arregla con
+   una versión nueva, nunca reutilizando la etiqueta.
+4. Mientras el repositorio sea privado no hay atestación (GitHub solo la da en
    repositorios públicos) y los minutos de macOS cuentan diez veces en el plan gratuito:
    no lances el flujo sin necesidad.
 
 Las acciones del flujo van fijadas por commit, no por etiqueta: al actualizarlas,
-busca el commit de la versión nueva y revisa sus cambios.
+busca el commit de la versión nueva y revisa sus cambios. El repositorio solo admite
+acciones de GitHub (`actions/*`) fijadas por commit; una de otro autor no arrancará.
+
+`main` solo cambia por PR (no admite `push` directo, forzado ni borrarla): trabaja en
+una rama y abre un PR. Las ramas se borran solas al fusionar el PR.
 
 Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verde.
 

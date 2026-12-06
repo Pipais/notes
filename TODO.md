@@ -10,13 +10,25 @@ y Linux queda al final, en "Más adelante" (hay estudios de viabilidad para ambo
 En este orden, para que la primera release ya salga con atestación de procedencia (GitHub
 solo las da en repositorios públicos y no se pueden añadir a una release ya hecha):
 
-1. **Revisar antes de abrirlo:** el README como portada del proyecto, que no haya nada
-   privado en el historial (commits, PR, comentarios; los autores ya usan la dirección
-   `noreply` de GitHub) y la licencia (MIT o Apache-2.0).
+1. **Revisar antes de abrirlo:** el README como portada del proyecto. Ya está revisado
+   que no hay nada privado en el historial, las ramas, los PR ni sus comentarios; están
+   las licencias, `SECURITY.md`, las reglas de `main` y de las etiquetas `v*`, y Actions
+   solo admite acciones de GitHub fijadas por commit.
 2. **Pasar el repositorio a público** (GitHub → Settings → General → Danger Zone).
-3. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
+3. **Ajustes que GitHub solo deja activar en repositorios públicos:**
+   - Aviso privado de vulnerabilidades (Settings → Advanced Security → Private
+     vulnerability reporting), que es la vía que indica `SECURITY.md`.
+   - Pedir aprobación antes de lanzar flujos en PR de cualquier colaborador externo
+     (Settings → Actions → General → "Require approval for all external contributors").
+   - Escaneo de secretos con protección al subir, y alertas de Dependabot.
+4. **Avisos de licencia de las dependencias:** las licencias MIT, Apache-2.0, BSD y
+   demás de las librerías que van dentro del binario obligan a incluir sus avisos al
+   distribuirlo. Generarlos en el flujo de releases (p. ej. con `cargo about`) y meterlos
+   en `notes.app` (`Contents/Resources`). Ninguna dependencia obliga a usar GPL: las que
+   la ofrecen tienen alternativa permisiva, y las MPL-2.0 se usan sin modificar.
+5. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
    (`gh workflow run release.yml`) y descargar el .zip del artefacto para comprobarlo.
-4. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
+6. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
    una release" en `AGENTS.md`) y comprobar la descarga con
    `gh attestation verify … --repo Pipais/notes`.
 
