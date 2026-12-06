@@ -36,8 +36,6 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   macos/               `Info.plist` e icono (1024 px) de `notes.app`.
-scripts/
-  empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido.
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
   src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
@@ -67,6 +65,13 @@ scripts/
                        usuario; reloj del autobloqueo que cuenta el tiempo dormido.
   src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos, el
                        último abierto (`ultimo-baul`) y añadir una copia (`import`).
+scripts/
+  empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido
+                       (`--universal`: Apple Silicon e Intel; `--instalar`).
+.github/
+  workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,
+                       publica el .zip con su SHA-256 y la atestación de procedencia.
+  release-notes.md     Plantilla de las notas de cada release.
 ```
 
 ## Comandos
@@ -78,6 +83,19 @@ cargo fmt --all
 cargo run -p notes-app                      # abre la app
 ./scripts/empaquetar-macos.sh               # notes.app firmada (ad hoc, runtime endurecido)
 ```
+
+### Publicar una release
+
+1. Sube la versión en `crates/notes-app/Cargo.toml` (y `Cargo.lock`) con un PR.
+2. Ya en `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. El flujo
+   `.github/workflows/release.yml` comprueba que la etiqueta coincide con la versión,
+   pasa los tests, crea `notes.app` universal, comprueba la firma y publica la release.
+3. Mientras el repositorio sea privado no hay atestación (GitHub solo la da en
+   repositorios públicos) y los minutos de macOS cuentan diez veces en el plan gratuito:
+   no lances el flujo sin necesidad.
+
+Las acciones del flujo van fijadas por commit, no por etiqueta: al actualizarlas,
+busca el commit de la versión nueva y revisa sus cambios.
 
 Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verde.
 
