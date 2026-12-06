@@ -3,7 +3,7 @@
 Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo commit.
 
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
-y Linux queda al final, en "Más adelante" (para Windows hay un estudio de viabilidad).
+y Linux queda al final, en "Más adelante" (hay estudios de viabilidad para ambos).
 
 ## Publicar
 
@@ -127,10 +127,64 @@ atacándola, como se ha hecho en Mac.
 
 ## Más adelante: Linux
 
-- Ignorar teclas y clics sintéticos con el baúl abierto, entrada segura contra
-  registradores de teclas y portapapeles protegido (hoy solo en macOS; fuera de macOS
-  copiar desde la app no hace nada).
-- Bloquear al suspender o al bloquear la pantalla: `PrepareForSleep` y `Lock` de logind
-  (D-Bus). El reloj del autobloqueo ya cuenta el tiempo suspendido (`CLOCK_BOOTTIME`).
-- Eliminar un baúl desde la app (mandarlo a la papelera del sistema): hoy solo en
-  macOS (`trash.rs`).
+Estudio de viabilidad (diciembre de 2026), centrado en **Fedora, Ubuntu y Debian**: **se
+puede, y en Wayland (GNOME o KDE Plasma) protege mejor que Windows y se acerca a macOS**,
+pero en X11 no hay protección real de pantalla ni de teclado. Hace falta probar cada
+protección atacándola en máquinas virtuales o instalaciones reales, como se ha hecho en
+Mac.
+
+- **Distribuciones objetivo:**
+  - **Fedora Workstation:** GNOME o KDE Plasma en Wayland puro, Mesa/Vulkan al día,
+    `systemd-logind`, SELinux y Flatpak integrado. Es la mejor referencia para probar. En
+    KDE, vigilar Klipper (historial de portapapeles activo por defecto).
+  - **Ubuntu (24.04 LTS+):** GNOME en Wayland por defecto (algunos equipos con NVIDIA
+    antigua caen a X11). Mejor `.deb` o Flatpak que Snap (suele dar problemas con Vulkan y
+    los portales).
+  - **Debian (12/13):** GNOME en Wayland por defecto, pero con `glibc` y Mesa más
+    antiguas: para que un `.deb` sirva en Debian y Ubuntu a la vez hay que compilar sobre
+    una base con `glibc` antigua o usar Flatpak.
+- **Estado:** la interfaz (GPUI) ya funciona en Linux (requiere Vulkan, por hardware o
+  `lavapipe`) y el núcleo es Rust sin nada de plataforma con archivos `0600`. Ya existen
+  `hardening.rs` (`RLIMIT_CORE=0` y `PR_SET_DUMPABLE=0`), `paths.rs`
+  (`$XDG_DATA_HOME/notes` con `0700`), el reloj `CLOCK_BOOTTIME` en `system_lock.rs` y la
+  detección de Wayland/X11 en `capture.rs`.
+- **Fase 1, compilar en GitHub Actions** con `ubuntu-latest` (`cargo check`, tests y
+  `clippy`), instalando las librerías de sistema que pide GPUI (`libxkbcommon-dev`,
+  `libwayland-dev`, `libvulkan-dev`, etc.).
+- **Fase 2, versión básica:** atajos con Ctrl en vez de ⌘ y textos neutros sin nombrar el
+  Mac (compartido con Windows), mandar baúles a la papelera de FreeDesktop
+  (`~/.local/share/Trash` o portal `org.freedesktop.portal.Trash`), usar siempre Wayland
+  nativo cuando exista `WAYLAND_DISPLAY` (sin caer a XWayland en silencio) y ajustar los
+  avisos de `capture.rs`, `secure_input.rs` y `synthetic_input.rs` según la sesión sea
+  Wayland o X11 (en X11, aviso claro de que no protege pantalla ni teclado).
+- **Fase 3, protecciones en Wayland:**
+  - **Memoria del proceso:** comprobar atacando que `PR_SET_DUMPABLE=0` y Yama impiden
+    leer `/proc/<pid>/mem` o adjuntar `gdb`/`strace` desde el mismo usuario.
+  - **Capturas, entrada sintética y registradores de teclas:** en GNOME y KDE sobre
+    Wayland el compositor los bloquea por diseño salvo permiso interactivo por portal
+    (`xdg-desktop-portal`) o pertenecer al grupo `input`; comprobar atacando que no pasan
+    sin interacción.
+  - **Accesibilidad:** comprobar con Accerciser / AT-SPI2 que
+    `Application::new_inaccessible` no publica el texto (tampoco en diálogos de archivo).
+  - **Portapapeles:** implementar `clipboard.rs` con borrado al minuto y al bloquear,
+    marcarlo con `x-kde-passwordManagerHint` (`secret`) para que Klipper y gestores
+    compatibles no lo guarden, y comprobar que GPUI no vuelca lo seleccionado en `PRIMARY`.
+  - **Bloquear al suspender o bloquear la pantalla:** `systemd-logind` por D-Bus
+    (`PrepareForSleep` con inhibidor `delay` para guardar antes de suspender, `Lock` y
+    cambio de sesión) y señales de bloqueo de GNOME/KDE.
+- **Fase 4, límites propios de Linux:**
+  - **Entorno de arranque (`$HOME`):** no hay equivalente al runtime endurecido de macOS
+    para binarios sin privilegios. Un agente con escritura en `$HOME` puede intentar
+    inyectar `LD_PRELOAD`, sobrescribir el lanzador en `~/.local/share/applications/` o
+    poner un proxy en `WAYLAND_DISPLAY`. Instalar el binario como root (`/usr/bin/notes` o
+    Flatpak de sistema) evita al menos que pueda modificar el ejecutable.
+  - **Sesiones X11 y permisos previos:** en X11 la app no puede impedir capturas,
+    registradores ni entrada sintética. En Wayland, si el usuario pertenece al grupo
+    `input` o concedió un permiso persistente de captura o escritorio remoto al agente,
+    esas vías quedan abiertas.
+  - **Swap sin cifrar:** `PR_SET_DUMPABLE=0` evita volcados tras un fallo, pero no impide
+    que el kernel pagine memoria a una partición swap sin cifrar.
+- **Fase 5, distribución:** `.deb` (Ubuntu y Debian), `.rpm` (Fedora) y/o Flatpak con
+  archivo `.desktop` e icono desde el flujo de releases, con SHA-256 y atestación.
+- **README:** una tabla de "Qué protege y qué no" para Linux (distinguiendo Wayland de X11
+  y dejando claros los límites de `$HOME`/`LD_PRELOAD`).
