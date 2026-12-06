@@ -22,6 +22,11 @@ pub enum Error {
     NoteNotFound,
     /// No se encontró una carpeta con ese identificador.
     FolderNotFound,
+    /// No se encontró un adjunto con ese identificador en esa nota.
+    AttachmentNotFound,
+    /// El adjunto pasa del tamaño máximo (`MAX_ATTACHMENT_BYTES`), o la copia con los
+    /// adjuntos dentro pasaría del tamaño máximo de un baúl.
+    AttachmentTooLarge,
     /// Fallo del generador de números aleatorios del sistema.
     Rng,
     /// La contraseña **sí** se cambió, pero no se pudo reemplazar ni borrar la copia
@@ -41,6 +46,8 @@ impl fmt::Display for Error {
             Error::EmptyPassword => f.write_str("la contraseña no puede estar vacía"),
             Error::NoteNotFound => f.write_str("nota no encontrada"),
             Error::FolderNotFound => f.write_str("carpeta no encontrada"),
+            Error::AttachmentNotFound => f.write_str("adjunto no encontrado"),
+            Error::AttachmentTooLarge => f.write_str("el adjunto es demasiado grande"),
             Error::Rng => f.write_str("no se pudieron obtener bytes aleatorios del sistema"),
             Error::OldBackupRemains(e) => write!(
                 f,

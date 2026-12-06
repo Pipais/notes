@@ -3,6 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::attachment::Attachment;
+
 /// Identificador aleatorio de 128 bits.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NoteId(pub(crate) [u8; 16]);
@@ -107,6 +109,8 @@ pub struct Note {
     pub(crate) pinned: bool,
     pub(crate) title: String,
     pub(crate) body: String,
+    /// Adjuntos (ver attachment.rs).
+    pub(crate) attachments: Vec<Attachment>,
 }
 
 impl Note {
@@ -137,6 +141,9 @@ impl Note {
     }
     pub fn pinned(&self) -> bool {
         self.pinned
+    }
+    pub fn attachments(&self) -> &[Attachment] {
+        &self.attachments
     }
 }
 
@@ -177,6 +184,7 @@ impl fmt::Debug for Note {
             .field("folder", &self.folder)
             .field("deleted", &self.deleted)
             .field("pinned", &self.pinned)
+            .field("attachments", &self.attachments.len())
             .field("title", &"<oculto>")
             .field("body", &"<oculto>")
             .finish()

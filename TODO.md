@@ -20,18 +20,6 @@ solo las da en repositorios públicos y no se pueden añadir a una release ya he
    una release" en `AGENTS.md`) y comprobar la descarga con
    `gh attestation verify … --repo Pipais/notes`.
 
-## Archivos
-
-Toca el modelo de amenazas: hay que decidir el diseño antes de programar.
-
-- **Adjuntar archivos a una nota.** Lo propuesto: cada adjunto en su propio archivo
-  cifrado con la clave del baúl, con nombre aleatorio, en una carpeta junto al baúl
-  (así cada autoguardado no vuelve a cifrar los adjuntos y no se ven sus nombres; sí
-  cuántos hay y cuánto ocupan). Imágenes, vistas dentro de `notes`; el resto, solo
-  "Guardar una copia…" con aviso de que queda sin cifrar. Nunca abrirlos con otra app:
-  obligaría a escribirlos en claro en el disco (regla 2 de `AGENTS.md`). Cambia el
-  formato del baúl.
-
 ## A largo plazo
 
 - **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae

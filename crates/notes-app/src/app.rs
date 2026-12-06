@@ -1,7 +1,8 @@
 //! Vista principal: pantalla de bloqueo y editor de notas.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -15,7 +16,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{
-    Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, SortOrder, Vault, Zeroizing,
+    AttachmentId, Error as VaultError, Folder, FolderId, NewKeys, Note, NoteId, SortOrder, Vault,
+    Zeroizing,
 };
 
 use crate::appearance::{Appearance, settings_path};
@@ -112,6 +114,8 @@ struct Unlocked {
     import_panel: Option<ImportPanel>,
     /// Compartir la nota abierta (ver share.rs).
     share_panel: Option<SharePanel>,
+    /// Imagen adjunta vista en grande (nota y adjunto).
+    viewer: Option<(NoteId, AttachmentId)>,
     /// Buscar en todas las notas: con texto, la barra lateral enseña los resultados en
     /// lugar del árbol (ver note_search.rs).
     filter: Entity<InputState>,
@@ -233,6 +237,8 @@ struct Editor {
     title: Entity<InputState>,
     body: Entity<TextareaState>,
     dirty: bool,
+    /// Imágenes adjuntas ya descifradas, para pintarlas (solo en memoria).
+    images: HashMap<AttachmentId, Arc<Image>>,
     _subs: Vec<Subscription>,
 }
 
@@ -556,6 +562,7 @@ impl NotesApp {
                     vault_panel: None,
                     import_panel: None,
                     share_panel: None,
+                    viewer: None,
                     search: None,
                     renaming: None,
                     filter,
@@ -668,6 +675,7 @@ impl NotesApp {
         u.vault_panel = None;
         u.import_panel = None;
         u.share_panel = None;
+        u.viewer = None;
         u.password_form = Some(PasswordForm {
             current,
             new,
@@ -835,6 +843,7 @@ impl NotesApp {
         u.vault_panel = None;
         u.import_panel = None;
         u.share_panel = None;
+        u.viewer = None;
         let Some(note) = u.vault.get(id) else {
             return;
         };
@@ -882,12 +891,14 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
+        let images = load_images(&u.vault, id);
         u.editor = Some(Editor {
             id,
             trashed,
             title,
             body,
             dirty: false,
+            images,
             _subs: subs,
         });
         // Si se estaba buscando, la búsqueda sigue en la nota recién abierta.
@@ -1530,6 +1541,7 @@ impl NotesApp {
         u.shortcuts_panel = None;
         u.import_panel = None;
         u.share_panel = None;
+        u.viewer = None;
         u.search = None;
         u.vault_panel = Some(VaultPanel {
             name,
@@ -1602,6 +1614,7 @@ impl NotesApp {
             return;
         }
         let path = u.vault.path().to_path_buf();
+        let attachments = u.vault.attachments_dir();
         let name = self.current.clone();
         // Bloquear primero: guarda lo pendiente y borra la clave y las notas de memoria.
         self.lock(window, cx);
@@ -1610,8 +1623,9 @@ impl NotesApp {
             s.push(".bak");
             std::path::PathBuf::from(s)
         };
-        let result =
-            crate::trash::move_to_trash(&path).and_then(|()| crate::trash::move_to_trash(&bak));
+        let result = crate::trash::move_to_trash(&path)
+            .and_then(|()| crate::trash::move_to_trash(&bak))
+            .and_then(|()| crate::trash::move_to_trash(&attachments));
         let notice = match result {
             Ok(()) => {
                 let names = self.vaults.list();
@@ -1720,6 +1734,178 @@ impl NotesApp {
         cx.notify();
     }
 
+    // ---------- Adjuntos ----------
+
+    /// Elige archivos para adjuntarlos a la nota abierta.
+    fn attach_files_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Adjuntar".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = answer.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.attach_files(paths, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Adjunta archivos a la nota abierta (desde el diálogo o arrastrados del Finder).
+    fn attach_files(&mut self, paths: Vec<PathBuf>, _: &mut Window, cx: &mut Context<Self>) {
+        if self.password_change_running() {
+            return;
+        }
+        self.flush(cx);
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let Some(editor) = &u.editor else {
+            return;
+        };
+        if editor.trashed {
+            u.status = "Restaura la nota para adjuntarle archivos".into();
+            cx.notify();
+            return;
+        }
+        let note = editor.id;
+        let mut added = 0;
+        let mut problems = Vec::new();
+        for path in &paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "archivo".into());
+            let result = crate::attachments::read_for_attaching(path).and_then(|data| {
+                u.vault
+                    .add_attachment(note, name.clone(), &data)
+                    .map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(_) => added += 1,
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+        }
+        let saved = if added > 0 { u.vault.save() } else { Ok(()) };
+        u.status = match (saved, problems.is_empty()) {
+            (Err(e), _) => format!("Error al guardar: {e}").into(),
+            (Ok(()), true) if added == 1 => "Archivo adjuntado".into(),
+            (Ok(()), true) => format!("{added} archivos adjuntados").into(),
+            (Ok(()), false) => {
+                format!("Adjuntados {added}; no se pudo con {}", problems.join("; ")).into()
+            }
+        };
+        self.reload_images();
+        cx.notify();
+    }
+
+    /// Vuelve a descifrar las imágenes de la nota abierta (tras añadir o quitar).
+    fn reload_images(&mut self) {
+        if let Screen::Unlocked(u) = &mut self.screen
+            && let Some(editor) = &mut u.editor
+        {
+            editor.images = load_images(&u.vault, editor.id);
+        }
+    }
+
+    fn remove_attachment(&mut self, note: NoteId, id: AttachmentId, cx: &mut Context<Self>) {
+        if self.change_vault("Adjunto quitado", |v| v.remove_attachment(note, id), cx) {
+            if let Screen::Unlocked(u) = &mut self.screen
+                && u.viewer == Some((note, id))
+            {
+                u.viewer = None;
+            }
+            self.reload_images();
+            cx.notify();
+        }
+    }
+
+    /// Guarda una copia sin cifrar de un adjunto donde elija el usuario.
+    fn save_attachment_copy(
+        &mut self,
+        note: NoteId,
+        id: AttachmentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let Some(name) = u
+            .vault
+            .get(note)
+            .and_then(|n| n.attachments().iter().find(|a| a.id() == id))
+            .map(|a| a.name().to_string())
+        else {
+            return;
+        };
+        let answer = cx.prompt_for_new_path(&Self::export_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = answer.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.finish_save_attachment(note, id, &dest, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_save_attachment(
+        &mut self,
+        note: NoteId,
+        id: AttachmentId,
+        dest: &FsPath,
+        cx: &mut Context<Self>,
+    ) {
+        // Si entretanto se bloqueó, no se escribe nada.
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let result = u
+            .vault
+            .read_attachment(note, id)
+            .map_err(|e| e.to_string())
+            .and_then(|data| {
+                crate::attachments::write_plain_copy(dest, &data).map_err(|e| e.to_string())
+            });
+        u.status = match result {
+            Ok(()) => format!(
+                "Copia sin cifrar guardada en {}. Bórrala cuando ya no la necesites.",
+                dest.display()
+            )
+            .into(),
+            Err(e) => format!("No se pudo guardar la copia: {e}").into(),
+        };
+        cx.notify();
+    }
+
+    fn open_viewer(&mut self, note: NoteId, id: AttachmentId, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &mut self.screen {
+            u.password_form = None;
+            u.shortcuts_panel = None;
+            u.vault_panel = None;
+            u.import_panel = None;
+            u.share_panel = None;
+            u.viewer = Some((note, id));
+            cx.notify();
+        }
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Unlocked(u) = &mut self.screen {
+            u.viewer = None;
+            if let Some(editor) = &u.editor {
+                editor.body.update(cx, |s, cx| s.focus(window, cx));
+            }
+            cx.notify();
+        }
+    }
+
     // ---------- Compartir una nota ----------
 
     fn open_share_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1777,6 +1963,7 @@ impl NotesApp {
             return;
         }
         u.share_panel = None;
+        u.viewer = None;
         if let Some(editor) = &u.editor {
             editor.body.update(cx, |s, cx| s.focus(window, cx));
         }
@@ -1827,10 +2014,19 @@ impl NotesApp {
             cx.notify();
             return;
         }
-        let Some(note) = u.vault.get(panel.note).cloned() else {
+        let Some(title) = u.vault.get(panel.note).map(|n| n.title().to_string()) else {
             return;
         };
-        let suggested = crate::share::file_name(note.title(), "vault");
+        // La nota y sus adjuntos (cifrados), listos para el otro hilo.
+        let shared = match u.vault.prepare_share(panel.note) {
+            Ok(shared) => shared,
+            Err(e) => {
+                panel.message = Some((format!("No se pudo preparar: {e}").into(), true));
+                cx.notify();
+                return;
+            }
+        };
+        let suggested = crate::share::file_name(&title, "vault");
         let answer = cx.prompt_for_new_path(&Self::export_dir(), Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(dest))) = answer.await else {
@@ -1847,7 +2043,7 @@ impl NotesApp {
                 .background_executor()
                 .spawn(async move {
                     let kdf = notes_core::KdfParams::recommended()?;
-                    Vault::share_note(&note, &path, password.as_bytes(), kdf)
+                    shared.write(&path, password.as_bytes(), kdf)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
@@ -2062,6 +2258,7 @@ impl NotesApp {
         };
         u.import_panel = None;
         u.share_panel = None;
+        u.viewer = None;
         if let Some(editor) = &u.editor {
             editor.body.update(cx, |s, cx| s.focus(window, cx));
         }
@@ -2119,6 +2316,11 @@ impl NotesApp {
                 return true;
             }
         }
+        // Esc cierra el visor de imágenes, tenga o no el foco.
+        if plain && k.key == "escape" && u.viewer.is_some() {
+            self.close_viewer(window, cx);
+            return true;
+        }
         let Some(command) = self.shortcuts.find(k) else {
             return false;
         };
@@ -2141,7 +2343,8 @@ impl NotesApp {
             || u.shortcuts_panel.is_some()
             || u.vault_panel.is_some()
             || u.import_panel.is_some()
-            || u.share_panel.is_some();
+            || u.share_panel.is_some()
+            || u.viewer.is_some();
         let editing = u.editor.as_ref().map(|e| e.trashed);
         match command {
             Command::Lock => self.lock(window, cx),
@@ -2268,6 +2471,7 @@ impl NotesApp {
         u.vault_panel = None;
         u.import_panel = None;
         u.share_panel = None;
+        u.viewer = None;
         u.search = None;
         u.shortcuts_panel = Some(ShortcutsPanel::default());
         // Que el foco salga del editor: lo que se teclee aquí no debe ir a la nota.
@@ -2717,6 +2921,8 @@ impl NotesApp {
             self.render_import_panel(panel, cx)
         } else if let Some(panel) = &u.share_panel {
             self.render_share_panel(panel, cx)
+        } else if let Some((note, id)) = u.viewer {
+            self.render_viewer(u, note, id, cx)
         } else {
             self.render_editor(u, cx)
         };
@@ -2725,6 +2931,7 @@ impl NotesApp {
             && u.vault_panel.is_none()
             && u.import_panel.is_none()
             && u.share_panel.is_none()
+            && u.viewer.is_none()
             && u.editor.is_some();
         let toolbar = div()
             .h_flex()
@@ -3033,6 +3240,11 @@ impl NotesApp {
                             .icon(Icon::new(IconName::Pin))
                             .on_click(on(Self::toggle_pin_current))
                     })
+                    .item(
+                        PopupMenuItem::new("Adjuntar archivo…")
+                            .icon(Icon::new(IconName::Paperclip))
+                            .on_click(on(Self::attach_files_dialog)),
+                    )
                     .item(
                         PopupMenuItem::new("Compartir…")
                             .icon(Icon::new(IconName::Share2))
@@ -3536,6 +3748,221 @@ impl NotesApp {
             .into_any_element()
     }
 
+    /// Franja de adjuntos bajo la nota: una ficha por adjunto, con miniatura si es imagen.
+    fn render_attachments(
+        &self,
+        u: &Unlocked,
+        editor: &Editor,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let note = u.vault.get(editor.id)?;
+        if note.attachments().is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let danger = theme.danger;
+        let note_id = editor.id;
+        let trashed = editor.trashed;
+        let chips = note.attachments().iter().enumerate().map(|(ix, a)| {
+            let id = a.id();
+            let this = cx.entity().downgrade();
+            let menu = icon_button(("att-menu", ix), IconName::Ellipsis, "Opciones del adjunto")
+                .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                    let for_save = this.clone();
+                    let mut menu = menu.item(
+                        PopupMenuItem::new("Guardar una copia sin cifrar…")
+                            .icon(Icon::new(IconName::HardDrive))
+                            .on_click(move |_, window, cx| {
+                                for_save
+                                    .update(cx, |this, cx| {
+                                        this.save_attachment_copy(note_id, id, window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    );
+                    if !trashed {
+                        let for_remove = this.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new("Quitar")
+                                .icon(Icon::new(IconName::Trash).text_color(danger))
+                                .danger()
+                                .on_click(move |_, _, cx| {
+                                    for_remove
+                                        .update(cx, |this, cx| {
+                                            this.remove_attachment(note_id, id, cx)
+                                        })
+                                        .ok();
+                                }),
+                        );
+                    }
+                    menu
+                });
+            let preview = match editor.images.get(&id) {
+                Some(image) => div()
+                    .id(("att-preview", ix))
+                    .size(px(48.))
+                    .flex_none()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_viewer(note_id, id, cx)))
+                    .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                    .into_any_element(),
+                None => div()
+                    .size(px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .child(Icon::new(IconName::File).text_color(theme.muted_foreground))
+                    .into_any_element(),
+            };
+            div()
+                .h_flex()
+                .gap_2()
+                .items_center()
+                .p_1p5()
+                .pr_1()
+                .w(px(230.))
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .child(preview)
+                .child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().truncate().child(a.name().to_string()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(crate::attachments::human_size(a.size())),
+                        ),
+                )
+                .child(menu)
+        });
+        Some(
+            div()
+                .v_flex()
+                .gap_2()
+                .pt_3()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Adjuntos ({})", note.attachments().len())),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(chips))
+                .into_any_element(),
+        )
+    }
+
+    /// Una imagen adjunta en grande, dentro de la app.
+    fn render_viewer(
+        &self,
+        u: &Unlocked,
+        note: NoteId,
+        id: AttachmentId,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme().clone();
+        let attachment = u
+            .vault
+            .get(note)
+            .and_then(|n| n.attachments().iter().find(|a| a.id() == id));
+        let image = u
+            .editor
+            .as_ref()
+            .filter(|e| e.id == note)
+            .and_then(|e| e.images.get(&id))
+            .cloned();
+        let (name, size) = attachment
+            .map(|a| {
+                (
+                    a.name().to_string(),
+                    crate::attachments::human_size(a.size()),
+                )
+            })
+            .unwrap_or_default();
+        div()
+            .v_flex()
+            .flex_1()
+            .h_full()
+            .min_h_0()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close_viewer(window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_6()
+                    .py_2()
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(size),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("viewer-save")
+                                    .tab_stop(false)
+                                    .small()
+                                    .outline()
+                                    .label("Guardar una copia sin cifrar…")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.save_attachment_copy(note, id, window, cx)
+                                    })),
+                            )
+                            .child(
+                                icon_button("viewer-close", IconName::Close, "Cerrar").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_viewer(window, cx)
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(
+                        image.map(|image| img(image).size_full().object_fit(ObjectFit::Contain)),
+                    ),
+            )
+    }
+
     fn render_editor(&self, u: &Unlocked, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         match &u.editor {
@@ -3596,7 +4023,13 @@ impl NotesApp {
                                     .appearance(false)
                                     .h(relative(1.)),
                             ),
-                    ),
+                    )
+                    .children(self.render_attachments(u, editor, cx))
+                    // Archivos arrastrados desde el Finder: se adjuntan.
+                    .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().muted))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.attach_files(paths.paths().to_vec(), window, cx)
+                    })),
             ),
             None => div()
                 .v_flex()
@@ -4215,6 +4648,24 @@ fn today() -> String {
         .unwrap_or(0);
     let (year, month, day) = crate::dates::utc_date(secs);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Descifra en memoria las imágenes adjuntas de una nota, para pintarlas.
+fn load_images(vault: &Vault, note: NoteId) -> HashMap<AttachmentId, Arc<Image>> {
+    let Some(n) = vault.get(note) else {
+        return HashMap::new();
+    };
+    n.attachments()
+        .iter()
+        .filter_map(|a| {
+            let format = crate::attachments::image_format(a.name())?;
+            let mut data = vault.read_attachment(note, a.id()).ok()?;
+            // Se mueve el búfer a GPUI sin copiarlo (no se puede borrar de memoria después;
+            // ver attachments.rs).
+            let bytes = std::mem::take(&mut *data);
+            Some((a.id(), Arc::new(Image::from_bytes(format, bytes))))
+        })
+        .collect()
 }
 
 /// Lo que hay escrito en "Buscar en todas las notas", si hay algo.
