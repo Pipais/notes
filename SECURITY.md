@@ -23,8 +23,8 @@ de prueba con datos inventados y di su contraseña.
 
 ## Qué se considera un fallo
 
-Cualquier cosa que contradiga lo que el README promete en "Qué protege y qué no" y en
-"Decisiones de seguridad". Por ejemplo:
+Cualquier cosa que contradiga lo que promete el README en "Qué protege y qué no" o
+[docs/seguridad.md](docs/seguridad.md). Por ejemplo:
 
 - Leer las notas, sus títulos, los adjuntos o la contraseña a partir de los archivos del
   disco, sin la contraseña.
@@ -39,7 +39,8 @@ Cualquier cosa que contradiga lo que el README promete en "Qué protege y qué n
 
 ## Qué no se considera un fallo
 
-Los límites que el README ya reconoce, porque ningún programa puede evitarlos:
+Los límites que el README y `docs/seguridad.md` ya reconocen, porque ningún programa
+puede evitarlos:
 
 - Un atacante con permisos de root o administrador mientras el baúl está abierto.
 - Un teclado o ratón virtual instalado como extensión del sistema con tu aprobación.

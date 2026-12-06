@@ -6,8 +6,8 @@
 #                rustup target add aarch64-apple-darwin x86_64-apple-darwin)
 #   --instalar   la copia además a /Applications
 #
-# El runtime endurecido es parte de las protecciones (ver "Decisiones de seguridad" en el
-# README): sin él, otro programa podría arrancar notes con una librería suya inyectada
+# El runtime endurecido es parte de las protecciones (punto 13 de docs/seguridad.md):
+# sin él, otro programa podría arrancar notes con una librería suya inyectada
 # (DYLD_INSERT_LIBRARIES) y leer las notas desde dentro.
 #
 # La firma ad hoc no identifica a nadie: en otro Mac, macOS avisará al abrirla. Para que
