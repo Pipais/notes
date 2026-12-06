@@ -36,6 +36,13 @@ jobs:
           rustup default stable
           rustc --version
 
+      # Para los avisos de licencia de las dependencias. La versión es la que fija
+      # empaquetar-macos.sh; --locked usa las dependencias exactas que publicó su autor.
+      - name: cargo-about
+        run: |
+          CARGO_ABOUT=$(sed -n 's/^CARGO_ABOUT=//p' scripts/empaquetar-macos.sh)
+          cargo install --locked cargo-about --version "$CARGO_ABOUT" --features cli
+
       - name: La etiqueta coincide con la versión
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -51,10 +58,12 @@ jobs:
       - name: Empaquetar notes.app (universal, runtime endurecido)
         run: ./scripts/empaquetar-macos.sh --universal
 
-      - name: Comprobar la firma
+      - name: Comprobar la firma y las licencias
         run: |
           codesign --verify --strict --verbose=2 target/release/notes.app
           codesign -dv target/release/notes.app 2>&1 | grep -q 'flags=0x10002(adhoc,runtime)'
+          test -s target/release/notes.app/Contents/Resources/LICENSE
+          grep -q '^Usada por:' target/release/notes.app/Contents/Resources/LICENCIAS-TERCEROS.txt
 
       - name: Comprimir y calcular el SHA-256
         id: zip

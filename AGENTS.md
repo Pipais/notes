@@ -37,7 +37,8 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        `v2.vault` (`prueba-v2`), `v3.vault` (`prueba-v3`) y `v4.vault`
                        (`prueba-v4`). No los regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
-  macos/               `Info.plist` e icono (1024 px) de `notes.app`.
+  macos/               `Info.plist`, icono (1024 px) y plantilla de los avisos de
+                       licencia (`licencias-terceros.hbs`) de `notes.app`.
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
   src/attachments.rs   Adjuntos en la interfaz: leer archivos, imágenes, tamaños y
@@ -73,6 +74,7 @@ scripts/
   empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido
                        (`--universal`: Apple Silicon e Intel; `--instalar`).
 LICENSE              Licencia MIT.
+about.toml           Licencias aceptadas en las dependencias (cargo-about).
 SECURITY.md          Cómo avisar de un fallo de seguridad (en privado) y qué cuenta.
 .github/
   workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,
@@ -89,6 +91,12 @@ cargo fmt --all
 cargo run -p notes-app                      # abre la app
 ./scripts/empaquetar-macos.sh               # notes.app firmada (ad hoc, runtime endurecido)
 ```
+
+Empaquetar necesita cargo-about en la versión que fija `CARGO_ABOUT` en el script
+(`cargo install --locked cargo-about --version 0.9.3 --features cli`). Mete en el
+paquete `LICENSE` y `LICENCIAS-TERCEROS.txt`, y falla si una dependencia trae una
+licencia que no está en `about.toml`: no la añadas a la lista sin revisarla (nada de
+GPL ni licencias que obliguen a abrir el código de `notes` o impidan distribuirla).
 
 ### Publicar una release
 

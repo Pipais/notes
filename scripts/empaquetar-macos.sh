@@ -12,7 +12,14 @@
 #
 # La firma ad hoc no identifica a nadie: en otro Mac, macOS avisará al abrirla. Para que
 # no avise haría falta una firma de desarrollador de Apple y notarizarla (ver TODO.md).
+#
+# Mete en el paquete la licencia de notes y los avisos de licencia de las librerías que
+# lleva dentro (obligatorios al distribuir el binario). Los genera cargo-about, según
+# `about.toml`; hace falta tenerlo instalado, en la versión de CARGO_ABOUT:
+#   cargo install --locked cargo-about --version 0.9.3 --features cli
 set -eu
+
+CARGO_ABOUT=0.9.3
 
 UNIVERSAL=0
 INSTALL=0
@@ -27,6 +34,12 @@ done
 cd "$(dirname "$0")/.."
 APP=target/release/notes.app
 RES=crates/notes-app/macos
+
+if [ "$(cargo about --version 2>/dev/null)" != "cargo-about $CARGO_ABOUT" ]; then
+    echo "Hace falta cargo-about $CARGO_ABOUT para los avisos de licencia:" >&2
+    echo "  cargo install --locked cargo-about --version $CARGO_ABOUT --features cli" >&2
+    exit 1
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -57,6 +70,24 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/notes.icns"
 rm -rf "$(dirname "$ICONSET")"
+
+# Licencias: la de notes y los avisos de las librerías de terceros. Sin consultar
+# servicios externos (--offline): si una librería no trae su archivo de licencia, va el
+# texto estándar. Falla si alguna no tiene una licencia aceptada en about.toml. El sed
+# quita las marcas de plantilla SPDX que traen algunos textos estándar.
+cp LICENSE "$APP/Contents/Resources/LICENSE"
+LICENCIAS=$(mktemp)
+cargo about generate --offline --locked "$RES/licencias-terceros.hbs" -o "$LICENCIAS"
+sed -E 's/<<beginOptional;[^>]*>>//g; s/<<endOptional>>//g; s/<<var;name=[^;]*;original=([^;]*);match=[^>]*>>/\1/g' \
+    "$LICENCIAS" > "$APP/Contents/Resources/LICENCIAS-TERCEROS.txt"
+rm -f "$LICENCIAS"
+# Si el archivo de licencia de los iconos cambia (checksum en about.toml), cargo-about
+# solo avisa y lo deja fuera: aquí se convierte en error.
+if ! grep -q 'Lucide Icons and Contributors' "$APP/Contents/Resources/LICENCIAS-TERCEROS.txt"; then
+    echo "Falta la licencia de los iconos de Lucide: revisa LICENSE-LUCIDE de gpui-kit-assets" >&2
+    echo "y actualiza su checksum en about.toml." >&2
+    exit 1
+fi
 
 # Firma ad hoc con el runtime endurecido y sin derechos extra (ni depurar, ni cargar
 # librerías de otros, ni memoria ejecutable).

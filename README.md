@@ -358,6 +358,10 @@ posterior) y su SHA-256. Se compila en GitHub, no en el ordenador de nadie.
 Para que macOS no avise haría falta firmarla con Developer ID y notarizarla (ver
 `TODO.md`).
 
+Dentro de `notes.app` (clic derecho → Mostrar contenido del paquete → `Contents/Resources`)
+van la licencia de `notes` (`LICENSE`) y la de cada librería que lleva
+(`LICENCIAS-TERCEROS.txt`).
+
 ## Desarrollo
 
 ```sh
@@ -367,6 +371,10 @@ cargo run -p notes-app
 ./scripts/empaquetar-macos.sh --instalar   # y la copia a /Applications
 ./scripts/empaquetar-macos.sh --universal  # para Apple Silicon e Intel
 ```
+
+Empaquetar necesita [cargo-about](https://github.com/EmbarkStudios/cargo-about), que
+genera los avisos de licencia de las dependencias (`about.toml`):
+`cargo install --locked cargo-about --version 0.9.3 --features cli`.
 
 Para usar `notes` a diario, instala `notes.app` (punto 13): el binario de `cargo run` no
 tiene el runtime endurecido. Para probar sin tocar tu baúl, usa `NOTES_VAULT=/ruta/temporal.vault`. El resto de
@@ -379,4 +387,5 @@ nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.
 
 ## Licencia
 
-[MIT](LICENSE).
+[MIT](LICENSE). Las licencias de las librerías que usa van en
+`notes.app` (`Contents/Resources/LICENCIAS-TERCEROS.txt`).

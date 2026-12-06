@@ -6,6 +6,8 @@ members = ["crates/notes-core", "crates/notes-app"]
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Pipais/notes"
+# No se publican en crates.io: se distribuye la app.
+publish = false
 
 [profile.release]
 lto = "thin"
