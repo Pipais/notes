@@ -21,14 +21,9 @@ solo las da en repositorios públicos y no se pueden añadir a una release ya he
    - Pedir aprobación antes de lanzar flujos en PR de cualquier colaborador externo
      (Settings → Actions → General → "Require approval for all external contributors").
    - Escaneo de secretos con protección al subir, y alertas de Dependabot.
-4. **Avisos de licencia de las dependencias:** las licencias MIT, Apache-2.0, BSD y
-   demás de las librerías que van dentro del binario obligan a incluir sus avisos al
-   distribuirlo. Generarlos en el flujo de releases (p. ej. con `cargo about`) y meterlos
-   en `notes.app` (`Contents/Resources`). Ninguna dependencia obliga a usar GPL: las que
-   la ofrecen tienen alternativa permisiva, y las MPL-2.0 se usan sin modificar.
-5. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
+4. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
    (`gh workflow run release.yml`) y descargar el .zip del artefacto para comprobarlo.
-6. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
+5. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
    una release" en `AGENTS.md`) y comprobar la descarga con
    `gh attestation verify … --repo Pipais/notes`.
 
