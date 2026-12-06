@@ -112,9 +112,10 @@ GPL ni licencias que obliguen a abrir el código de `notes` o impidan distribuir
 3. Las etiquetas `v*` solo las crea el administrador del repositorio y no se pueden
    mover ni borrar (reglas del repositorio): si una release sale mal, se arregla con
    una versión nueva, nunca reutilizando la etiqueta.
-4. Mientras el repositorio sea privado no hay atestación (GitHub solo la da en
-   repositorios públicos) y los minutos de macOS cuentan diez veces en el plan gratuito:
-   no lances el flujo sin necesidad.
+4. Cada .zip lleva su atestación de procedencia (GitHub solo la da en repositorios
+   públicos; si el repositorio volviera a ser privado, el flujo se la salta). Para
+   probar el flujo sin publicar nada, lánzalo a mano (`gh workflow run release.yml`):
+   deja el .zip como artefacto de la ejecución.
 
 Las acciones del flujo van fijadas por commit, no por etiqueta: al actualizarlas,
 busca el commit de la versión nueva y revisa sus cambios. El repositorio solo admite
