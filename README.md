@@ -3,7 +3,8 @@
 Notas cifradas para tu Mac que un agente de IA no puede leer, ni siquiera mientras las
 tienes abiertas delante.
 
-> Estado: en desarrollo, todavía sin versión publicada. De momento solo para macOS.
+> Estado: primera versión, [0.1.0](https://github.com/Pipais/notes/releases/latest), y en
+> desarrollo. De momento solo para macOS.
 
 ## ¿Por qué no otra app?
 
@@ -51,9 +52,10 @@ Cómo lo consigue cada protección, qué cuesta y qué no cubre:
 
 ## Instalar
 
-Cada release trae `notes-X.Y.Z-macos-universal.zip` (Apple Silicon e Intel) y su
-SHA-256. Se compila en GitHub, no en el ordenador de nadie. Requiere macOS 12 o
-posterior; de momento solo se ha probado en macOS 27 con Apple Silicon.
+Descárgala de [Releases](https://github.com/Pipais/notes/releases/latest): cada versión
+trae `notes-X.Y.Z-macos-universal.zip` (Apple Silicon e Intel) y su SHA-256. Se compila
+en GitHub, no en el ordenador de nadie. Requiere macOS 12 o posterior; de momento solo
+se ha probado en macOS 27 con Apple Silicon.
 
 1. Comprueba que el archivo es el publicado:
    ```sh

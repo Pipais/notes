@@ -5,19 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante" (hay estudios de viabilidad para ambos).
 
-## Publicar
-
-El repositorio ya es público, con sus ajustes de seguridad (reglas de `main` y de las
-etiquetas `v*`, Actions solo con acciones de GitHub fijadas por commit y aprobación de
-flujos para colaboradores externos, aviso privado de vulnerabilidades, escaneo de
-secretos con protección al subir y alertas de Dependabot). Falta:
-
-1. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
-   (`gh workflow run release.yml`) y descargar el .zip del artefacto para comprobarlo.
-2. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
-   una release" en `AGENTS.md`) y comprobar la descarga con
-   `gh attestation verify … --repo Pipais/notes`.
-
 ## A largo plazo
 
 - **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae
