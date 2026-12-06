@@ -7,23 +7,14 @@ y Linux queda al final, en "Más adelante" (hay estudios de viabilidad para ambo
 
 ## Publicar
 
-En este orden, para que la primera release ya salga con atestación de procedencia (GitHub
-solo las da en repositorios públicos y no se pueden añadir a una release ya hecha):
+El repositorio ya es público, con sus ajustes de seguridad (reglas de `main` y de las
+etiquetas `v*`, Actions solo con acciones de GitHub fijadas por commit y aprobación de
+flujos para colaboradores externos, aviso privado de vulnerabilidades, escaneo de
+secretos con protección al subir y alertas de Dependabot). Falta:
 
-1. **Revisar antes de abrirlo:** el README como portada del proyecto. Ya está revisado
-   que no hay nada privado en el historial, las ramas, los PR ni sus comentarios; están
-   las licencias, `SECURITY.md`, las reglas de `main` y de las etiquetas `v*`, y Actions
-   solo admite acciones de GitHub fijadas por commit.
-2. **Pasar el repositorio a público** (GitHub → Settings → General → Danger Zone).
-3. **Ajustes que GitHub solo deja activar en repositorios públicos:**
-   - Aviso privado de vulnerabilidades (Settings → Advanced Security → Private
-     vulnerability reporting), que es la vía que indica `SECURITY.md`.
-   - Pedir aprobación antes de lanzar flujos en PR de cualquier colaborador externo
-     (Settings → Actions → General → "Require approval for all external contributors").
-   - Escaneo de secretos con protección al subir, y alertas de Dependabot.
-4. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
+1. **Probar el flujo sin publicar:** Actions → Release → "Run workflow"
    (`gh workflow run release.yml`) y descargar el .zip del artefacto para comprobarlo.
-5. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
+2. **Publicar la `v0.1.0`:** `git tag v0.1.0 && git push origin v0.1.0` (ver "Publicar
    una release" en `AGENTS.md`) y comprobar la descarga con
    `gh attestation verify … --repo Pipais/notes`.
 
