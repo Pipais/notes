@@ -7,9 +7,10 @@ Guía para agentes de IA (y personas) que trabajen en este repositorio.
 Una app de escritorio de notas (macOS, Windows, Linux) cuyo único propósito es que **un
 programa con acceso a la máquina del usuario, como un agente de IA, no pueda leer las
 notas**. Cada cambio de seguridad se evalúa contra ese objetivo. El modelo de amenazas
-completo y el porqué de cada protección están en el `README.md` ("Qué protege y qué no"
-y "Decisiones de seguridad"); léelo antes de tocar `notes-core` o las protecciones. Si
-añades o cambias una protección, explícala ahí: qué protege, cómo y qué cuesta.
+resumido está en el `README.md` ("Qué protege y qué no") y el porqué de cada protección,
+en `docs/seguridad.md`; léelos antes de tocar `notes-core` o las protecciones. Si
+añades o cambias una protección, explícala en `docs/seguridad.md` (qué protege, cómo,
+qué cuesta y qué no cubre) y, si cambia lo que promete la app, en la tabla del README.
 
 **Por ahora solo se desarrolla y se prueba la versión de macOS.** No hace falta
 implementar ni probar lo específico de Windows o Linux, pero tampoco hay que romper lo
@@ -76,6 +77,10 @@ scripts/
 LICENSE              Licencia MIT.
 about.toml           Licencias aceptadas en las dependencias (cargo-about).
 SECURITY.md          Cómo avisar de un fallo de seguridad (en privado) y qué cuenta.
+docs/
+  seguridad.md         Cada protección en detalle (qué protege, cómo, qué cuesta y qué
+                       no cubre) y la criptografía.
+  captura.png          Captura del README: baúl de prueba con notas inventadas.
 .github/
   workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,
                        publica el .zip con su SHA-256 y la atestación de procedencia.

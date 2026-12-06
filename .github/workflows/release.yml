@@ -2,7 +2,7 @@
 #
 # Compila aquí, en un Mac de GitHub, y no en el de nadie: con la atestación de
 # procedencia, cualquiera puede comprobar que el .zip salió de este código y de este
-# flujo (`gh attestation verify`). Ver "Instalar desde una release" en el README.
+# flujo (`gh attestation verify`). Ver "Instalar" en el README.
 #
 # Lanzado a mano (workflow_dispatch) compila y deja el .zip como artefacto, sin publicar
 # nada: sirve para probar el flujo.

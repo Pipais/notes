@@ -1,4 +1,5 @@
-`notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel).
+`notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel). De momento solo se ha
+probado en macOS 27 con Apple Silicon.
 
 ## Instalar
 
@@ -7,7 +8,7 @@
    ```sh
    shasum -a 256 @ZIP@
    # debe dar: @SHA256@
-   gh attestation verify @ZIP@ --repo Pipais/notes   # si el repositorio es público
+   gh attestation verify @ZIP@ --repo Pipais/notes
    ```
 3. Descomprímelo y arrastra `notes.app` a Aplicaciones.
 4. La primera vez macOS avisará de que no puede comprobar la app: está firmada en local
@@ -15,4 +16,4 @@
    vez, ve a Ajustes del Sistema → Privacidad y seguridad y pulsa «Abrir igualmente».
    Hazlo solo si el paso 2 ha salido bien.
 
-Más detalles en el README: «Instalar desde una release».
+Más detalles en el README: «Instalar».
