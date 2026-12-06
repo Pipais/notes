@@ -371,3 +371,12 @@ cargo run -p notes-app
 Para usar `notes` a diario, instala `notes.app` (punto 13): el binario de `cargo run` no
 tiene el runtime endurecido. Para probar sin tocar tu baúl, usa `NOTES_VAULT=/ruta/temporal.vault`. El resto de
 la guía de desarrollo está en `AGENTS.md`.
+
+## Avisar de un fallo de seguridad
+
+En privado, desde la pestaña **Security** del repositorio → **Report a vulnerability**,
+nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.md`.
+
+## Licencia
+
+A tu elección, [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE).
