@@ -72,7 +72,7 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
 scripts/
   empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido
                        (`--universal`: Apple Silicon e Intel; `--instalar`).
-LICENSE-MIT, LICENSE-APACHE  Licencia: MIT o Apache-2.0, a elección.
+LICENSE              Licencia MIT.
 SECURITY.md          Cómo avisar de un fallo de seguridad (en privado) y qué cuenta.
 .github/
   workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,

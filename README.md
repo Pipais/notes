@@ -379,4 +379,4 @@ nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.
 
 ## Licencia
 
-A tu elección, [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE).
+[MIT](LICENSE).
