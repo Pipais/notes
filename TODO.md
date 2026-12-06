@@ -3,7 +3,7 @@
 Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo commit.
 
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
-y Linux queda al final, en "Más adelante".
+y Linux queda al final, en "Más adelante" (para Windows hay un estudio de viabilidad).
 
 ## Publicar
 
@@ -86,16 +86,63 @@ Touch ID en un solo Mac) y el gestor de contraseñas (copiar la contraseña la d
 portapapeles, donde un agente puede leerla, y su línea de comandos también la podría
 usar el agente).
 
-## Más adelante (Windows y Linux)
+## Más adelante: Windows
+
+Estudio de viabilidad (diciembre de 2026): **se puede, pero protegería menos que en macOS**
+y hace falta un Windows real (PC o máquina virtual) para probar cada protección
+atacándola, como se ha hecho en Mac.
+
+- **Estado:** la interfaz (GPUI) ya funciona en Windows (es la de Zed) y el núcleo es Rust
+  sin nada de plataforma. Del código propio de Windows solo están la exclusión de
+  capturas (`capture.rs`) y la ruta del baúl (`paths.rs`). No se puede compilar para
+  Windows desde un Mac: GPUI necesita el compilador de recursos de Windows (`llvm-rc`).
+- **Fase 1, compilar en GitHub Actions** con `windows-latest` (`cargo check` y tests) para
+  ver qué falla. En repositorio privado, los minutos de Windows cuentan el doble.
+- **Fase 2, versión básica:** atajos con Ctrl en vez de ⌘ (y mostrarlos como "Ctrl+N";
+  fn⌃↑ es Ctrl+RePág), textos que nombran el Mac ("Papelera del Mac", "Finder",
+  "suspender el Mac"), comprobar `%APPDATA%\notes` y los permisos de los archivos (hoy
+  0600 solo en Unix).
+- **Fase 3, protecciones viables:**
+  - Capturas: comprobar `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+), también con Recall.
+  - Accesibilidad: comprobar con Inspect / Accessibility Insights que no se publica el
+    texto (UI Automation).
+  - Portapapeles: formatos `ExcludeClipboardContentFromMonitorProcessing`,
+    `CanIncludeInClipboardHistory` = 0 y `CanUploadToCloudClipboard` = 0, y borrado al
+    minuto con `GetClipboardSequenceNumber`.
+  - Bloquear al suspender o bloquear la sesión: `WTSRegisterSessionNotification` y
+    `WM_POWERBROADCAST` (ventana de mensajes propia o subclase de la de GPUI). Reloj del
+    autobloqueo con `GetTickCount64`, que cuenta el tiempo suspendido.
+  - Eliminar un baúl a la Papelera de reciclaje (`SHFileOperationW` con
+    `FOF_ALLOWUNDO`).
+  - Sin volcados de memoria (Informe de errores de Windows).
+- **Fase 4, lo difícil (parcial):**
+  - **Memoria del proceso:** en Windows cualquier programa del mismo usuario puede
+    leerla por defecto. Mitigaciones: DACL del proceso que niegue `PROCESS_VM_READ`,
+    `PROCESS_VM_WRITE` y `PROCESS_CREATE_THREAD` (con un ACE "OWNER RIGHTS" para que el
+    usuario no pueda devolvérselos), y políticas de mitigación contra inyección (solo
+    DLL firmadas por Microsoft, sin código dinámico, `SetDefaultDllDirectories`). No
+    para a quien arranque `notes` él mismo como depurador ni a un administrador.
+  - **Teclas y clics sintéticos:** `SendInput` llega a la ventana y `PostMessage` ni
+    siquiera pasa por los ganchos. Posible: ganchos de bajo nivel (`LLKHF_INJECTED`) y
+    entrada sin procesar (`WM_INPUT` con dispositivo nulo = inyectada), complejo y frágil.
+  - **Registradores de teclas:** no hay equivalente a la entrada segura de macOS.
+  - **Investigar el modo administrador:** con `notes` elevado, la integridad obligatoria
+    de Windows impide que un programa normal le lea la memoria, le mande teclas o se
+    enganche a él. Coste: aviso de Control de cuentas al abrirla; no sirve si el agente
+    también es administrador. Comprobar si corta también a los registradores de teclas.
+- **Fase 5, distribución:** .zip o instalador (MSIX/MSI) en el flujo de releases.
+  Sin firma, SmartScreen avisa ("Windows protegió tu PC"): certificado de firma de
+  código de pago, o el servicio de firma de Microsoft si lo ofrece a particulares en
+  España (comprobar).
+- **README:** una tabla de "Qué protege y qué no" para Windows, diciendo claramente en
+  qué protege menos.
+
+## Más adelante: Linux
 
 - Ignorar teclas y clics sintéticos con el baúl abierto, entrada segura contra
   registradores de teclas y portapapeles protegido (hoy solo en macOS; fuera de macOS
   copiar desde la app no hace nada).
-- Bloquear al suspender o al bloquear la pantalla: en Linux, `PrepareForSleep` y
-  `Lock` de logind (D-Bus); en Windows, `WM_POWERBROADCAST` y
-  `WTSRegisterSessionNotification`. El reloj del autobloqueo ya cuenta el tiempo
-  suspendido en Linux (`CLOCK_BOOTTIME`); en Windows, comprobar si `Instant` lo cuenta.
+- Bloquear al suspender o al bloquear la pantalla: `PrepareForSleep` y `Lock` de logind
+  (D-Bus). El reloj del autobloqueo ya cuenta el tiempo suspendido (`CLOCK_BOOTTIME`).
 - Eliminar un baúl desde la app (mandarlo a la papelera del sistema): hoy solo en
   macOS (`trash.rs`).
-- Windows: proteger la memoria del proceso (ver "Limitaciones conocidas" en
-  `AGENTS.md`).
