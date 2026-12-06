@@ -75,7 +75,13 @@ rm -rf "$(dirname "$ICONSET")"
 # servicios externos (--offline): si una librería no trae su archivo de licencia, va el
 # texto estándar. Falla si alguna no tiene una licencia aceptada en about.toml. El sed
 # quita las marcas de plantilla SPDX que traen algunos textos estándar.
+#
+# cargo-about lee `cargo metadata`, que necesita descargadas todas las dependencias del
+# Cargo.lock, también las de otros sistemas (aunque no entren en el binario). La
+# compilación solo descarga las de macOS: en una máquina limpia, como la de GitHub,
+# faltarían. `cargo fetch --locked` las baja de crates.io comprobando sus checksums.
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+cargo fetch --locked
 LICENCIAS=$(mktemp)
 cargo about generate --offline --locked "$RES/licencias-terceros.hbs" -o "$LICENCIAS"
 sed -E 's/<<beginOptional;[^>]*>>//g; s/<<endOptional>>//g; s/<<var;name=[^;]*;original=([^;]*);match=[^>]*>>/\1/g' \
