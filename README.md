@@ -16,6 +16,9 @@ acceso completo a tu máquina: ellos pueden leer tus archivos, pero no tus notas
   quieras (un USB, iCloud Drive…), que se abre con la contraseña que tenía el baúl al
   exportarla. Para recuperarla, o para llevar tus notas a otro Mac: en la pantalla de
   bloqueo, desplegable de baúles → Abrir una copia…
+- Adjuntar archivos a una nota (⋯ → Adjuntar archivo…, o arrastrándolos desde el
+  Finder), de hasta 50 MB cada uno. Se guardan cifrados; las imágenes se ven dentro de
+  la app y de los demás se puede guardar una copia (sin cifrar, con aviso).
 - Compartir una nota (⋯ → Compartir…): como baúl cifrado con una contraseña nueva, que
   quien lo reciba abre en `notes` con "Abrir una copia…", o como Markdown sin cifrar,
   con aviso.
@@ -247,9 +250,10 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   pedirlo a propósito (⋯ → Compartir… → Como Markdown), después de un aviso de que
   cualquier programa podrá leer ese archivo; lo recomendado es compartirla como baúl
   cifrado, con una contraseña propia y una clave maestra nueva, que no abre nada más
-  de tu baúl. Importar notas lee
-  archivos en claro, pero no escribe ninguno: los originales son tuyos y la app avisa de
-  que siguen ahí, sin cifrar, hasta que los borres.
+  de tu baúl. Igual con los adjuntos: no se abren con otras apps (habría que escribirlos
+  en claro en el disco); solo se puede guardar una copia sin cifrar, a propósito y con
+  aviso. Importar notas lee archivos en claro, pero no escribe ninguno: los originales
+  son tuyos y la app avisa de que siguen ahí, sin cifrar, hasta que los borres.
 
 ### 12. Los nombres de los baúles se ven
 
@@ -282,6 +286,29 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   Aplicaciones la puede escribir un usuario administrador). Comprueba la firma si
   sospechas: `codesign -dv /Applications/notes.app` debe decir `flags=0x10002(adhoc,runtime)`.
 
+### 14. Adjuntos cifrados aparte, cada uno con su clave
+
+- **Qué protege:** los archivos que adjuntas a las notas, igual que el texto.
+- **Cómo:**
+  - Cada adjunto va en su propio archivo dentro de la carpeta `<baúl>.adjuntos`, junto
+    al baúl, cifrado con XChaCha20-Poly1305 bajo una clave aleatoria propia. Esa clave,
+    el nombre original y el tamaño van dentro del baúl, cifrados con la nota.
+  - Los archivos se llaman con un identificador aleatorio y se rellenan a bloques de
+    64 KiB: no se ven sus nombres ni su tamaño exacto.
+  - Ir aparte evita que cada autoguardado vuelva a cifrar todos los adjuntos. Y como sus
+    claves van dentro del baúl, cambiar la contraseña no obliga a tocarlos: el baúl se
+    vuelve a cifrar con la clave maestra nueva y con él, sus claves.
+  - Las imágenes se descifran solo en memoria para verlas en la app. Nunca se escribe
+    un adjunto en claro en el disco salvo que pidas "Guardar una copia sin cifrar…".
+  - Las copias del baúl y las notas compartidas llevan sus adjuntos dentro del mismo
+    archivo; al abrirlas se vuelven a separar en su carpeta.
+- **Coste:** hasta 50 MB por adjunto (se cifra y descifra entero en memoria). Las
+  imágenes que se ven quedan en memoria sin poder borrarse, como el texto de los campos
+  (punto 2). Los demás archivos (PDF, etc.) no se pueden ver dentro de `notes`.
+- **No cubre:** quien liste la carpeta ve cuántos adjuntos hay y su tamaño aproximado.
+  El archivo de un adjunto quitado se borra al guardar: si restauras a mano la copia
+  `.bak` anterior, ese adjunto ya no estará.
+
 ### Excepciones para desarrollo
 
 Para probar la interfaz con herramientas automáticas, algunas protecciones se pueden
@@ -298,9 +325,9 @@ con una franja amarilla.
 - Todas las notas y carpetas, títulos y nombres incluidos, se cifran juntas con
   **XChaCha20-Poly1305**. La cabecera está autenticada y el contenido se rellena en
   bloques de 4 KiB, para no revelar cuánto has escrito.
-- Formato del archivo en su versión 4 (la 2 añadió carpetas y papelera; la 3, el tiempo
-  de autobloqueo; la 4, el orden de las notas y las fijadas). Los baúles de versiones
-  anteriores se siguen abriendo y pasan a la 4 al guardar.
+- Formato del archivo en su versión 5 (la 2 añadió carpetas y papelera; la 3, el tiempo
+  de autobloqueo; la 4, el orden de las notas y las fijadas; la 5, los adjuntos). Los
+  baúles de versiones anteriores se siguen abriendo y pasan a la 5 al guardar.
 - Solo librerías de [RustCrypto](https://github.com/RustCrypto); nada de criptografía propia.
 
 ## Estructura

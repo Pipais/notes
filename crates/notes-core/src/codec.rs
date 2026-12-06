@@ -1,10 +1,10 @@
 //! Serialización del contenido en claro (ajustes, carpetas y notas) antes de cifrarlo.
 //!
-//! Siempre se escribe la versión 4. Las anteriores se siguen leyendo, porque un usuario
+//! Siempre se escribe la versión 5. Las anteriores se siguen leyendo, porque un usuario
 //! nunca debe perder un baúl por actualizar. La versión es la de la cabecera del archivo
 //! ([`crate::format::VERSION`]).
 //!
-//! Versión 4:
+//! Versión 5:
 //!
 //! ```text
 //! u64     longitud del contenido útil (sin el relleno)
@@ -27,8 +27,21 @@
 //!   u8    fijada: 1 o 0
 //!   u32   longitud del título, título (UTF-8)
 //!   u32   longitud del cuerpo, cuerpo (UTF-8)
+//!   u32   número de adjuntos
+//!   por adjunto (ver attachment.rs):
+//!     16    id (y nombre de su archivo)
+//!     32    clave
+//!     u64   tamaño del original
+//!     u64   adjuntado
+//!     u32   longitud del nombre, nombre (UTF-8)
+//! u32     número de adjuntos incluidos (solo en copias y notas compartidas; si no, 0)
+//! por adjunto incluido:
+//!   16    id
+//!   u64   longitud, y el archivo del adjunto tal cual (ya cifrado con su clave)
 //! relleno con ceros hasta un múltiplo de PAD_BLOCK
 //! ```
+//!
+//! Versión 4: igual, pero sin adjuntos (ni por nota ni incluidos).
 //!
 //! Versión 3: igual, pero sin el orden (se toma el de por defecto) ni el campo de fijada
 //! (ninguna lo está).
@@ -49,6 +62,7 @@
 use zeroize::Zeroizing;
 
 use crate::Error;
+use crate::attachment::{Attachment, AttachmentId};
 use crate::note::{Folder, FolderId, Note, NoteId, SortOrder};
 
 pub const PAD_BLOCK: usize = 4096;
@@ -80,17 +94,23 @@ pub struct Content {
     pub settings: Settings,
     pub folders: Vec<Folder>,
     pub notes: Vec<Note>,
+    /// Archivos de adjuntos metidos dentro (copias y notas compartidas), tal como se
+    /// guardan en el disco: cifrados con su propia clave.
+    pub included: Vec<(AttachmentId, Vec<u8>)>,
 }
 
 /// Tamaño mínimo de cada registro en la versión 2: acota las reservas ante datos hostiles.
 const AUTO_LOCK_LEN: usize = 1 + 4;
 const SETTINGS_LEN: usize = AUTO_LOCK_LEN + 1;
 const MIN_FOLDER_LEN: usize = 16 + 8 + 17 + 4;
-const MIN_NOTE_LEN: usize = 16 + 8 + 8 + 17 + 9 + 1 + 4 + 4;
+const MIN_NOTE_LEN: usize = 16 + 8 + 8 + 17 + 9 + 1 + 4 + 4 + 4;
+const MIN_NOTE_LEN_V4: usize = 16 + 8 + 8 + 17 + 9 + 1 + 4 + 4;
 const MIN_NOTE_LEN_V2: usize = 16 + 8 + 8 + 17 + 9 + 4 + 4;
+const MIN_ATTACHMENT_LEN: usize = 16 + 32 + 8 + 8 + 4;
+const MIN_INCLUDED_LEN: usize = 16 + 8;
 const MIN_NOTE_LEN_V1: usize = 16 + 8 + 8 + 4 + 4;
 
-fn encoded_len(folders: &[Folder], notes: &[Note]) -> usize {
+fn encoded_len(folders: &[Folder], notes: &[Note], included: &[(AttachmentId, &[u8])]) -> usize {
     8 + SETTINGS_LEN
         + 4
         + folders
@@ -100,16 +120,31 @@ fn encoded_len(folders: &[Folder], notes: &[Note]) -> usize {
         + 4
         + notes
             .iter()
-            .map(|n| MIN_NOTE_LEN + n.title.len() + n.body.len())
+            .map(|n| {
+                MIN_NOTE_LEN
+                    + n.title.len()
+                    + n.body.len()
+                    + n.attachments
+                        .iter()
+                        .map(|a| MIN_ATTACHMENT_LEN + a.name.len())
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+        + 4
+        + included
+            .iter()
+            .map(|(_, bytes)| MIN_INCLUDED_LEN + bytes.len())
             .sum::<usize>()
 }
 
+/// `included`: archivos de adjuntos que van dentro (solo en copias y notas compartidas).
 pub fn encode(
     settings: &Settings,
     folders: &[Folder],
     notes: &[Note],
+    included: &[(AttachmentId, &[u8])],
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let content_len = encoded_len(folders, notes);
+    let content_len = encoded_len(folders, notes, included);
     let padded_len = content_len.div_ceil(PAD_BLOCK).max(1) * PAD_BLOCK;
     let mut out = Zeroizing::new(Vec::with_capacity(padded_len));
 
@@ -160,6 +195,20 @@ pub fn encode(
         out.push(u8::from(n.pinned));
         put_str(&mut out, &n.title)?;
         put_str(&mut out, &n.body)?;
+        out.extend_from_slice(&count(n.attachments.len())?.to_le_bytes());
+        for a in &n.attachments {
+            out.extend_from_slice(&a.id.0);
+            out.extend_from_slice(&a.key);
+            out.extend_from_slice(&a.size.to_le_bytes());
+            out.extend_from_slice(&a.added.to_le_bytes());
+            put_str(&mut out, &a.name)?;
+        }
+    }
+    out.extend_from_slice(&count(included.len())?.to_le_bytes());
+    for (id, bytes) in included {
+        out.extend_from_slice(&id.0);
+        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(bytes);
     }
     debug_assert_eq!(out.len(), content_len);
     out.resize(padded_len, 0);
@@ -249,11 +298,13 @@ pub fn decode(plain: &[u8], version: u16) -> Result<Content, Error> {
             settings: Settings::default(),
             folders: Vec::new(),
             notes: decode_notes_v1(&mut r)?,
+            included: Vec::new(),
         },
         2 => Content {
             settings: Settings::default(),
             folders: decode_folders(&mut r)?,
-            notes: decode_notes(&mut r, false)?,
+            notes: decode_notes(&mut r, 2)?,
+            included: Vec::new(),
         },
         3 => Content {
             settings: Settings {
@@ -261,15 +312,21 @@ pub fn decode(plain: &[u8], version: u16) -> Result<Content, Error> {
                 sort: SortOrder::default(),
             },
             folders: decode_folders(&mut r)?,
-            notes: decode_notes(&mut r, false)?,
+            notes: decode_notes(&mut r, 3)?,
+            included: Vec::new(),
         },
-        4 => Content {
+        4 | 5 => Content {
             settings: Settings {
                 auto_lock_secs: decode_auto_lock(&mut r)?,
                 sort: SortOrder::from_byte(r.u8()?).ok_or(Error::Malformed)?,
             },
             folders: decode_folders(&mut r)?,
-            notes: decode_notes(&mut r, true)?,
+            notes: decode_notes(&mut r, version)?,
+            included: if version >= 5 {
+                decode_included(&mut r)?
+            } else {
+                Vec::new()
+            },
         },
         v => return Err(Error::UnsupportedVersion(v)),
     };
@@ -299,11 +356,14 @@ fn decode_folders(r: &mut Reader<'_>) -> Result<Vec<Folder>, Error> {
 }
 
 /// Notas de la versión 2 en adelante; `with_pin`, desde la 4 (llevan el campo de fijada).
-fn decode_notes(r: &mut Reader<'_>, with_pin: bool) -> Result<Vec<Note>, Error> {
-    let count = r.count(if with_pin {
-        MIN_NOTE_LEN
-    } else {
-        MIN_NOTE_LEN_V2
+/// Notas de la versión 2 en adelante: la 4 añade el campo de fijada y la 5, los adjuntos.
+fn decode_notes(r: &mut Reader<'_>, version: u16) -> Result<Vec<Note>, Error> {
+    let with_pin = version >= 4;
+    let with_attachments = version >= 5;
+    let count = r.count(match version {
+        5.. => MIN_NOTE_LEN,
+        4 => MIN_NOTE_LEN_V4,
+        _ => MIN_NOTE_LEN_V2,
     })?;
     let mut notes = Vec::with_capacity(count);
     for _ in 0..count {
@@ -318,9 +378,42 @@ fn decode_notes(r: &mut Reader<'_>, with_pin: bool) -> Result<Vec<Note>, Error> 
             pinned: with_pin && r.flag()?,
             title: r.string()?,
             body: r.string()?,
+            attachments: if with_attachments {
+                decode_attachments(r)?
+            } else {
+                Vec::new()
+            },
         });
     }
     Ok(notes)
+}
+
+fn decode_attachments(r: &mut Reader<'_>) -> Result<Vec<Attachment>, Error> {
+    let count = r.count(MIN_ATTACHMENT_LEN)?;
+    let mut attachments = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = AttachmentId(r.id()?);
+        let key: [u8; 32] = r.take(32)?.try_into().unwrap();
+        attachments.push(Attachment {
+            id,
+            key,
+            size: r.u64()?,
+            added: r.u64()?,
+            name: r.string()?,
+        });
+    }
+    Ok(attachments)
+}
+
+fn decode_included(r: &mut Reader<'_>) -> Result<Vec<(AttachmentId, Vec<u8>)>, Error> {
+    let count = r.count(MIN_INCLUDED_LEN)?;
+    let mut included = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = AttachmentId(r.id()?);
+        let len = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?;
+        included.push((id, r.take(len)?.to_vec()));
+    }
+    Ok(included)
 }
 
 fn decode_notes_v1(r: &mut Reader<'_>) -> Result<Vec<Note>, Error> {
@@ -336,6 +429,7 @@ fn decode_notes_v1(r: &mut Reader<'_>) -> Result<Vec<Note>, Error> {
             pinned: false,
             title: r.string()?,
             body: r.string()?,
+            attachments: Vec::new(),
         });
     }
     Ok(notes)
@@ -356,6 +450,7 @@ mod tests {
             pinned: false,
             title: title.into(),
             body: body.into(),
+            attachments: Vec::new(),
         }
     }
 
@@ -370,9 +465,9 @@ mod tests {
 
     #[test]
     fn empty_roundtrip_is_one_block() {
-        let enc = encode(&Settings::default(), &[], &[]).unwrap();
+        let enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
         assert_eq!(enc.len(), PAD_BLOCK);
-        let c = decode(&enc, 4).unwrap();
+        let c = decode(&enc, 5).unwrap();
         assert!(c.folders.is_empty() && c.notes.is_empty());
         assert_eq!(c.settings, Settings::default());
     }
@@ -389,9 +484,10 @@ mod tests {
             &Settings::default(),
             std::slice::from_ref(&f),
             &[a.clone(), b.clone(), c.clone()],
+            &[],
         )
         .unwrap();
-        let content = decode(&enc, 4).unwrap();
+        let content = decode(&enc, 5).unwrap();
         assert_eq!(content.folders, vec![f]);
         assert_eq!(content.notes, vec![a, b, c]);
     }
@@ -426,10 +522,25 @@ mod tests {
                     auto_lock_secs,
                     sort,
                 };
-                let enc = encode(&settings, &[], &[note("t", "b")]).unwrap();
-                assert_eq!(decode(&enc, 4).unwrap().settings, settings);
+                let enc = encode(&settings, &[], &[note("t", "b")], &[]).unwrap();
+                assert_eq!(decode(&enc, 5).unwrap().settings, settings);
             }
         }
+    }
+
+    #[test]
+    fn attachments_and_included_roundtrip() {
+        let mut n = note("con adjuntos", "x");
+        let a = Attachment::new("foto.jpg".into(), 4).unwrap();
+        let id = a.id;
+        n.attachments.push(a);
+        n.attachments
+            .push(Attachment::new("otro.pdf".into(), 9).unwrap());
+        let blob = vec![7u8; 100];
+        let enc = encode(&Settings::default(), &[], &[n.clone()], &[(id, &blob)]).unwrap();
+        let c = decode(&enc, 5).unwrap();
+        assert_eq!(c.notes, vec![n]);
+        assert_eq!(c.included, vec![(id, blob)]);
     }
 
     #[test]
@@ -437,8 +548,8 @@ mod tests {
         let mut a = note("fijada", "x");
         a.pinned = true;
         let b = note("normal", "y");
-        let enc = encode(&Settings::default(), &[], &[a.clone(), b.clone()]).unwrap();
-        assert_eq!(decode(&enc, 4).unwrap().notes, vec![a, b]);
+        let enc = encode(&Settings::default(), &[], &[a.clone(), b.clone()], &[]).unwrap();
+        assert_eq!(decode(&enc, 5).unwrap().notes, vec![a, b]);
     }
 
     /// Contenido de la versión 2 o 3 escrito a mano, como lo escribía el código anterior:
@@ -488,57 +599,63 @@ mod tests {
 
     #[test]
     fn rejects_bad_sort_and_pin_bytes() {
-        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")]).unwrap();
+        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         enc[8 + AUTO_LOCK_LEN] = 3;
-        assert!(matches!(decode(&enc, 4), Err(Error::Malformed)));
-        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")]).unwrap();
+        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
+        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         let pin_at = 8 + SETTINGS_LEN + 4 + 4 + 16 + 8 + 8 + 17 + 9;
         enc[pin_at] = 2;
-        assert!(matches!(decode(&enc, 4), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
     }
 
     #[test]
     fn rejects_unknown_version() {
-        let enc = encode(&Settings::default(), &[], &[]).unwrap();
-        assert!(matches!(decode(&enc, 5), Err(Error::UnsupportedVersion(5))));
+        let enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
+        assert!(matches!(decode(&enc, 6), Err(Error::UnsupportedVersion(6))));
     }
 
     #[test]
     fn padding_hides_exact_size() {
-        let a = encode(&Settings::default(), &[], &[note("a", "x")]).unwrap();
-        let b = encode(&Settings::default(), &[], &[note("a", &"x".repeat(1000))]).unwrap();
+        let a = encode(&Settings::default(), &[], &[note("a", "x")], &[]).unwrap();
+        let b = encode(
+            &Settings::default(),
+            &[],
+            &[note("a", &"x".repeat(1000))],
+            &[],
+        )
+        .unwrap();
         assert_eq!(a.len(), b.len());
     }
 
     #[test]
     fn rejects_nonzero_padding() {
-        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")]).unwrap();
+        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         *enc.last_mut().unwrap() = 1;
-        assert!(matches!(decode(&enc, 4), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
     }
 
     #[test]
     fn rejects_bad_flags() {
         // Marca de carpeta 2 (solo valen 0 y 1).
-        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")]).unwrap();
+        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         let flag_at = 8 + SETTINGS_LEN + 4 + 4 + 16 + 8 + 8;
         enc[flag_at] = 2;
-        assert!(matches!(decode(&enc, 4), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
         // Marca 0 con bytes no nulos detrás: no es la codificación única.
-        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")]).unwrap();
+        let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         enc[flag_at + 1] = 5;
-        assert!(matches!(decode(&enc, 4), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
     }
 
     #[test]
     fn rejects_huge_counts() {
         let at = 8 + SETTINGS_LEN;
-        let mut enc = encode(&Settings::default(), &[], &[]).unwrap();
+        let mut enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
         enc[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&enc, 4).is_err());
-        let mut enc = encode(&Settings::default(), &[], &[]).unwrap();
+        assert!(decode(&enc, 5).is_err());
+        let mut enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
         enc[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&enc, 4).is_err());
+        assert!(decode(&enc, 5).is_err());
     }
 
     proptest! {
@@ -565,9 +682,9 @@ mod tests {
                 auto_lock_secs,
                 sort: SortOrder::Title,
             };
-            let enc = encode(&settings, &folders, &notes).unwrap();
+            let enc = encode(&settings, &folders, &notes, &[]).unwrap();
             prop_assert_eq!(enc.len() % PAD_BLOCK, 0);
-            let c = decode(&enc, 4).unwrap();
+            let c = decode(&enc, 5).unwrap();
             prop_assert_eq!(c.settings, settings);
             prop_assert_eq!(c.folders, folders);
             prop_assert_eq!(c.notes, notes);
@@ -579,6 +696,7 @@ mod tests {
             let _ = decode(&bytes, 2);
             let _ = decode(&bytes, 3);
             let _ = decode(&bytes, 4);
+            let _ = decode(&bytes, 5);
         }
     }
 }

@@ -15,6 +15,7 @@
 //! Este crate no hace nada específico de ningún sistema operativo; la protección de la
 //! memoria del proceso (no volcados, no depuración, no swap) vive en la aplicación.
 
+mod attachment;
 mod codec;
 mod crypto;
 mod error;
@@ -22,8 +23,9 @@ mod format;
 mod note;
 mod vault;
 
+pub use attachment::{Attachment, AttachmentId, MAX_ATTACHMENT_BYTES};
 pub use error::Error;
 pub use format::KdfParams;
 pub use note::{Folder, FolderId, Note, NoteId, SortOrder};
-pub use vault::{NewKeys, PasswordChange, Vault};
+pub use vault::{NewKeys, PasswordChange, SharedNote, Vault};
 pub use zeroize::Zeroizing;

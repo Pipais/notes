@@ -4,7 +4,12 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroize;
 
+use std::cell::RefCell;
+
+use zeroize::Zeroizing;
+
 use crate::Error;
+use crate::attachment::{self, Attachment, AttachmentId};
 use crate::codec::{self, Settings};
 use crate::crypto::{self, Key, NONCE_LEN};
 use crate::format::{self, KdfParams, MAX_FILE_LEN, PREFIX_LEN};
@@ -21,6 +26,9 @@ pub struct Vault {
     settings: Settings,
     folders: Vec<Folder>,
     notes: Vec<Note>,
+    /// Archivos de adjuntos que ya no usa ninguna nota: se borran tras el siguiente
+    /// guardado que lo confirme (antes, el archivo del baúl aún los nombra).
+    removed_attachments: RefCell<Vec<PathBuf>>,
 }
 
 impl std::fmt::Debug for Vault {
@@ -59,6 +67,7 @@ impl Vault {
             settings: Settings::default(),
             folders: Vec::new(),
             notes: Vec::new(),
+            removed_attachments: RefCell::default(),
         };
         // `create_new` garantiza que nunca sobrescribimos un baúl existente al crear.
         let file = OpenOptions::new()
@@ -86,6 +95,7 @@ impl Vault {
             settings,
             folders,
             mut notes,
+            included,
         } = codec::decode(&plain, raw.version)?;
         // Una nota que apunta a una carpeta que no existe queda suelta: mejor eso que no
         // poder abrir el baúl.
@@ -107,7 +117,7 @@ impl Vault {
             (raw.wrap_nonce, raw.wrapped_key.to_vec())
         };
 
-        Ok(Vault {
+        let vault = Vault {
             path,
             kdf: raw.kdf.clone(),
             master,
@@ -116,7 +126,121 @@ impl Vault {
             settings,
             folders,
             notes,
-        })
+            removed_attachments: RefCell::default(),
+        };
+        // Una copia o una nota compartida trae los adjuntos dentro: se sacan a su
+        // carpeta (siguen cifrados con su clave). El siguiente guardado ya no los incluye.
+        vault.extract_included(included)?;
+        Ok(vault)
+    }
+
+    /// Carpeta de los adjuntos: `<baúl>.adjuntos`, junto al archivo del baúl.
+    pub fn attachments_dir(&self) -> PathBuf {
+        attachments_dir(&self.path)
+    }
+
+    fn attachment_path(&self, id: AttachmentId) -> PathBuf {
+        self.attachments_dir().join(id.file_name())
+    }
+
+    fn extract_included(&self, included: Vec<(AttachmentId, Vec<u8>)>) -> Result<(), Error> {
+        for (id, bytes) in included {
+            let known = self
+                .notes
+                .iter()
+                .any(|n| n.attachments.iter().any(|a| a.id == id));
+            let path = self.attachment_path(id);
+            if known && !path.exists() {
+                create_private_dir(&self.attachments_dir())?;
+                write_replacing(&path, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---------- Adjuntos ----------
+
+    /// Adjunta `data` a la nota con el nombre `name`. Escribe ya su archivo cifrado;
+    /// llama a [`Vault::save`] para que el baúl lo apunte.
+    pub fn add_attachment(
+        &mut self,
+        note: NoteId,
+        name: String,
+        data: &[u8],
+    ) -> Result<AttachmentId, Error> {
+        if data.len() > attachment::MAX_ATTACHMENT_BYTES {
+            return Err(Error::AttachmentTooLarge);
+        }
+        self.get(note).ok_or(Error::NoteNotFound)?;
+        let att = Attachment::new(name, data.len())?;
+        let file = att.seal(data)?;
+        create_private_dir(&self.attachments_dir())?;
+        write_replacing(&self.attachment_path(att.id), &file)?;
+        let id = att.id;
+        let n = self.note_mut(note)?;
+        n.attachments.push(att);
+        n.updated = note::now();
+        Ok(id)
+    }
+
+    /// Descifra un adjunto en memoria. Nunca se escribe en claro en el disco.
+    pub fn read_attachment(
+        &self,
+        note: NoteId,
+        id: AttachmentId,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let att = self
+            .get(note)
+            .ok_or(Error::NoteNotFound)?
+            .attachments
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or(Error::AttachmentNotFound)?;
+        let file = read_limited(&self.attachment_path(id), attachment::MAX_FILE_LEN)?;
+        att.open(&file)
+    }
+
+    /// Quita un adjunto de la nota. Su archivo se borra tras el siguiente guardado.
+    pub fn remove_attachment(&mut self, note: NoteId, id: AttachmentId) -> Result<(), Error> {
+        let n = self.note_mut(note)?;
+        let i = n
+            .attachments
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or(Error::AttachmentNotFound)?;
+        n.attachments.remove(i);
+        n.updated = note::now();
+        let path = self.attachment_path(id);
+        self.removed_attachments.borrow_mut().push(path);
+        Ok(())
+    }
+
+    /// Apunta para borrar los archivos de los adjuntos de notas que se van del todo.
+    fn forget_attachments_of(&self, notes: &[&Note]) {
+        let mut removed = self.removed_attachments.borrow_mut();
+        for n in notes {
+            for a in &n.attachments {
+                removed.push(self.attachment_path(a.id));
+            }
+        }
+    }
+
+    /// Los archivos de los adjuntos de `notes`, tal como están en el disco (cifrados),
+    /// para meterlos dentro de una copia. Falla si no caben en un baúl.
+    fn included_files(&self, notes: &[&Note]) -> Result<Vec<(AttachmentId, Vec<u8>)>, Error> {
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        for n in notes {
+            for a in &n.attachments {
+                let bytes = read_limited(&self.attachment_path(a.id), attachment::MAX_FILE_LEN)?;
+                total += bytes.len();
+                if total > MAX_FILE_LEN / 2 {
+                    return Err(Error::AttachmentTooLarge);
+                }
+                out.push((a.id, bytes));
+            }
+        }
+        Ok(out)
     }
 
     pub fn path(&self) -> &Path {
@@ -130,6 +254,10 @@ impl Vault {
     /// después quita los viejos. El contenido no cambia: sigue cifrado igual.
     pub fn move_to(&mut self, new_path: impl Into<PathBuf>) -> Result<(), Error> {
         let new_path = new_path.into();
+        let (old_dir, new_dir) = (attachments_dir(&self.path), attachments_dir(&new_path));
+        if old_dir.exists() && new_dir.exists() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
         fs::hard_link(&self.path, &new_path)?;
         let (old_bak, new_bak) = (sibling(&self.path, ".bak"), sibling(&new_path, ".bak"));
         let has_bak = old_bak.exists();
@@ -139,10 +267,26 @@ impl Vault {
         }
         // Desde aquí el baúl ya está con su nombre nuevo. Si no se pudiera quitar el
         // viejo, quedaría una copia cifrada con el nombre anterior, nada se pierde.
+        // La carpeta de adjuntos se mueve con el baúl.
+        if old_dir.exists()
+            && let Err(e) = fs::rename(&old_dir, &new_dir)
+        {
+            let _ = fs::remove_file(&new_path);
+            if has_bak {
+                let _ = fs::remove_file(&new_bak);
+            }
+            return Err(e.into());
+        }
         let old = std::mem::replace(&mut self.path, new_path);
         let removed = fs::remove_file(&old);
         if has_bak {
             let _ = fs::remove_file(&old_bak);
+        }
+        // Los adjuntos pendientes de borrar ahora están en la carpeta nueva.
+        for p in self.removed_attachments.borrow_mut().iter_mut() {
+            if let Some(name) = p.file_name() {
+                *p = new_dir.join(name);
+            }
         }
         sync_parent_dir(&self.path);
         removed.map_err(Error::from)
@@ -169,6 +313,7 @@ impl Vault {
             pinned: false,
             title,
             body,
+            attachments: Vec::new(),
         });
         Ok(id)
     }
@@ -195,6 +340,7 @@ impl Vault {
             .iter()
             .position(|n| n.id == id)
             .ok_or(Error::NoteNotFound)?;
+        self.forget_attachments_of(&[&self.notes[i]]);
         // `Note` se borra al soltarse (ZeroizeOnDrop).
         self.notes.remove(i);
         Ok(())
@@ -318,6 +464,8 @@ impl Vault {
     /// Borra del todo las notas de la papelera. Devuelve cuántas había.
     pub fn empty_trash(&mut self) -> usize {
         let before = self.notes.len();
+        let gone: Vec<&Note> = self.notes.iter().filter(|n| n.deleted.is_some()).collect();
+        self.forget_attachments_of(&gone);
         self.notes.retain(|n| n.deleted.is_none());
         before - self.notes.len()
     }
@@ -327,8 +475,10 @@ impl Vault {
     pub fn purge_trash(&mut self, max_age_secs: u64) -> usize {
         let limit = note::now().saturating_sub(max_age_secs);
         let before = self.notes.len();
-        self.notes
-            .retain(|n| !n.deleted.is_some_and(|t| t <= limit));
+        let old = |n: &Note| n.deleted.is_some_and(|t| t <= limit);
+        let gone: Vec<&Note> = self.notes.iter().filter(|n| old(n)).collect();
+        self.forget_attachments_of(&gone);
+        self.notes.retain(|n| !old(n));
         before - self.notes.len()
     }
 
@@ -387,48 +537,43 @@ impl Vault {
     /// Cifra y escribe el baúl de forma atómica, conservando la versión anterior en
     /// `<archivo>.bak`. Cada guardado usa un nonce nuevo.
     pub fn save(&self) -> Result<(), Error> {
-        write_atomic(&self.path, &self.encrypted()?)
+        write_atomic(&self.path, &self.encrypted(&[])?)?;
+        // El baúl ya no nombra estos adjuntos: se pueden borrar sus archivos. (La copia
+        // .bak, la versión anterior, sí puede nombrarlos: restaurarla los pierde.)
+        for path in self.removed_attachments.borrow_mut().drain(..) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
     }
 
     /// Guarda una copia del baúl en `dest`, cifrada igual que el original: se abre con la
     /// misma contraseña. Si `dest` ya existe, lo sustituye (de forma atómica); no crea
     /// `.bak` allí. No cambia el baúl abierto.
+    ///
+    /// Los adjuntos van dentro del mismo archivo (cifrados con sus claves), para que la
+    /// copia esté completa; al abrirla se vuelven a separar.
     pub fn save_copy(&self, dest: &Path) -> Result<(), Error> {
-        write_replacing(dest, &self.encrypted()?)
+        let all: Vec<&Note> = self.notes.iter().collect();
+        let files = self.included_files(&all)?;
+        let included: Vec<(AttachmentId, &[u8])> =
+            files.iter().map(|(id, b)| (*id, b.as_slice())).collect();
+        write_replacing(dest, &self.encrypted(&included)?)
     }
 
-    /// Crea en `dest` un baúl nuevo con solo una copia de `note` (suelta, sin fijar y
-    /// fuera de la papelera), con su propia contraseña y su propia clave maestra: quien lo
-    /// reciba no puede abrir con ella nada más. Sirve para compartir una nota cifrada; se
-    /// abre en `notes` como cualquier copia. Si `dest` existe, lo sustituye.
-    ///
-    /// Tarda lo que Argon2: llámalo fuera del hilo de la interfaz.
-    pub fn share_note(
-        note: &Note,
-        dest: &Path,
-        password: &[u8],
-        kdf: KdfParams,
-    ) -> Result<(), Error> {
-        if password.is_empty() {
-            return Err(Error::EmptyPassword);
-        }
-        let master = crypto::random_key()?;
-        let (wrap_nonce, wrapped_key) = wrap(&master, password, &kdf)?;
+    /// Prepara para compartir una nota: una copia suelta, sin fijar y fuera de la
+    /// papelera, con los archivos de sus adjuntos. Lo lento (Argon2) va en
+    /// [`SharedNote::write`], que se puede llamar desde otro hilo.
+    pub fn prepare_share(&self, id: NoteId) -> Result<SharedNote, Error> {
+        let note = self.get(id).ok_or(Error::NoteNotFound)?;
+        let included = self.included_files(&[note])?;
         let mut copy = note.clone();
         copy.folder = None;
         copy.deleted = None;
         copy.pinned = false;
-        let shared = Vault {
-            path: dest.to_path_buf(),
-            kdf,
-            master,
-            wrap_nonce,
-            wrapped_key,
-            settings: Settings::default(),
-            folders: Vec::new(),
-            notes: vec![copy],
-        };
-        write_replacing(dest, &shared.encrypted()?)
+        Ok(SharedNote {
+            note: copy,
+            included,
+        })
     }
 
     /// Comprueba, sin contraseña, que `path` parece un baúl de `notes` (cabecera válida y
@@ -438,8 +583,8 @@ impl Vault {
         format::parse(&bytes).map(|_| ())
     }
 
-    /// El archivo completo cifrado, con un nonce nuevo.
-    fn encrypted(&self) -> Result<Vec<u8>, Error> {
+    /// El archivo completo cifrado, con un nonce nuevo y, si hay, los adjuntos dentro.
+    fn encrypted(&self, included: &[(AttachmentId, &[u8])]) -> Result<Vec<u8>, Error> {
         let header = format::encode_header(&self.kdf);
         let mut prefix = Vec::with_capacity(PREFIX_LEN);
         prefix.extend_from_slice(&header);
@@ -447,7 +592,7 @@ impl Vault {
         prefix.extend_from_slice(&self.wrapped_key);
         debug_assert_eq!(prefix.len(), PREFIX_LEN);
 
-        let plain = codec::encode(&self.settings, &self.folders, &self.notes)?;
+        let plain = codec::encode(&self.settings, &self.folders, &self.notes, included)?;
         let payload_nonce = crypto::random_nonce()?;
         let payload = crypto::seal(&self.master, &payload_nonce, &plain, &prefix)?;
 
@@ -455,6 +600,49 @@ impl Vault {
         file_bytes.extend_from_slice(&payload_nonce);
         file_bytes.extend_from_slice(&payload);
         Ok(file_bytes)
+    }
+}
+
+/// Una nota lista para compartir como baúl propio (ver [`Vault::prepare_share`]). Su
+/// contenido se borra de memoria al soltarla.
+pub struct SharedNote {
+    note: Note,
+    included: Vec<(AttachmentId, Vec<u8>)>,
+}
+
+impl std::fmt::Debug for SharedNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedNote").finish_non_exhaustive()
+    }
+}
+
+impl SharedNote {
+    /// Crea en `dest` un baúl nuevo con solo esta nota y sus adjuntos, con su propia
+    /// contraseña y su propia clave maestra: quien lo reciba no puede abrir con ella nada
+    /// más. Se abre en `notes` como cualquier copia. Si `dest` existe, lo sustituye.
+    ///
+    /// Tarda lo que Argon2: llámalo fuera del hilo de la interfaz.
+    pub fn write(self, dest: &Path, password: &[u8], kdf: KdfParams) -> Result<(), Error> {
+        if password.is_empty() {
+            return Err(Error::EmptyPassword);
+        }
+        let master = crypto::random_key()?;
+        let (wrap_nonce, wrapped_key) = wrap(&master, password, &kdf)?;
+        let SharedNote { note, included } = self;
+        let shared = Vault {
+            path: dest.to_path_buf(),
+            kdf,
+            master,
+            wrap_nonce,
+            wrapped_key,
+            settings: Settings::default(),
+            folders: Vec::new(),
+            notes: vec![note],
+            removed_attachments: RefCell::default(),
+        };
+        let included: Vec<(AttachmentId, &[u8])> =
+            included.iter().map(|(id, b)| (*id, b.as_slice())).collect();
+        write_replacing(dest, &shared.encrypted(&included)?)
     }
 }
 
@@ -538,6 +726,43 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(MAX_FILE_LEN as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_FILE_LEN {
+        return Err(Error::WrongPasswordOrCorrupted);
+    }
+    Ok(bytes)
+}
+
+/// Carpeta de los adjuntos de un baúl: `<baúl>.adjuntos`.
+fn attachments_dir(vault: &Path) -> PathBuf {
+    sibling(vault, ".adjuntos")
+}
+
+/// Crea la carpeta (si no existe) solo accesible por el usuario.
+fn create_private_dir(dir: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        match fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir).map_err(Error::from)
+    }
+}
+
+/// Lee un archivo entero si no pasa de `max` bytes.
+fn read_limited(path: &Path, max: usize) -> Result<Vec<u8>, Error> {
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > max as u64 {
+        return Err(Error::WrongPasswordOrCorrupted);
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(max as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max {
         return Err(Error::WrongPasswordOrCorrupted);
     }
     Ok(bytes)
@@ -1052,7 +1277,10 @@ mod tests {
         v.set_pinned(id, true).unwrap();
 
         let dest = dir.path().join("Compartida.vault");
-        Vault::share_note(v.get(id).unwrap(), &dest, b"otra", fast()).unwrap();
+        v.prepare_share(id)
+            .unwrap()
+            .write(&dest, b"otra", fast())
+            .unwrap();
         assert!(Vault::open(&dest, b"mia").is_err());
         let shared = Vault::open(&dest, b"otra").unwrap();
         assert_eq!(shared.notes().len(), 1);
@@ -1128,6 +1356,171 @@ mod tests {
         v.set_pinned(id, true).unwrap();
         assert!(v.get(id).unwrap().pinned());
         assert_eq!(v.get(id).unwrap().updated(), before);
+    }
+
+    /// Copia el baúl v4 de `tests/fixtures` (creado con el código de la versión 4:
+    /// autobloqueo de 30 min, orden por título, "Reunión" fijada en "Trabajo", "Compra"
+    /// suelta y "Borrador" en la papelera).
+    fn v4_fixture(dir: &tempfile::TempDir) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v4.vault");
+        let dst = dir.path().join("v4.vault");
+        fs::copy(src, &dst).unwrap();
+        dst
+    }
+
+    #[test]
+    fn opens_v4_vault_and_upgrades_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = v4_fixture(&dir);
+        assert_eq!(fs::read(&path).unwrap()[8..10], 4u16.to_le_bytes());
+        let mut v = Vault::open(&path, b"prueba-v4").unwrap();
+        assert_eq!(v.auto_lock_secs(), Some(1800));
+        assert_eq!(v.sort_order(), SortOrder::Title);
+        let by_title = |v: &Vault, t: &str| v.notes().iter().find(|n| n.title() == t).cloned();
+        let reunion = by_title(&v, "Reunión").unwrap();
+        assert!(reunion.pinned());
+        assert_eq!(
+            v.folder(reunion.folder().unwrap()).unwrap().name(),
+            "Trabajo"
+        );
+        assert!(by_title(&v, "Borrador").unwrap().in_trash());
+        assert!(v.notes().iter().all(|n| n.attachments().is_empty()));
+
+        v.add_attachment(reunion.id(), "orden.txt".into(), b"1. Presupuesto")
+            .unwrap();
+        v.save().unwrap();
+        drop(v);
+        assert_eq!(
+            fs::read(&path).unwrap()[8..10],
+            format::VERSION.to_le_bytes()
+        );
+        let v = Vault::open(&path, b"prueba-v4").unwrap();
+        let reunion = by_title(&v, "Reunión").unwrap();
+        let att = &reunion.attachments()[0];
+        assert_eq!(att.name(), "orden.txt");
+        assert_eq!(
+            &*v.read_attachment(reunion.id(), att.id()).unwrap(),
+            b"1. Presupuesto"
+        );
+        // La copia .bak es la v4 original y se sigue abriendo.
+        Vault::open(sibling(&path, ".bak"), b"prueba-v4").unwrap();
+    }
+
+    fn files_in(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .map(|e| e.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn attachments_are_encrypted_files_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let note = v.add("t".into(), "b".into()).unwrap();
+        let secret = b"MARCADOR_ADJUNTO secreto";
+        let id = v
+            .add_attachment(note, "MARCADOR_NOMBRE.txt".into(), secret)
+            .unwrap();
+        v.save().unwrap();
+        let files = files_in(&v.attachments_dir());
+        assert_eq!(files.len(), 1);
+        // Ni el contenido ni el nombre aparecen en ningún archivo.
+        for f in files.iter().chain([&path]) {
+            let bytes = fs::read(f).unwrap();
+            for needle in [&b"MARCADOR_ADJUNTO"[..], b"MARCADOR_NOMBRE"] {
+                assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+            }
+        }
+        drop(v);
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(&*v.read_attachment(note, id).unwrap(), secret);
+    }
+
+    #[test]
+    fn removed_attachment_files_go_after_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        let ia = v.add_attachment(a, "a".into(), b"aaa").unwrap();
+        v.add_attachment(b, "b".into(), b"bbb").unwrap();
+        v.save().unwrap();
+        assert_eq!(files_in(&v.attachments_dir()).len(), 2);
+
+        v.remove_attachment(a, ia).unwrap();
+        // Hasta guardar, el archivo sigue (el baúl en disco aún lo nombra).
+        assert_eq!(files_in(&v.attachments_dir()).len(), 2);
+        v.save().unwrap();
+        assert_eq!(files_in(&v.attachments_dir()).len(), 1);
+
+        // Una nota en la papelera conserva sus adjuntos hasta vaciarla.
+        v.trash(b).unwrap();
+        v.save().unwrap();
+        assert_eq!(files_in(&v.attachments_dir()).len(), 1);
+        v.empty_trash();
+        v.save().unwrap();
+        assert!(files_in(&v.attachments_dir()).is_empty());
+    }
+
+    #[test]
+    fn attachments_survive_password_change_and_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
+        let note = v.add("t".into(), String::new()).unwrap();
+        let id = v.add_attachment(note, "x".into(), b"datos").unwrap();
+        v.save().unwrap();
+        v.change_password(b"vieja", b"nueva").unwrap();
+        let new = dir.path().join("Otro.vault");
+        v.move_to(&new).unwrap();
+        assert!(!attachments_dir(&path).exists());
+        assert_eq!(files_in(&v.attachments_dir()).len(), 1);
+        drop(v);
+        let v = Vault::open(&new, b"nueva").unwrap();
+        assert_eq!(&*v.read_attachment(note, id).unwrap(), b"datos");
+    }
+
+    #[test]
+    fn copies_and_shared_notes_carry_their_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let note = v.add("con adjunto".into(), String::new()).unwrap();
+        let id = v.add_attachment(note, "foto.jpg".into(), b"JPEG").unwrap();
+        v.save().unwrap();
+
+        // Copia del baúl, llevada a otra carpeta sin su carpeta de adjuntos.
+        let other = tempfile::tempdir().unwrap();
+        let copy = other.path().join("copia.vault");
+        v.save_copy(&copy).unwrap();
+        let c = Vault::open(&copy, b"pw").unwrap();
+        assert_eq!(&*c.read_attachment(note, id).unwrap(), b"JPEG");
+        assert_eq!(files_in(&c.attachments_dir()).len(), 1);
+
+        // Nota compartida.
+        let shared = other.path().join("compartida.vault");
+        v.prepare_share(note)
+            .unwrap()
+            .write(&shared, b"otra", fast())
+            .unwrap();
+        let s = Vault::open(&shared, b"otra").unwrap();
+        let n = &s.notes()[0];
+        assert_eq!(n.attachments()[0].name(), "foto.jpg");
+        assert_eq!(&*s.read_attachment(n.id(), id).unwrap(), b"JPEG");
+    }
+
+    #[test]
+    fn attachment_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let note = v.add("t".into(), String::new()).unwrap();
+        let big = vec![0u8; attachment::MAX_ATTACHMENT_BYTES + 1];
+        assert!(matches!(
+            v.add_attachment(note, "grande".into(), &big),
+            Err(Error::AttachmentTooLarge)
+        ));
     }
 
     #[test]

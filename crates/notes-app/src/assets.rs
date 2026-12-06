@@ -16,6 +16,7 @@ icon_assets!(
         Keyboard,
         Lock,
         Monitor,
+        Paperclip,
         Pin,
         PinOff,
         Share2,

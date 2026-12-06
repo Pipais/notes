@@ -4,6 +4,7 @@ mod accessibility;
 mod app;
 mod appearance;
 mod assets;
+mod attachments;
 mod auto_lock;
 mod capture;
 mod clipboard;

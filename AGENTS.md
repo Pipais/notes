@@ -21,25 +21,29 @@ está en `TODO.md`.
 ```
 crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de plataforma.
   src/crypto.rs        Todas las primitivas (Argon2id, XChaCha20-Poly1305, RNG).
-  src/format.rs        Formato binario del archivo (v4; lee de la v1 a la v3): cabecera, límites
+  src/format.rs        Formato binario del archivo (v5; lee de la v1 a la v4): cabecera, límites
                        de Argon2.
-  src/codec.rs         Serialización en claro de ajustes, carpetas y notas (v1 a v4), con
+  src/codec.rs         Serialización en claro de ajustes, carpetas, notas y adjuntos (v1 a v5), con
                        relleno a 4 KiB.
   src/note.rs          `Note`, `Folder` y sus identificadores.
+  src/attachment.rs    Adjuntos: cada uno en su archivo cifrado con su propia clave, en
+                       `<baúl>.adjuntos`.
   src/vault.rs         API pública `Vault`, guardado atómico con `.bak`, cambio de
                        nombre del archivo sin sobrescribir nunca (`move_to`), copias
                        cifradas (`save_copy`), compartir una nota como baúl propio
                        (`share_note`) y comprobar un archivo sin contraseña (`check_file`).
   tests/fixtures/      Baúles reales de versiones anteriores del formato, para comprobar
                        que se siguen abriendo: `v1.vault` (contraseña `prueba-v1`),
-                       `v2.vault` (`prueba-v2`) y `v3.vault` (`prueba-v3`). No los
-                       regeneres.
+                       `v2.vault` (`prueba-v2`), `v3.vault` (`prueba-v3`) y `v4.vault`
+                       (`prueba-v4`). No los regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   macos/               `Info.plist` e icono (1024 px) de `notes.app`.
 scripts/
   empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido.
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
+  src/attachments.rs   Adjuntos en la interfaz: leer archivos, imágenes, tamaños y
+                       guardar una copia sin cifrar.
   src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
   src/auto_lock.rs     Tiempos de autobloqueo que se pueden elegir (el elegido va dentro
                        del baúl, cifrado).
@@ -96,7 +100,7 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
 5. **Cambiar el formato del baúl exige subir `VERSION`** en `format.rs` y mantener la
    lectura de versiones anteriores. Un usuario nunca debe perder un baúl por actualizar.
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
-   anterior (como `v1.vault`, `v2.vault` y `v3.vault`) y un test que lo abra. Los ajustes que
+   anterior (como los de `tests/fixtures/`) y un test que lo abra. Los ajustes que
    afectan a la seguridad (como el autobloqueo) van dentro del baúl, no en archivos
    sin cifrar que otro programa podría editar.
 6. **No debilites las protecciones** (el runtime endurecido de `empaquetar-macos.sh`,
@@ -148,7 +152,11 @@ archivo temporal y bórralo al terminar.
 - La accesibilidad de macOS puede escribir en un campo de solo lectura: `set_readonly`
   no protege datos por sí solo (ver cómo lo trata `on_edit` con la papelera).
 - Para probar la migración de formato, abre una copia de un baúl de `tests/fixtures/`
-  (`v1.vault`, `v2.vault` o `v3.vault`).
+  (`v1.vault` a `v4.vault`).
+- Para probar adjuntos sin diálogos, se pueden añadir a un baúl de prueba con un
+  ejemplo temporal de `notes-core` (`Vault::add_attachment`) antes de abrir la app.
+  Adjuntar con el diálogo, arrastrar desde el Finder y guardar una copia necesitan la
+  ventana delante: pídeselo al usuario y borra después sus archivos de prueba.
 - El bloqueo al suspender o al bloquear la pantalla solo se puede probar de verdad
   haciéndolo: pídeselo al usuario. `pmset -g log` da la hora exacta a la que el Mac
   entró en suspensión, para comprobar que el baúl se bloqueó antes.
