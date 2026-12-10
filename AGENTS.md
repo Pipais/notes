@@ -85,11 +85,14 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/markdown_editor/ Editor Markdown propio en GPUI con Live Preview:
     mod.rs               Fachada pública (`MarkdownEditor`, `MarkdownEditorEvent`).
     buffer.rs            Buffer único UTF-8 en `Zeroizing<String>`, historial reversible
-                         borrable, IME/UTF-16, listas inteligentes y búsqueda `⌘F`.
-    markdown.rs          Clasificación de bloques, estilos en línea y proyección
-                         bidireccional Live Preview.
-    view.rs              Entidad GPUI, `EntityInputHandler`, columna centrada (~740 px)
-                         y renderizado de líneas de altura variable.
+                         borrable, IME/UTF-16, listas/bloques de código inteligentes,
+                         acciones de formato y búsqueda `⌘F`.
+    markdown.rs          Clasificación de bloques (incluidos bloques de código cercados),
+                         estilos en línea, validación de enlaces seguros (`https`/`http`/
+                         `mailto`) y proyección bidireccional Live Preview.
+    view.rs              Entidad GPUI, `EntityInputHandler`, columna centrada (~740 px),
+                         modo «Ver Markdown sin formato», apertura de enlaces con
+                         `⌘+clic`/`Ctrl+clic` y renderizado de líneas de altura variable.
   src/note_search.rs   Buscar en todas las notas (sin mayúsculas ni tildes) y el
                        fragmento de texto de cada resultado.
   src/paths.rs         Ubicación del baúl por sistema operativo.

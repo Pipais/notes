@@ -72,6 +72,8 @@ pub struct NotesApp {
     warnings: Vec<SharedString>,
     /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
     sidebar_collapsed: bool,
+    /// Barra minimalista de formato en la cabecera de la nota (oculta por defecto).
+    format_bar_open: bool,
     /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas).
     collapsed_folders: HashSet<FolderId>,
     /// Carpeta seleccionada en la barra lateral: ahí se crean las notas nuevas. Sin
@@ -117,6 +119,8 @@ struct Unlocked {
     vault: Vault,
     editor: Option<Editor>,
     status: SharedString,
+    /// Aviso temporal en la barra de estado al pasar el ratón sobre un enlace seguro.
+    hovered_link: Option<SharedString>,
     pending_save: Option<Task<()>>,
     /// Si está abierto, el formulario ocupa el panel principal en lugar del editor.
     password_form: Option<PasswordForm>,
@@ -295,6 +299,7 @@ impl NotesApp {
             last_activity: Clock::now(),
             warnings,
             sidebar_collapsed: false,
+            format_bar_open: false,
             collapsed_folders: HashSet::new(),
             selected_folder: None,
             trash_open: false,
@@ -595,6 +600,16 @@ impl NotesApp {
         self.sidebar_collapsed = !self.sidebar_collapsed;
         cx.notify();
     }
+
+    fn toggle_format_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.format_bar_open = !self.format_bar_open;
+        if let Screen::Unlocked(u) = &self.screen
+            && let Some(editor) = &u.editor
+        {
+            editor.doc.update(cx, |d, cx| d.focus(window, cx));
+        }
+        cx.notify();
+    }
     fn render_warnings(&self, theme: &Theme) -> Vec<AnyElement> {
         self.warnings
             .iter()
@@ -880,11 +895,26 @@ impl NotesApp {
                     .window_control_area(WindowControlArea::Drag),
             )
             .when(show_note_menu, |d| {
+                let trashed = u.editor.as_ref().is_some_and(|e| e.trashed);
                 d.child(
                     div()
                         .h_flex()
                         .gap_1()
                         .items_center()
+                        .when(!trashed, |d| {
+                            let label = if self.format_bar_open {
+                                "Ocultar barra de formato"
+                            } else {
+                                "Mostrar barra de formato"
+                            };
+                            d.child(
+                                icon_button("toggle-format-bar", IconName::Type, label)
+                                    .selected(self.format_bar_open)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_format_bar(window, cx)
+                                    })),
+                            )
+                        })
                         .child(match &u.search {
                             Some(search) => self.render_search_bar(u, search, cx),
                             None => icon_button("search", IconName::Search, "Buscar en la nota")
@@ -899,13 +929,21 @@ impl NotesApp {
         let status_bar = div()
             .h_flex()
             .justify_between()
+            .items_center()
+            .gap_3()
             .px_4()
             .py_1()
             .text_xs()
             .text_color(theme.muted_foreground)
             .border_t_1()
             .border_color(theme.border)
-            .child(u.status.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(u.hovered_link.clone().unwrap_or_else(|| u.status.clone())),
+            )
             .child(self.render_auto_lock_status(u.vault.auto_lock_secs(), cx));
 
         let mut main = div()

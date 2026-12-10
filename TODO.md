@@ -35,12 +35,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 
 - **Subcarpetas.** El formato ya guarda la carpeta madre (siempre vacía de momento),
   así que no hace falta otra versión del formato para añadirlas.
-- **Editor propio (fase 2).** El motor propio en GPUI (`markdown_editor/`) ya cubre la
-  hoja única con buffer `Zeroizing`, Live Preview de títulos, negrita/cursiva/tachado/código
-  en línea, listas, casillas clicables, citas, separadores y atajos de formato. Queda para
-  la segunda fase: bloques de código cercados (```` ``` ````), enlaces `[texto](url)`
-  abribles solo con `⌘+clic` / `Ctrl+clic`, barra de formato plegable en la cabecera y
-  opción «Ver Markdown sin formato» en el menú `⋯`.
 
 ## A muy largo plazo
 

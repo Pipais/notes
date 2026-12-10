@@ -11,7 +11,10 @@ use gpui_kit::*;
 use notes_core::Zeroizing;
 
 use super::buffer::Buffer;
-use super::markdown::{InlineStyle, LineKind, ProjectedLine, project_line};
+use super::markdown::{
+    InlineStyle, LineKind, ProjectedLine, classify_document, is_safe_link_url,
+    project_line_with_kind,
+};
 
 /// Ancho máximo de lectura de la columna centrada (estilo Bear / Obsidian).
 const MAX_CONTENT_WIDTH: f32 = 740.0;
@@ -21,10 +24,12 @@ const BOTTOM_PADDING: f32 = 120.0;
 const CARET_BLINK_MS: u64 = 530;
 
 /// Eventos emitidos por el editor hacia `NotesApp`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum MarkdownEditorEvent {
     /// El texto cambió (dispara autoguardado y actualiza la barra lateral).
     Changed,
+    /// El ratón entró en un enlace seguro (`Some(url)`) o salió de él (`None`).
+    HoverLink(Option<String>),
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +60,16 @@ struct LayoutLine {
     checkbox_bounds: Option<Bounds<Pixels>>,
 }
 
+struct CodeBlockRect {
+    /// Coordenada Y superior relativa al inicio del contenido (antes del scroll).
+    content_top: Pixels,
+    /// Coordenada Y inferior relativa al inicio del contenido (antes del scroll).
+    content_bottom: Pixels,
+    /// Etiqueta de idioma opcional (arriba a la derecha) cuando la apertura está inactiva.
+    language_badge: Option<WrappedLine>,
+    badge_line_height: Pixels,
+}
+
 #[derive(Default)]
 struct EditorLayout {
     bounds: Bounds<Pixels>,
@@ -63,11 +78,13 @@ struct EditorLayout {
     total_height: Pixels,
     scroll_y: Pixels,
     lines: Vec<LayoutLine>,
+    code_blocks: Vec<CodeBlockRect>,
 }
 
 impl EditorLayout {
     fn clear(&mut self) {
         self.lines.clear();
+        self.code_blocks.clear();
         self.total_height = px(0.);
     }
 
@@ -140,12 +157,35 @@ impl EditorLayout {
             .find(|l| l.checkbox_bounds.is_some_and(|b| b.contains(&pos)))
             .map(|l| l.line_ix)
     }
+
+    /// URL del enlace seguro situado exactamente bajo `pos`, si hay alguno.
+    fn link_at(&self, pos: Point<Pixels>) -> Option<&str> {
+        if !self.bounds.contains(&pos) {
+            return None;
+        }
+        let rel_y = pos.y - self.bounds.origin.y + self.scroll_y;
+        let line = self
+            .lines
+            .iter()
+            .find(|l| rel_y >= l.content_y && rel_y < l.content_y + l.text_height)?;
+        if line.projected.links.is_empty() || pos.x < line.text_x {
+            return None;
+        }
+        let wrapped = line.wrapped.as_ref()?;
+        let local = point(pos.x - line.text_x, rel_y - line.content_y);
+        let disp_idx = wrapped
+            .index_for_position(local, line.metrics.line_height)
+            .ok()?;
+        line.projected.link_at_display(disp_idx)
+    }
 }
 
 /// Editor Markdown propio con buffer `Zeroizing`, Live Preview e IME nativo.
 pub struct MarkdownEditor {
     buffer: Buffer,
     readonly: bool,
+    /// Modo «Ver Markdown sin formato»: muestra todas las líneas con su sintaxis visible.
+    raw_mode: bool,
     focus_handle: FocusHandle,
     scroll_y: Pixels,
     /// Pedir que el siguiente `prepaint` desplace el scroll para enseñar el cursor.
@@ -153,6 +193,8 @@ pub struct MarkdownEditor {
     /// Columna horizontal preferida al pulsar ↑ / ↓.
     goal_x: Option<Pixels>,
     dragging: bool,
+    hovered_link: Option<String>,
+    primary_mod_held: bool,
     caret_visible: bool,
     blink_epoch: usize,
     _blink_task: Option<Task<()>>,
@@ -185,11 +227,14 @@ impl MarkdownEditor {
         Self {
             buffer,
             readonly,
+            raw_mode: false,
             focus_handle: cx.focus_handle(),
             scroll_y: px(0.),
             reveal_caret: false,
             goal_x: None,
             dragging: false,
+            hovered_link: None,
+            primary_mod_held: false,
             caret_visible: true,
             blink_epoch: 0,
             _blink_task: None,
@@ -216,6 +261,88 @@ impl MarkdownEditor {
 
     pub fn selected_text(&self) -> Zeroizing<String> {
         self.buffer.selected_text()
+    }
+
+    pub fn raw_mode(&self) -> bool {
+        self.raw_mode
+    }
+
+    pub fn set_raw_mode(&mut self, raw: bool, cx: &mut Context<Self>) {
+        if self.raw_mode != raw {
+            self.raw_mode = raw;
+            self.clear_hovered_link(cx);
+            cx.notify();
+        }
+    }
+
+    // ---------- Formato desde la barra plegable ----------
+
+    fn apply_format(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Buffer) -> bool,
+    ) {
+        if self.readonly {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        if f(&mut self.buffer) {
+            self.mark_edited(window, cx);
+        } else {
+            self.reset_blink(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_heading(&mut self, level: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, |b| b.toggle_heading(level));
+    }
+
+    pub fn toggle_bold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, |b| b.toggle_wrap("**", "**"));
+    }
+
+    pub fn toggle_italic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, |b| b.toggle_wrap("*", "*"));
+    }
+
+    pub fn toggle_strike(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, |b| b.toggle_wrap("~~", "~~"));
+    }
+
+    pub fn toggle_inline_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, |b| b.toggle_wrap("`", "`"));
+    }
+
+    pub fn toggle_bullet_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, Buffer::toggle_bullet_list);
+    }
+
+    pub fn toggle_ordered_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, Buffer::toggle_ordered_list);
+    }
+
+    pub fn toggle_task_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, Buffer::toggle_task_list);
+    }
+
+    pub fn toggle_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, Buffer::toggle_quote);
+    }
+
+    pub fn insert_code_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, Buffer::insert_code_block);
+    }
+
+    pub fn insert_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_format(window, cx, Buffer::insert_link);
+    }
+
+    fn clear_hovered_link(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_link.take().is_some() {
+            cx.emit(MarkdownEditorEvent::HoverLink(None));
+        }
     }
 
     // ---------- Búsqueda en la nota (⌘F) ----------
@@ -665,6 +792,23 @@ impl MarkdownEditor {
         window.focus(&self.focus_handle, cx);
         self.buffer.set_marked_range(None);
 
+        // ⌘+clic (macOS) o Ctrl+clic (Linux/Windows) sobre un enlace seguro: abrir en el
+        // navegador por defecto (funciona también en notas de la papelera y en modo sin formato).
+        if primary_link_modifier(ev.modifiers) && ev.click_count == 1 {
+            let hit_url = self
+                .layout
+                .borrow()
+                .link_at(ev.position)
+                .map(str::to_string);
+            if let Some(url) = hit_url
+                && is_safe_link_url(&url)
+            {
+                cx.open_url(&url);
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         // Clic sobre una casilla `- [ ]` / `- [x]`: alternar tarea.
         if !self.readonly && ev.click_count == 1 {
             let hit_checkbox = self.layout.borrow().checkbox_line_at(ev.position);
@@ -703,9 +847,26 @@ impl MarkdownEditor {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let primary_held = primary_link_modifier(ev.modifiers);
+        let mod_changed = self.primary_mod_held != primary_held;
+        self.primary_mod_held = primary_held;
+
         if !self.dragging {
+            let hit_url = self
+                .layout
+                .borrow()
+                .link_at(ev.position)
+                .map(str::to_string);
+            if hit_url != self.hovered_link {
+                self.hovered_link = hit_url.clone();
+                cx.emit(MarkdownEditorEvent::HoverLink(hit_url));
+                cx.notify();
+            } else if mod_changed && self.hovered_link.is_some() {
+                cx.notify();
+            }
             return;
         }
+        self.clear_hovered_link(cx);
         if ev.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
             return;
@@ -714,6 +875,28 @@ impl MarkdownEditor {
         if offset != self.buffer.head() {
             self.buffer.set_selection(self.buffer.anchor(), offset);
             self.mark_selection_moved(true, window, cx);
+        }
+    }
+
+    fn on_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !*hovered && self.hovered_link.is_some() {
+            self.clear_hovered_link(cx);
+            cx.notify();
+        }
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let primary_held = primary_link_modifier(ev.modifiers);
+        if self.primary_mod_held != primary_held {
+            self.primary_mod_held = primary_held;
+            if self.hovered_link.is_some() {
+                cx.notify();
+            }
         }
     }
 
@@ -733,6 +916,7 @@ impl MarkdownEditor {
         if next != self.scroll_y {
             self.scroll_y = next;
             self.reveal_caret = false;
+            self.clear_hovered_link(cx);
             cx.notify();
         }
     }
@@ -874,16 +1058,24 @@ impl Render for MarkdownEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let layout_cell = self.layout.clone();
+        let link_cursor = self.hovered_link.is_some() && self.primary_mod_held;
 
-        div()
+        let root = div()
             .id("markdown-editor")
             .relative()
             .size_full()
-            .overflow_hidden()
-            .cursor_text()
-            .track_focus(&self.focus_handle)
+            .overflow_hidden();
+        let root = if link_cursor {
+            root.cursor_pointer()
+        } else {
+            root.cursor_text()
+        };
+
+        root.track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_backspace_action))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_hover(cx.listener(Self::on_hover))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -898,6 +1090,14 @@ impl Render for MarkdownEditor {
                 )
                 .size_full(),
             )
+    }
+}
+
+fn primary_link_modifier(m: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform && !m.control && !m.alt
+    } else {
+        m.control && !m.platform && !m.alt
     }
 }
 
@@ -987,6 +1187,36 @@ fn metrics_for(kind: &LineKind, active: bool) -> LineMetrics {
             margin_bottom: px(6.),
             gutter_left: px(0.),
         },
+        LineKind::CodeFenceOpen { language } => LineMetrics {
+            font_size: px(13.5),
+            line_height: if active {
+                px(22.)
+            } else if language.is_empty() {
+                px(8.)
+            } else {
+                px(20.)
+            },
+            weight: FontWeight::NORMAL,
+            margin_top: px(8.),
+            margin_bottom: px(0.),
+            gutter_left: px(14.),
+        },
+        LineKind::CodeLine => LineMetrics {
+            font_size: px(13.5),
+            line_height: px(21.),
+            weight: FontWeight::NORMAL,
+            margin_top: px(0.),
+            margin_bottom: px(0.),
+            gutter_left: px(14.),
+        },
+        LineKind::CodeFenceClose => LineMetrics {
+            font_size: px(13.5),
+            line_height: if active { px(22.) } else { px(8.) },
+            weight: FontWeight::NORMAL,
+            margin_top: px(0.),
+            margin_bottom: px(8.),
+            gutter_left: px(14.),
+        },
         LineKind::Paragraph => LineMetrics {
             font_size: px(15.),
             line_height: px(24.),
@@ -1016,6 +1246,7 @@ fn prepaint_editor(
         head,
         marked,
         readonly,
+        raw_mode,
         focused,
         mut scroll_y,
         reveal_caret,
@@ -1028,30 +1259,44 @@ fn prepaint_editor(
             editor.buffer.head(),
             editor.buffer.marked_range(),
             editor.readonly,
+            editor.raw_mode,
             editor.focus_handle.is_focused(window),
             editor.scroll_y,
             editor.reveal_caret,
         )
     };
 
+    let raw_lines: Vec<&str> = line_ranges
+        .iter()
+        .map(|r| &text_snapshot[r.clone()])
+        .collect();
+    let kinds = classify_document(&raw_lines);
+
     let avail_w = (bounds.size.width - px(HORIZONTAL_PADDING * 2.)).max(px(120.));
     let content_width = avail_w.min(px(MAX_CONTENT_WIDTH));
     let content_left = bounds.origin.x + (bounds.size.width - content_width) / 2.;
 
     let mut lines = Vec::with_capacity(line_ranges.len());
+    let mut code_blocks: Vec<CodeBlockRect> = Vec::new();
+    let mut open_code_block: Option<(Pixels, Pixels, Option<WrappedLine>, Pixels)> = None;
     let mut y = px(TOP_PADDING);
 
-    for (line_ix, raw_range) in line_ranges.into_iter().enumerate() {
+    for (line_ix, (raw_range, kind)) in line_ranges.into_iter().zip(kinds).enumerate() {
         let raw = &text_snapshot[raw_range.clone()];
-        let active =
-            !readonly && focused && sel.start <= raw_range.end && sel.end >= raw_range.start;
+        let active = raw_mode
+            || (!readonly && focused && sel.start <= raw_range.end && sel.end >= raw_range.start);
 
-        let projected = project_line(line_ix, raw, active);
+        let projected = project_line_with_kind(kind, raw, active);
         let metrics = metrics_for(&projected.kind, active);
         y += metrics.margin_top;
 
         let text_x = content_left + metrics.gutter_left;
-        let wrap_width = (content_width - metrics.gutter_left).max(px(60.));
+        let gutter_right = if projected.kind.is_code_block() {
+            px(14.)
+        } else {
+            px(0.)
+        };
+        let wrap_width = (content_width - metrics.gutter_left - gutter_right).max(px(60.));
 
         let wrapped = if projected.display_text.is_empty() {
             None
@@ -1108,6 +1353,70 @@ fn prepaint_editor(
             .as_ref()
             .map_or(metrics.line_height, |w| w.size(metrics.line_height).height);
 
+        // Agrupar bloques de código cercados contiguos en una única tarjeta redondeada.
+        match &projected.kind {
+            LineKind::CodeFenceOpen { language } => {
+                if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
+                    code_blocks.push(CodeBlockRect {
+                        content_top: top,
+                        content_bottom: bottom,
+                        language_badge: badge,
+                        badge_line_height: badge_lh,
+                    });
+                }
+                let badge = if !active && !language.is_empty() {
+                    let run = TextRun {
+                        len: language.len(),
+                        font: Font {
+                            family: mono_font_family.clone(),
+                            weight: FontWeight::MEDIUM,
+                            ..Default::default()
+                        },
+                        color: theme.muted_foreground.opacity(0.8),
+                        ..Default::default()
+                    };
+                    window
+                        .text_system()
+                        .shape_text(language.clone().into(), px(11.5), &[run], None, None)
+                        .ok()
+                        .and_then(|mut v| v.pop())
+                } else {
+                    None
+                };
+                open_code_block = Some((
+                    y - px(4.),
+                    y + text_height + px(4.),
+                    badge,
+                    metrics.line_height,
+                ));
+            }
+            LineKind::CodeLine => {
+                if let Some(block) = &mut open_code_block {
+                    block.1 = y + text_height + px(4.);
+                }
+            }
+            LineKind::CodeFenceClose => {
+                if let Some((top, _, badge, badge_lh)) = open_code_block.take() {
+                    code_blocks.push(CodeBlockRect {
+                        content_top: top,
+                        content_bottom: y + text_height + px(4.),
+                        language_badge: badge,
+                        badge_line_height: badge_lh,
+                    });
+                }
+            }
+            _ => {
+                if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
+                    code_blocks.push(CodeBlockRect {
+                        content_top: top,
+                        content_bottom: bottom,
+                        language_badge: badge,
+                        badge_line_height: badge_lh,
+                    });
+                }
+            }
+        }
+
         lines.push(LayoutLine {
             line_ix,
             raw_range,
@@ -1124,6 +1433,15 @@ fn prepaint_editor(
         y += text_height + metrics.margin_bottom;
     }
 
+    if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
+        code_blocks.push(CodeBlockRect {
+            content_top: top,
+            content_bottom: bottom + px(4.),
+            language_badge: badge,
+            badge_line_height: badge_lh,
+        });
+    }
+
     let total_height = y + px(BOTTOM_PADDING);
     let max_scroll = (total_height - bounds.size.height).max(px(0.));
     scroll_y = scroll_y.clamp(px(0.), max_scroll);
@@ -1137,6 +1455,7 @@ fn prepaint_editor(
         layout.total_height = total_height;
         layout.scroll_y = scroll_y;
         layout.lines = lines;
+        layout.code_blocks = code_blocks;
 
         if reveal_caret && let Some((caret_pt, caret_h)) = layout.caret_rect(head) {
             let margin = px(32.);
@@ -1240,7 +1559,7 @@ fn build_text_runs(
         } else {
             theme.foreground
         };
-        let background_color = if style.code && !style.syntax {
+        let background_color = if style.code && !style.syntax && !projected.kind.is_code_block() {
             Some(code_bg)
         } else {
             None
@@ -1334,6 +1653,42 @@ fn paint_editor(
     let active_match_color = theme.warning.opacity(0.68);
 
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        // 0) Fondos de bloques de código cercados (` ``` `): una única tarjeta por bloque.
+        for block in &layout.code_blocks {
+            let block_top = bounds.origin.y + block.content_top - scroll_y;
+            let block_bottom = bounds.origin.y + block.content_bottom - scroll_y;
+            if block_bottom < vis_top || block_top > vis_bottom {
+                continue;
+            }
+            let card = Bounds::new(
+                point(layout.content_left, block_top),
+                size(
+                    layout.content_width,
+                    (block_bottom - block_top).max(px(20.)),
+                ),
+            );
+            window.paint_quad(PaintQuad {
+                bounds: card,
+                corner_radii: Corners::all(px(8.)),
+                background: theme.muted.into(),
+                border_widths: Edges::all(px(1.)),
+                border_color: theme.border,
+                border_style: BorderStyle::Solid,
+            });
+            if let Some(badge) = &block.language_badge {
+                let bx = (layout.content_left + layout.content_width - px(12.) - badge.width())
+                    .max(layout.content_left + px(14.));
+                let _ = badge.paint(
+                    point(bx, block_top + px(4.)),
+                    block.badge_line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
+
         for line in &layout.lines {
             let line_top = bounds.origin.y + line.content_y - scroll_y;
             let line_bottom = line_top + line.text_height;

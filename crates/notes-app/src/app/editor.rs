@@ -65,6 +65,7 @@ impl NotesApp {
             window,
             |this, _, ev: &MarkdownEditorEvent, window, cx| match ev {
                 MarkdownEditorEvent::Changed => this.on_edit(window, cx),
+                MarkdownEditorEvent::HoverLink(url) => this.set_hovered_link(url.as_deref(), cx),
             },
         )];
 
@@ -72,6 +73,7 @@ impl NotesApp {
             return;
         };
         let images = load_images(&u.vault, id);
+        u.hovered_link = None;
         u.editor = Some(Editor {
             id,
             trashed,
@@ -294,12 +296,46 @@ impl NotesApp {
         ok
     }
 
+    fn set_hovered_link(&mut self, url: Option<&str>, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let next = url.map(|url| {
+            let mod_key = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            SharedString::from(format!("{mod_key}+clic para abrir {url}"))
+        });
+        if u.hovered_link != next {
+            u.hovered_link = next;
+            cx.notify();
+        }
+    }
+
+    fn toggle_raw_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if let Some(editor) = &u.editor {
+            let next = !editor.doc.read(cx).raw_mode();
+            editor.doc.update(cx, |d, cx| {
+                d.set_raw_mode(next, cx);
+                d.focus(window, cx);
+            });
+            u.hovered_link = None;
+        }
+        cx.notify();
+    }
+
     /// Abre la nota más reciente que no está en la papelera, o ninguna.
     pub(super) fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
         u.editor = None;
+        u.hovered_link = None;
         u.pending_save = None;
         match first_note(&u.vault) {
             Some(id) => self.open_note(id, window, cx),
@@ -463,6 +499,7 @@ impl NotesApp {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
         let trashed = u.editor.as_ref().is_some_and(|e| e.trashed);
+        let raw_mode = u.editor.as_ref().is_some_and(|e| e.doc.read(cx).raw_mode());
         let open_note = u.editor.as_ref().and_then(|e| u.vault.get(e.id));
         let current = open_note.and_then(|n| n.folder());
         let pinned = open_note.is_some_and(|n| n.pinned());
@@ -482,6 +519,13 @@ impl NotesApp {
                 };
                 if trashed {
                     return menu
+                        .item(
+                            PopupMenuItem::new("Ver Markdown sin formato")
+                                .icon(Icon::new(IconName::FileCode))
+                                .checked(raw_mode)
+                                .on_click(on(Self::toggle_raw_mode)),
+                        )
+                        .separator()
                         .item(
                             PopupMenuItem::new("Restaurar")
                                 .icon(Icon::new(IconName::Undo2))
@@ -505,6 +549,12 @@ impl NotesApp {
                             .icon(Icon::new(IconName::Pin))
                             .on_click(on(Self::toggle_pin_current))
                     })
+                    .item(
+                        PopupMenuItem::new("Ver Markdown sin formato")
+                            .icon(Icon::new(IconName::FileCode))
+                            .checked(raw_mode)
+                            .on_click(on(Self::toggle_raw_mode)),
+                    )
                     .item(
                         PopupMenuItem::new("Adjuntar archivo…")
                             .icon(Icon::new(IconName::Paperclip))
@@ -549,7 +599,7 @@ impl NotesApp {
                         },
                     );
                 }
-                menu.item(
+                menu.separator().item(
                     PopupMenuItem::new("Eliminar nota")
                         .icon(trash_icon())
                         .danger()
@@ -558,6 +608,154 @@ impl NotesApp {
             })
             .into_any_element()
     }
+
+    /// Barra minimalista plegable con botones de formato Markdown (oculta por defecto).
+    fn render_format_bar(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let doc = editor.doc.clone();
+        let mac = cfg!(target_os = "macos");
+
+        let btn = |id: &'static str,
+                   icon: IconName,
+                   label: &'static str,
+                   action: fn(&mut MarkdownEditor, &mut Window, &mut Context<MarkdownEditor>)| {
+            let doc = doc.clone();
+            Button::new(id)
+                .tab_stop(false)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(label)
+                .accessibility_label(label)
+                .on_click(move |_, window, cx| {
+                    doc.update(cx, |d, cx| action(d, window, cx));
+                })
+        };
+
+        let heading_btn = |id: &'static str, icon: IconName, label: &'static str, level: u8| {
+            let doc = doc.clone();
+            Button::new(id)
+                .tab_stop(false)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(label)
+                .accessibility_label(label)
+                .on_click(move |_, window, cx| {
+                    doc.update(cx, |d, cx| d.toggle_heading(level, window, cx));
+                })
+        };
+
+        let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border);
+
+        div()
+            .w_full()
+            .px_8()
+            .pb_1()
+            .child(
+                div()
+                    .max_w(px(740.))
+                    .w_full()
+                    .mx_auto()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_0p5()
+                    .px_1p5()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(heading_btn("fmt-h1", IconName::Heading1, "Encabezado 1", 1))
+                    .child(heading_btn("fmt-h2", IconName::Heading2, "Encabezado 2", 2))
+                    .child(heading_btn("fmt-h3", IconName::Heading3, "Encabezado 3", 3))
+                    .child(sep())
+                    .child(btn(
+                        "fmt-bold",
+                        IconName::Bold,
+                        if mac {
+                            "Negrita (⌘B)"
+                        } else {
+                            "Negrita (Ctrl+Mayús+B)"
+                        },
+                        MarkdownEditor::toggle_bold,
+                    ))
+                    .child(btn(
+                        "fmt-italic",
+                        IconName::Italic,
+                        if mac {
+                            "Cursiva (⌘I)"
+                        } else {
+                            "Cursiva (Ctrl+I)"
+                        },
+                        MarkdownEditor::toggle_italic,
+                    ))
+                    .child(btn(
+                        "fmt-strike",
+                        IconName::Strikethrough,
+                        if mac {
+                            "Tachado (⇧⌘X)"
+                        } else {
+                            "Tachado (Ctrl+Mayús+X)"
+                        },
+                        MarkdownEditor::toggle_strike,
+                    ))
+                    .child(btn(
+                        "fmt-code",
+                        IconName::Code,
+                        if mac {
+                            "Código en línea (⌘E)"
+                        } else {
+                            "Código en línea (Ctrl+E)"
+                        },
+                        MarkdownEditor::toggle_inline_code,
+                    ))
+                    .child(sep())
+                    .child(btn(
+                        "fmt-bullet",
+                        IconName::List,
+                        "Lista con viñetas",
+                        MarkdownEditor::toggle_bullet_list,
+                    ))
+                    .child(btn(
+                        "fmt-ordered",
+                        IconName::ListOrdered,
+                        "Lista numerada",
+                        MarkdownEditor::toggle_ordered_list,
+                    ))
+                    .child(btn(
+                        "fmt-task",
+                        IconName::ListChecks,
+                        "Lista de tareas",
+                        MarkdownEditor::toggle_task_list,
+                    ))
+                    .child(btn(
+                        "fmt-quote",
+                        IconName::Quote,
+                        "Cita",
+                        MarkdownEditor::toggle_quote,
+                    ))
+                    .child(btn(
+                        "fmt-codeblock",
+                        IconName::SquareCode,
+                        "Bloque de código",
+                        MarkdownEditor::insert_code_block,
+                    ))
+                    .child(btn(
+                        "fmt-link",
+                        IconName::Link,
+                        if mac {
+                            "Enlace (⌘K)"
+                        } else {
+                            "Enlace (Ctrl+K)"
+                        },
+                        MarkdownEditor::insert_link,
+                    )),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_editor(&self, u: &Unlocked, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         match &u.editor {
@@ -595,6 +793,9 @@ impl NotesApp {
                                         })),
                                 ),
                         )
+                    })
+                    .when(self.format_bar_open && !editor.trashed, |d| {
+                        d.child(self.render_format_bar(editor, cx))
                     })
                     .child(
                         div()
