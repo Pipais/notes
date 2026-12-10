@@ -1,5 +1,5 @@
-`notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel) y Debian 13 (Trixie,
-`amd64` y `arm64`).
+`notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel) y, como versión
+preliminar, Debian 13 (Trixie, `amd64` y `arm64`).
 
 ## macOS
 
@@ -20,8 +20,11 @@ De momento solo se ha probado en macOS 27 con Apple Silicon.
 
 ## Debian 13 (Trixie)
 
-Requiere una sesión Wayland (GNOME o KDE Plasma) para las protecciones de pantalla y
-teclado; en X11 funciona con aviso y sin esas protecciones.
+**Versión preliminar.** En Debian 13, GNOME y KDE Plasma dejan que cualquier programa de
+tu usuario registre lo que tecleas (contraseña incluida) y maneje la app, y GNOME, que
+grabe la pantalla: `notes` no puede impedirlo y lo avisa con una franja amarilla. Lee
+antes qué protege en Linux:
+https://github.com/Pipais/notes#en-debian-13-linux-versión-preliminar
 
 1. Descarga el paquete de tu arquitectura:
    - `amd64` (x86_64): `@DEB_AMD64@`

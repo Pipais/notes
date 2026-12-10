@@ -5,9 +5,10 @@
 //!   `kCGEventSourceUnixProcessID` no sea 0 (hardware) ni el propio proceso, solo mientras
 //!   el baúl está abierto (en la pantalla de bloqueo se permiten para los gestores de
 //!   contraseñas).
-//! - Linux en Wayland: el compositor impide por diseño que otros clientes inyecten teclas o
-//!   clics en nuestra ventana (salvo permiso interactivo de escritorio remoto o acceso al
-//!   dispositivo de entrada).
+//! - Linux en Wayland: los clientes Wayland no pueden inyectar eventos, pero GNOME 48 y KDE
+//!   Plasma 6.3 dejan a cualquier programa de la sesión hacerlo por D-Bus sin pedir permiso
+//!   (`org.gnome.Mutter.RemoteDesktop`, `org.kde.KWin.EIS.RemoteDesktop`), y la ventana no
+//!   puede distinguir esos eventos de los reales. El aviso de Linux lo da `secure_input.rs`.
 //! - Linux en X11 o XWayland: cualquier cliente puede inyectar teclas y clics; la app
 //!   muestra un aviso recomendando Wayland.
 //!
@@ -52,6 +53,7 @@ pub fn take_ignored() -> usize {
 fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<&'static str> {
     use crate::capture::LinuxDisplay;
     match display {
+        // Sin aviso propio: el de `secure_input::linux_warning` ya dice que pueden manejarla.
         LinuxDisplay::Wayland => None,
         LinuxDisplay::X11 => {
             Some("En X11 otros programas pueden pulsar y teclear en la app; usa Wayland")

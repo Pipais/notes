@@ -2,9 +2,10 @@
 //!
 //! - macOS: `NSWindow.sharingType = .none`.
 //! - Windows 10 2004+: `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`.
-//! - Linux: en Wayland el compositor aísla las capturas por diseño (salvo permiso
-//!   interactivo del usuario por portal); en X11 o XWayland cualquier programa puede
-//!   capturar la pantalla y la app lo avisa.
+//! - Linux: en Wayland los clientes Wayland no pueden capturar la pantalla, pero GNOME 48
+//!   deja grabarla a cualquier programa de la sesión por `org.gnome.Mutter.ScreenCast`, sin
+//!   diálogo (solo con el indicador naranja), y no hay forma de excluir una ventana; en X11
+//!   o XWayland cualquier programa puede capturar la pantalla y la app lo avisa.
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -12,7 +13,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinuxDisplay {
-    /// Sesión Wayland nativa: el compositor aísla pantalla, teclado y entrada sintética.
+    /// Sesión Wayland nativa: los clientes Wayland quedan aislados, pero GNOME y KDE abren
+    /// pantalla, teclado y entrada sintética por D-Bus (ver `secure_input.rs`).
     Wayland,
     /// Sesión X11 nativa: sin aislamiento de pantalla, teclado ni entrada sintética.
     X11,

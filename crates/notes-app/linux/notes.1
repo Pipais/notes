@@ -9,12 +9,13 @@ es una aplicación de escritorio de notas cifradas pensada para que un programa
 con acceso a la máquina del usuario (como un agente de IA) no pueda leer las
 notas, ni siquiera mientras están abiertas.
 .PP
-En Debian 13 con Wayland, el compositor aísla la pantalla, la entrada de
-teclado y los eventos sintéticos, mientras que la aplicación protege su memoria
+En Linux es una versión preliminar. La aplicación protege su memoria
 (\fBPR_SET_DUMPABLE=0\fR y \fBRLIMIT_CORE=0\fR), borra automáticamente el
-portapapeles tras un minuto y bloquea el baúl al suspender o bloquear la sesión.
-En sesiones X11 esas protecciones de pantalla y teclado no existen y la
-aplicación muestra un aviso.
+portapapeles tras un minuto y bloquea el baúl al suspender o bloquear la sesión,
+pero no puede proteger la pantalla ni el teclado: en Debian 13, GNOME y KDE
+Plasma dejan que cualquier programa del usuario registre lo que se teclea
+(contraseña incluida) y maneje la aplicación, y GNOME, que grabe la pantalla.
+En X11 ocurre lo mismo. La aplicación lo avisa con una franja amarilla.
 .SH ENTORNO
 .TP
 .B NOTES_VAULT

@@ -4,8 +4,12 @@
 //! - macOS: activa `EnableSecureEventInput` de Carbon cuando la ventana tiene el foco y la
 //!   desactiva al perderlo (dejarla puesta en segundo plano estropearía en todo el sistema
 //!   las apps que escuchan el teclado). No cubre root ni controladores del sistema.
-//! - Linux en Wayland: el compositor entrega las teclas solo a la ventana con foco por
-//!   diseño (salvo pertenecer al grupo `input` o conceder permisos de portal).
+//! - Linux en Wayland: no hay forma de protegerlo. GNOME 48 y KDE Plasma 6.3 (Debian 13)
+//!   entregan todas las teclas por `org.freedesktop.a11y.KeyboardMonitor` a quien tenga el
+//!   nombre de D-Bus del lector de pantalla (`org.gnome.Orca.KeyboardMonitor`), y cualquier
+//!   programa de la sesión puede quedárselo un momento; además dejan inyectar teclas y
+//!   clics sin permiso (escritorio remoto de Mutter, EIS de KWin). La app lo avisa siempre
+//!   (ver `docs/seguridad.md`, apartado 15).
 //! - Linux en X11 o XWayland: cualquier cliente X11 puede escuchar todas las teclas; la app
 //!   muestra un aviso recomendando Wayland.
 
@@ -42,7 +46,14 @@ impl Drop for SecureInput {
 fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<&'static str> {
     use crate::capture::LinuxDisplay;
     match display {
-        LinuxDisplay::Wayland => None,
+        // Comprobado atacando GNOME 48 y KDE Plasma 6.3: un programa cualquiera escuchó las
+        // teclas y manejó la app (y en GNOME empezó a grabar la pantalla). Un solo aviso
+        // cubre todo.
+        LinuxDisplay::Wayland => Some(
+            "Linux (versión preliminar): cualquier programa de tu usuario puede registrar lo \
+             que tecleas, contraseña incluida, manejar la app y, en GNOME, grabar la pantalla. \
+             No abras el baúl con programas en marcha en los que no confíes",
+        ),
         LinuxDisplay::X11 => {
             Some("En X11 otros programas pueden registrar lo que tecleas; usa Wayland")
         }
@@ -170,7 +181,11 @@ mod tests {
 
     #[test]
     fn linux_secure_input_warnings_match_backend() {
-        assert!(linux_warning(LinuxDisplay::Wayland).is_none());
+        assert!(
+            linux_warning(LinuxDisplay::Wayland)
+                .unwrap()
+                .contains("contraseña incluida")
+        );
         assert!(
             linux_warning(LinuxDisplay::X11)
                 .unwrap()

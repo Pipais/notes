@@ -73,9 +73,10 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/shortcuts.rs     Atajos de teclado (`⌘` en macOS, `Ctrl` en Linux/Windows) y el
                        archivo `atajos` donde se guardan.
   src/secure_input.rs  Entrada segura mientras la ventana está delante en macOS; en Linux
-                       confía en Wayland y avisa en X11/XWayland.
+                       no hay protección posible y avisa siempre (GNOME y KDE dejan
+                       escuchar el teclado y manejar la app).
   src/synthetic_input.rs  En macOS ignora teclas y clics sintéticos con el baúl abierto;
-                       en Linux confía en Wayland y avisa en X11/XWayland.
+                       en Linux no puede distinguirlos (avisa `secure_input.rs`).
   src/trash.rs         Mandar un baúl eliminado a la Papelera (macOS y FreeDesktop Trash
                        v1.0 en Linux).
   src/system_lock.rs   Bloquear al suspender, bloquear la pantalla o cambiar de usuario
@@ -273,11 +274,13 @@ archivo temporal y bórralo al terminar.
 - En macOS, con el baúl abierto no funciona nada que teclee o pulse por el usuario
   (gestores de contraseñas, expansores de texto, Control Universal, control remoto). Un
   teclado o ratón virtual instalado como extensión del sistema sí pasa el filtro.
-- En Linux (Debian 13), las protecciones de pantalla, teclado y entrada sintética dependen
-  del aislamiento de **Wayland** (no existen en X11/XWayland, ni si el usuario está en el
-  grupo `input` o dio permiso persistente de portal); además no hay equivalente al runtime
-  endurecido de macOS frente a cambios en `$HOME` (`LD_PRELOAD`, `.desktop`, proxy en
-  `WAYLAND_DISPLAY`) ni protección contra swap sin cifrar.
+- En Linux (Debian 13, versión preliminar) no hay protección de pantalla, teclado ni
+  entrada sintética: GNOME 48 y KDE Plasma 6.3 dejan a cualquier programa de la sesión
+  escuchar las teclas (tomando el nombre de D-Bus `org.gnome.Orca.KeyboardMonitor`) e
+  inyectar eventos, y GNOME, grabar la pantalla (ver `docs/seguridad.md`, apartado 15).
+  Tampoco en X11/XWayland. Además no hay equivalente al runtime endurecido de macOS
+  frente a cambios en `$HOME` (`LD_PRELOAD`, `.desktop`, proxy en `WAYLAND_DISPLAY`) ni
+  protección contra swap sin cifrar.
 - En Windows todavía no están implementados el portapapeles protegido, el bloqueo al
   suspender ni la protección de memoria/entrada; fuera de macOS y Linux, copiar desde la
   app no hace nada.

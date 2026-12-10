@@ -1,12 +1,13 @@
 # notes
 
-Notas cifradas para macOS y Debian 13 que un agente de IA no puede leer, ni siquiera
-mientras las tienes abiertas delante.
+Notas cifradas para macOS que un agente de IA no puede leer, ni siquiera mientras las
+tienes abiertas delante.
 
-> Estado: en desarrollo (primera versión publicada:
-> [0.1.0](https://github.com/Pipais/notes/releases/latest)). Disponible para **macOS**
-> (12+, Apple Silicon e Intel) y **Debian 13 (Trixie)** (`amd64` y `arm64`, recomendado
-> sobre Wayland).
+> Estado: en desarrollo ([última versión](https://github.com/Pipais/notes/releases/latest)).
+> Disponible para **macOS** (12+, Apple Silicon e Intel) y, como **versión preliminar**,
+> para **Debian 13 (Trixie)** (`amd64` y `arm64`): en Linux, el escritorio deja que otros
+> programas registren lo que tecleas y manejen la app, y `notes` no puede impedirlo (ver
+> [En Debian 13](#en-debian-13-linux-versión-preliminar)).
 
 ## ¿Por qué no otra app?
 
@@ -15,8 +16,8 @@ el disco. Pero en cuanto las abres, cualquier programa con permiso de grabación
 pantalla o de accesibilidad, justo los que piden los agentes que controlan tu
 ordenador, puede hacer una captura, leer el texto de la ventana o pulsar ⌘A ⌘C por ti.
 
-`notes` está hecha para ese momento: con la nota abierta, la ventana no sale en las
-capturas, no publica su texto, ignora las teclas y los clics que no vienen de tu
+`notes` está hecha para ese momento: en macOS, con la nota abierta, la ventana no sale
+en las capturas, no publica su texto, ignora las teclas y los clics que no vienen de tu
 teclado y tu ratón, y lo que copias se borra del portapapeles al minuto.
 
 ![notes con el baúl abierto: carpetas y notas a la izquierda, una nota con adjuntos a la derecha](docs/captura.png)
@@ -45,28 +46,41 @@ pensada para que, aun así, no pueda leer tus notas.
 | instala un teclado o ratón virtual como extensión del sistema | **Sí**: llega como si fuera real. Exige que lo apruebes al instalarlo. |
 | tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. |
 
-### En Debian 13 (Linux): Wayland frente a X11
+### En Debian 13 (Linux): versión preliminar
 
-En Debian 13 sobre **Wayland** (GNOME o KDE Plasma) las protecciones se acercan a las de
-macOS, pero con límites propios de Linux. En **X11** (o XWayland) no existe protección
-real de pantalla ni de teclado y la app lo avisa con una franja amarilla.
+En Debian 13, `notes` protege el baúl en el disco y la memoria de la app igual que en
+macOS, pero **con el baúl abierto no puede proteger lo que tecleas ni la ventana**. Se
+comprobó atacando GNOME 48 y KDE Plasma 6.3 (los de Debian 13) desde un programa
+cualquiera de la sesión, como lo haría un agente de IA:
 
-| Un programa en tu máquina (p. ej. un agente de IA) que… | En Wayland (GNOME, KDE…) | En X11 / XWayland |
+- En los dos, el programa recibió todas las teclas, contraseña incluida, sin que se
+  viera nada: le basta con hacerse pasar un momento por el lector de pantalla Orca.
+- En los dos, tecleó y pulsó en `notes` sin pedir permiso. En KDE desbloqueó el baúl,
+  copió una nota y la leyó del portapapeles.
+- En GNOME, empezó a grabar la pantalla sin ningún diálogo: solo aparece el indicador
+  naranja de la barra superior.
+
+Son interfaces del propio escritorio que `notes` no puede cerrar, y la app lo avisa con
+una franja amarilla. En Linux, úsala solo si no hay en marcha programas en los que no
+confíes mientras escribes la contraseña o tienes el baúl abierto.
+
+| Un programa en tu máquina (p. ej. un agente de IA) que… | En Wayland (GNOME, KDE) | En X11 / XWayland |
 |---|---|---|
-| lee los archivos del disco | **No.** El baúl está cifrado (`0600`). | **No.** El baúl está cifrado (`0600`). |
+| lee los archivos del disco | **No.** El baúl está cifrado. | **No.** El baúl está cifrado. |
 | borra o estropea los archivos del disco | **No puede leerlas, pero sí hacerte perderlas.** Guarda copias cifradas en otro sitio. | Igual. |
 | lista la carpeta de la app (`~/.local/share/notes`) | **Solo los nombres de tus baúles.** | **Solo los nombres de tus baúles.** |
-| lee la memoria de la app sin ser root | **No.** `PR_SET_DUMPABLE=0` y `RLIMIT_CORE=0` lo impiden (cuidado con el swap sin cifrar). | **No.** Igual (cuidado con el swap sin cifrar). |
-| hace capturas de pantalla o graba la pantalla | **No**, salvo permiso interactivo o persistente por portal (`xdg-desktop-portal`). | **Sí.** X11 no aísla la pantalla. |
-| lee el contenido de la ventana por accesibilidad (AT-SPI2) | **No.** La app no publica nada por accesibilidad. | **No.** La app no publica nada por accesibilidad. |
-| manda teclas o clics a la ventana | **No**, salvo permiso de escritorio remoto por portal o grupo `input`. | **Sí.** Cualquier programa puede inyectar eventos. |
-| registra lo que tecleas | **No**, salvo que el usuario pertenezca al grupo `input`. | **Sí.** Cualquier programa puede escuchar el teclado. |
+| lee la memoria de la app sin ser root | **No.** `PR_SET_DUMPABLE=0` y `RLIMIT_CORE=0` lo impiden (cuidado con el swap sin cifrar). | **No.** Igual. |
+| lee el contenido de la ventana por accesibilidad (AT-SPI2) | **No.** La app no publica nada por accesibilidad. | **No.** |
+| registra lo que tecleas | **Sí**, contraseña incluida: GNOME y KDE se lo dan a quien se haga pasar por el lector de pantalla. | **Sí.** |
+| manda teclas o clics a la ventana | **Sí.** GNOME y KDE se lo permiten sin preguntar. | **Sí.** |
+| hace capturas de pantalla o graba la pantalla | **En GNOME, sí** (solo con el indicador naranja). En KDE, sin comprobar. | **Sí.** |
 | lee el portapapeles | **Solo durante un minuto** lo que copies tú; nunca escribe en `PRIMARY` y marca `x-kde-passwordManagerHint=secret`. | Igual. |
-| modifica tu `$HOME` antes de abrir `notes` (`LD_PRELOAD`, lanzador en `~/.local/share/applications/`, proxy en `WAYLAND_DISPLAY`) | **Sí.** Linux no tiene runtime endurecido para binarios sin privilegios; el `.deb` en `/usr/bin/notes` solo impide modificar el binario. | **Sí.** |
-| tiene permisos de **root mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. | **Sí.** Ningún programa puede impedirlo. |
+| modifica tu `$HOME` antes de abrir `notes` (`LD_PRELOAD`, lanzador en `~/.local/share/applications/`) | **Sí.** Linux no tiene runtime endurecido para programas sin privilegios. | **Sí.** |
+| tiene permisos de **root mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. | **Sí.** |
 
 Con el baúl **bloqueado**, lo único que hay en tu ordenador es el archivo cifrado: sin la
-contraseña no se puede leer, tenga los permisos que tenga quien lo intente. Bloquéalo
+contraseña no se puede leer, tenga los permisos que tenga quien lo intente (en Linux,
+siempre que ningún programa la registrase al teclearla). Bloquéalo
 cuando no lo uses; la app lo hace sola tras un rato sin actividad y al suspenderse el
 equipo o bloquearse la pantalla.
 
@@ -109,8 +123,9 @@ Para que macOS no avise haría falta firmarla con Developer ID y notarizarla (ve
 
 Descarga de [Releases](https://github.com/Pipais/notes/releases/latest) el paquete `.deb`
 de tu arquitectura: `notes_X.Y.Z_amd64.deb` (`x86_64`) o `notes_X.Y.Z_arm64.deb`
-(`aarch64`), junto con su `.sha256`. Requiere sesión **Wayland** (GNOME o KDE Plasma)
-para las protecciones de pantalla y teclado; en X11 funciona con aviso y sin ellas.
+(`aarch64`), junto con su `.sha256`. Es una versión preliminar: antes de usarla, lee
+[qué protege en Linux](#en-debian-13-linux-versión-preliminar). Funciona en Wayland
+(GNOME o KDE Plasma) y en X11.
 
 1. Comprueba que el paquete es el publicado:
    ```sh

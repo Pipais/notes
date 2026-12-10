@@ -1,5 +1,10 @@
 # Soporte para Debian 13 (Trixie)
 
+> **Versión preliminar.** En Debian 13, GNOME 48 y KDE Plasma 6.3 dejan que cualquier
+> programa de la sesión registre las teclas (contraseña incluida) y teclee en `notes`, y
+> GNOME, que grabe la pantalla. `notes` no puede impedirlo y lo avisa con una franja
+> amarilla. Cómo se comprobó: [apartado 6](#gnome-48-y-kde-plasma-63-ataques-desde-un-programa-de-la-sesión).
+
 Este documento describe de principio a fin el soporte de `notes` en **Debian 13 (Trixie)**
 (`amd64` y `arm64`): qué entornos se soportan, cómo se instala y verifica el paquete
 `.deb`, cómo se desarrolla y prueba desde macOS con OrbStack y Docker, qué decisiones de
@@ -24,8 +29,10 @@ Contenido:
   contra su `glibc` (`>= 2.39`) y sus librerías de sistema.
 - **Sesión gráfica (Wayland frente a X11):**
   - **Wayland nativo (recomendado):** GNOME 48 (Mutter 48), KDE Plasma 6.3 (KWin 6.3) o
-    compositores basados en `wlroots` (como Sway). El compositor aísla por diseño las
-    capturas de pantalla, el teclado y la inyección de eventos sintéticos.
+    compositores basados en `wlroots` (como Sway). Wayland aísla a los clientes Wayland
+    entre sí, pero GNOME y KDE abren la pantalla, el teclado y la inyección de eventos a
+    cualquier programa de la sesión por D-Bus (ver el apartado 6): la app muestra un
+    aviso en una franja amarilla.
   - **X11 y XWayland (sin protección de pantalla ni teclado):** `notes` arranca y cifra
     el baúl igual, pero muestra avisos en una franja amarilla advirtiendo de que en X11
     cualquier programa puede capturar la pantalla, registrar lo que tecleas y mandar
@@ -45,7 +52,7 @@ Contenido:
 
 El modelo de amenazas completo para Debian 13 (incluyendo las diferencias entre Wayland
 y X11, y los límites propios de Linux) está en el
-[README](../README.md#en-debian-13-linux-wayland-frente-a-x11) y en
+[README](../README.md#en-debian-13-linux-versión-preliminar) y en
 [docs/seguridad.md](seguridad.md).
 
 ## 2. Instalación y verificación
@@ -268,9 +275,10 @@ Trash v1.0:
   sobre XWayland sin protecciones.
 - **Avisos según el servidor real (`capture.rs`, `secure_input.rs`, `synthetic_input.rs`):**
   `capture::linux_display(window)` inspecciona el `RawWindowHandle` real de la ventana y
-  distingue `Wayland`, `X11` y `XWayland`. En Wayland nativo no aparece ningún aviso
-  amarillo; en X11 o XWayland se muestran tres avisos claros (capturas de pantalla,
-  registradores de teclas y entrada sintética) recomendando Wayland nativo.
+  distingue `Wayland`, `X11` y `XWayland`. En Wayland nativo aparece un aviso amarillo
+  (otros programas pueden registrar las teclas, manejar la app y, en GNOME, grabar la
+  pantalla); en X11 o XWayland, tres (capturas de pantalla, registradores de teclas y
+  entrada sintética) recomendando Wayland nativo.
 - **Textos neutros y carpeta de exportación (`app.rs`, `auto_lock.rs`):** fuera de macOS
   los textos hablan de «Papelera», «gestor de archivos», «equipo» y «copias de seguridad
   externas» en lugar de «Mac», «Finder» o «Time Machine». `export_dir()` resuelve en
@@ -485,7 +493,7 @@ Probado bajo `dbus-run-session` con `/usr/libexec/at-spi-bus-launcher --launch-i
   (`failed to connect to Wayland compositor`) en lugar de caer a X11/XWayland.
 - **X11 puro (`WAYLAND_DISPLAY` sin definir, `DISPLAY=:99` en `Xvfb`):** abre ventana
   X11; los tests unitarios de `capture`, `secure_input` y `synthetic_input` verifican
-  los 3 avisos amarillos en X11/XWayland y 0 avisos en Wayland nativo.
+  los 3 avisos amarillos en X11/XWayland y 1 en Wayland nativo.
 
 ### Portapapeles protegido
 
@@ -518,6 +526,42 @@ Test `linux_dbus_watchers_receive_login1_and_screensaver_signals` contra un
   *broadcast* como *unicast* directo), `Session.Lock` y `PropertiesChanged(Active=false)`.
   Todas fueron ignoradas y el inhibidor de suspensión siguió abierto.
 
+### GNOME 48 y KDE Plasma 6.3: ataques desde un programa de la sesión
+
+Con los escritorios reales de Debian 13 sin pantalla en la VM, cada uno en su propia
+sesión de D-Bus y un `XDG_RUNTIME_DIR` temporal:
+
+- **GNOME 48.7:** `gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800`
+  bajo `dbus-run-session`, en modo normal (sin `--unsafe-mode`: `org.gnome.Shell.Eval`
+  responde `false` y `org.gnome.Shell.Screenshot` se niega). Para pantallas, PipeWire en
+  la misma sesión.
+- **KDE Plasma 6.3.6:** `kwin_wayland --virtual --width 1280 --height 800 --no-lockscreen`
+  con `kwin-common` instalado (trae los complementos que instala un escritorio Plasma:
+  `eis.so`, `screencast.so`…) y sin `KWIN_WAYLAND_NO_PERMISSION_CHECKS`, que desactivaría
+  las comprobaciones de KWin con solo estar definida.
+
+El atacante es un script de Python (`dbus-python`) o un programa en C (libei) sin
+permisos especiales, lanzado en la misma sesión, como lo haría un agente de IA:
+
+| Prueba | GNOME 48 | KDE Plasma 6.3 |
+|---|---|---|
+| Escuchar el teclado (`org.freedesktop.a11y.KeyboardMonitor.WatchKeyboard`) sin más | Denegado | Denegado («Only screen readers are allowed…») |
+| Lo mismo tras quedarse el nombre `org.gnome.Orca.KeyboardMonitor` | **Permitido**: recibió las 6 pulsaciones de prueba | **Permitido**: recibió las 6 |
+| Seguir escuchando tras soltar ese nombre y quedárselo otro proceso | **Sí** | **Sí** |
+| Teclado y ratón virtuales | **Permitido** sin diálogo (`org.gnome.Mutter.RemoteDesktop`, indicador naranja) | **Permitido** sin diálogo (`org.kde.KWin.EIS.RemoteDesktop.connectToEIS` da un descriptor de libei) |
+| Grabar la pantalla | **Permitido** sin diálogo: `org.gnome.Mutter.ScreenCast` abrió un flujo de PipeWire con el monitor (indicador naranja) | Sin comprobar: KWin no ofrece `org.kde.KWin.ScreenShot2` sin aceleración gráfica |
+
+Ataque completo en KDE: con `notes` abierta sobre una copia de `tests/fixtures/v4.vault`,
+el programa de libei tecleó la contraseña e Intro, Ctrl+N, un título, Ctrl+A y Ctrl+C, y
+`wl-paste` (por `zwlr_data_control_manager_v1`) leyó `secreto-kde` del portapapeles. En
+GNOME, el teclado virtual de `org.gnome.Mutter.RemoteDesktop` desbloqueó el baúl y
+escribió en la búsqueda de la misma forma.
+
+`notes` no puede defenderse desde dentro: los eventos inyectados llegan a la ventana
+como los reales, no hay API para saber quién escucha el teclado, y que la app se quedara
+el nombre de Orca no echaría a quien ya escucha. Por eso la app avisa siempre en Linux
+y el README trata Debian 13 como versión preliminar.
+
 ### Papelera FreeDesktop
 
 Probado en `trash.rs`: creación de directorios `0700` y `.trashinfo` atómico `0600`,
@@ -548,19 +592,20 @@ contenedores `debian:trixie` nuevos con `apt-get install -y`:
 OrbStack y Docker permitieron verificar en Debian 13 real el núcleo de seguridad
 (`PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`, AT-SPI2, Wayland `xdg_shell` + `app_id`, rechazo
 de XWayland, portapapeles sobre `zwlr_data_control_manager_v1` y X11, D-Bus `login1` +
-antisuplantación, papelera FreeDesktop y empaquetado/instalación `.deb` `arm64`/`amd64`).
+antisuplantación, papelera FreeDesktop y empaquetado/instalación `.deb` `arm64`/`amd64`),
+y los ataques del escritorio del apartado 6 en GNOME 48 y KDE Plasma 6.3 sin pantalla.
+También se comprobó copiar en los dos: en GNOME con el backend `wl_data_device` (la
+superficie auxiliar de 1×1 recibe el foco y el portapapeles queda con la copia), y en
+KDE sobre `zwlr_data_control_manager_v1`, con `x-kde-passwordManagerHint` entre los
+tipos ofrecidos.
 
-Quedan para una última pasada manual en un **escritorio Debian 13 real** (equipo físico
-o máquina virtual con escritorio gráfico como UTM):
+Quedan para una pasada manual en un **escritorio Debian 13 real** (equipo físico o
+máquina virtual con escritorio gráfico como UTM):
 
-- **GNOME 48 (Mutter 48):** copiar y limpiar con el backend `wl_data_device` (superficie
-  auxiliar 1×1), que comparte máquina de estados con los demás backends pero no puede
-  ejercitarse sin un teclado en el `wl_seat` de Sway headless.
-- **KDE Plasma 6.3 (KWin 6.3):** copiar sobre `ext_data_control_manager_v1` y confirmar
-  que Klipper respeta `x-kde-passwordManagerHint=secret` sin guardar la entrada en el
-  historial.
-- **Eventos reales de escritorio:** suspensión del equipo, bloqueo de pantalla, cambio
-  de usuario y diálogos interactivos de archivo a través de `xdg-desktop-portal`.
-- **Aislamiento del compositor real:** confirmar en vivo sobre GNOME 48 y KDE Plasma 6.3
-  que las herramientas de captura, registradores de teclas y entrada sintética quedan
-  bloqueadas sin aprobación interactiva del usuario.
+- **Klipper (KDE):** confirmar que respeta `x-kde-passwordManagerHint=secret` y no guarda
+  la copia en el historial.
+- **Eventos reales de escritorio:** suspensión del equipo, bloqueo de pantalla (GNOME sin
+  pantalla no ofrece `org.gnome.ScreenSaver`), cambio de usuario y diálogos de archivo
+  por `xdg-desktop-portal`.
+- **Capturas en KDE:** si `org.kde.KWin.ScreenShot2` o `zkde_screencast_unstable_v1` se
+  pueden usar sin diálogo desde un programa cualquiera con aceleración gráfica.

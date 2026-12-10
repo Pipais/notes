@@ -61,16 +61,18 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Cómo:**
   - En **macOS**, la ventana se excluye de capturas y grabaciones
     (`NSWindow.sharingType = .none`); en ellas sale vacía.
-  - En **Linux sobre Wayland** (GNOME, KDE Plasma, compositores `wlroots`), el compositor
-    aísla las ventanas por diseño y no entrega capturas a otro programa sin aprobación
-    interactiva del usuario mediante el portal (`xdg-desktop-portal`). Si existe
-    `WAYLAND_DISPLAY`, `notes` rechaza caer a XWayland en silencio.
+  - En **Linux sobre Wayland** no hay forma de excluir una ventana. Los clientes Wayland
+    no pueden capturar la pantalla, y las apps aisladas (Flatpak) pasan por el diálogo del
+    portal (`xdg-desktop-portal`), pero **GNOME 48 deja grabar la pantalla a cualquier
+    programa de la sesión** por `org.gnome.Mutter.ScreenCast`, sin diálogo: solo aparece
+    el indicador naranja. En KDE Plasma no se pudo comprobar (ver el apartado 15). Si
+    existe `WAYLAND_DISPLAY`, `notes` rechaza caer a XWayland en silencio.
   - En **Linux sobre X11 o XWayland**, no existe un mecanismo para impedir capturas: la
     app lo avisa con una franja amarilla y recomienda usar Wayland.
 - **Coste:** en macOS tampoco puedes capturar ni compartir la ventana tú.
-- **No cubre:** en Wayland, un permiso persistente de captura de pantalla o de escritorio
-  remoto que hayas concedido al agente (o el momento en que apruebes un diálogo del
-  portal). En X11/XWayland, cualquier programa de tu sesión puede capturar la pantalla.
+- **No cubre:** nada en Linux: en GNOME, cualquier programa de tu sesión puede grabar la
+  pantalla; en KDE, está sin comprobar; en X11/XWayland, cualquier programa puede
+  capturarla.
 
 ## 4. Sin accesibilidad
 
@@ -98,9 +100,11 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
     pantalla de bloqueo se permiten, para que un gestor de contraseñas pueda escribir la
     tuya (no dan ventaja a un atacante: el archivo cifrado ya está en el disco y, con la
     contraseña, podría descifrarlo sin la app).
-  - En **Linux sobre Wayland**, el compositor no permite que otra aplicación inyecte
-    teclas ni clics en `notes` salvo aprobación interactiva por portal de escritorio
-    remoto o acceso directo a dispositivos de entrada.
+  - En **Linux sobre Wayland** no hay forma de protegerlo. Los clientes Wayland no pueden
+    inyectar eventos, pero **GNOME 48 y KDE Plasma 6.3 dejan hacerlo a cualquier
+    programa de la sesión** por D-Bus, sin pedir permiso (`org.gnome.Mutter.RemoteDesktop`
+    y `org.kde.KWin.EIS.RemoteDesktop`), y a la ventana le llegan igual que los reales:
+    no hay marca que permita ignorarlos. La app lo avisa en la franja amarilla.
   - En **Linux sobre X11 o XWayland**, cualquier programa de la sesión puede enviar
     teclas y clics a la ventana: la app lo avisa en la franja amarilla.
 - **Coste:** en macOS, con el baúl abierto no funciona nada que teclee o pulse por ti:
@@ -108,9 +112,8 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   Control Universal, compartir pantalla o control remoto. Karabiner y los teclados y
   ratones físicos sí funcionan.
 - **No cubre:** en macOS, un teclado o ratón virtual instalado como extensión del
-  sistema, que llega como hardware (instalarlo exige tu aprobación). En Linux, pertenecer
-  al grupo `input` (o dar acceso a `/dev/uinput`), conceder un permiso persistente de
-  escritorio remoto por portal, o usar X11/XWayland.
+  sistema, que llega como hardware (instalarlo exige tu aprobación). En Linux, nada: ni
+  GNOME ni KDE, ni X11/XWayland.
 
 ## 6. Entrada segura: nadie más ve lo que tecleas
 
@@ -123,16 +126,22 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
     con permiso de Monitorización de entrada no reciben nada. Es lo mismo que hacen los
     campos de contraseña del sistema y la «Entrada de teclado segura» de Terminal. Se
     desactiva al cambiar a otra app.
-  - En **Linux sobre Wayland**, el compositor solo entrega los eventos de teclado a la
-    ventana que tiene el foco: otras aplicaciones no pueden registrar teclas globales.
+  - En **Linux sobre Wayland** no hay forma de protegerlo. Los clientes Wayland solo
+    reciben las teclas cuando tienen el foco, pero **GNOME 48 y KDE Plasma 6.3 entregan
+    todas las teclas** por `org.freedesktop.a11y.KeyboardMonitor` (la interfaz de los
+    lectores de pantalla) a quien tenga el nombre de D-Bus `org.gnome.Orca.KeyboardMonitor`.
+    Cualquier programa de la sesión puede quedárselo si Orca no está en marcha, pedir las
+    teclas y soltarlo: las sigue recibiendo, contraseña incluida, sin que se vea nada.
+    Que `notes` se quedara el nombre no lo evitaría, porque quien ya lo pidió antes sigue
+    escuchando. La app lo avisa en la franja amarilla.
   - En **Linux sobre X11 o XWayland**, cualquier programa puede escuchar todo el teclado
     de la sesión: la app lo avisa en la franja amarilla.
 - **Coste:** en macOS, mientras `notes` está delante, las apps que escuchan el teclado no
   ven lo que tecleas: no funcionan las abreviaturas de TextExpander ni los atajos de
   Keyboard Maestro o BetterTouchTool que dependen de ello.
-- **No cubre:** root, un registrador instalado como controlador o extensión del sistema en
-  macOS, un usuario en el grupo `input` (con acceso a `/dev/input/*`) en Linux, o una
-  sesión X11/XWayland.
+- **No cubre:** root ni un registrador instalado como controlador o extensión del sistema
+  en macOS. En Linux, nada: ni GNOME ni KDE, ni X11/XWayland, ni un usuario en el grupo
+  `input`.
 
 ## 7. Lo que copias no se queda en el portapapeles
 
@@ -324,10 +333,36 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 
 ## 15. Límites específicos de Linux (Debian 13)
 
-En Linux sobre Wayland, `notes` cierra las mismas vías principales de lectura que en
-macOS (disco cifrado, memoria bloqueada con `PR_SET_DUMPABLE=0`, sin AT-SPI2, aislamiento
-de pantalla/teclado del compositor, portapapeles protegido y bloqueo al suspender), pero
-el sistema tiene límites distintos que conviene conocer:
+En Linux, `notes` es una **versión preliminar**: cierra la lectura del disco (cifrado),
+de la memoria (`PR_SET_DUMPABLE=0`), de la accesibilidad (sin AT-SPI2) y protege el
+portapapeles y el bloqueo al suspender, pero con el baúl abierto no puede proteger la
+pantalla ni el teclado. No es un fallo de `notes`: los escritorios de Debian 13 abren
+esas vías a cualquier programa de la sesión. Se comprobó en diciembre de 2026 con
+GNOME 48 y KDE Plasma 6.3 sin pantalla (`docs/debian.md`, apartado 6), desde un programa
+cualquiera sin permisos especiales, como lo haría un agente de IA:
+
+- **Registrar las teclas, contraseña incluida (GNOME y KDE):** se hizo pasar por el
+  lector de pantalla quedándose el nombre de D-Bus `org.gnome.Orca.KeyboardMonitor`,
+  pidió las teclas a `org.freedesktop.a11y.KeyboardMonitor` (`WatchKeyboard`) y soltó el
+  nombre. Siguió recibiendo cada tecla, sin ningún indicador. Sin ese nombre, GNOME y KDE
+  se lo niegan («Only screen readers are allowed…»): el control existe, pero cualquiera
+  puede tomar el nombre si Orca no está en marcha.
+- **Teclear y pulsar en la app (GNOME y KDE):** en GNOME, `org.gnome.Mutter.RemoteDesktop`
+  crea un teclado y un ratón virtuales sin diálogo (solo el indicador naranja). En KDE,
+  `org.kde.KWin.EIS.RemoteDesktop.connectToEIS` da un descriptor de libei a cualquiera,
+  sin diálogo: con él, el programa tecleó la contraseña, creó una nota, la copió y leyó
+  el portapapeles (`wl-paste`, por `zwlr_data_control_manager_v1`).
+- **Grabar la pantalla (GNOME):** `org.gnome.Mutter.ScreenCast` empezó una grabación sin
+  diálogo (solo el indicador naranja). En KDE no se pudo comprobar: KWin no ofrece
+  `org.kde.KWin.ScreenShot2` sin aceleración gráfica, que la máquina de prueba no tenía.
+- **Qué podría hacer `notes`:** nada fiable desde dentro. Wayland no marca los eventos
+  inyectados, no hay API para saber quién escucha el teclado, y quedarse el nombre de
+  Orca no echa a quien ya escucha. La defensa está fuera de la app: no tener en marcha
+  programas en los que no confíes, o ejecutarlos aislados (p. ej. con Flatpak o
+  `bubblewrap` sin acceso al bus de sesión ni a Wayland). La app lo avisa siempre con
+  una franja amarilla.
+
+Además:
 
 - **Entorno de arranque en `$HOME` (`LD_PRELOAD`, `.desktop`, `WAYLAND_DISPLAY`):** Linux
   no tiene un runtime endurecido para binarios sin privilegios. Aunque instalar el `.deb`
@@ -342,10 +377,7 @@ el sistema tiene límites distintos que conviene conocer:
   archivo swap sin cifrar.
 - **Grupo `input`:** si tu usuario pertenece al grupo `input` (o tiene acceso a
   `/dev/input/*` o `/dev/uinput`), cualquier programa que corra como tú puede leer el
-  teclado físico o inyectar eventos saltándose el aislamiento de Wayland.
-- **Permisos persistentes de portal:** si concedes a un agente un permiso persistente de
-  captura de pantalla o escritorio remoto mediante `xdg-desktop-portal`, el compositor le
-  dejará ver la ventana o mandar eventos mientras ese permiso siga activo.
+  teclado físico o inyectar eventos directamente.
 - **Sesiones X11 o XWayland:** en X11 no hay aislamiento de pantalla, teclado ni entrada
   sintética; usa siempre Wayland nativo.
 - **Papelera de FreeDesktop:** eliminar un baúl lo mueve (cifrado, con su `.bak` y su

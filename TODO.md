@@ -153,22 +153,25 @@ atacándola, como se ha hecho en Mac.
 
 ## Más adelante: Linux (remates en escritorio real y otras distribuciones)
 
-El soporte completo para **Debian 13 (Trixie, `amd64` y `arm64`)** ya está implementado,
-probado en OrbStack/Docker y empaquetado como `.deb` en releases (ver `docs/debian.md`).
-Queda pendiente:
+El soporte para **Debian 13 (Trixie, `amd64` y `arm64`)** está implementado, probado en
+OrbStack/Docker (también GNOME 48 y KDE Plasma 6.3 sin pantalla) y empaquetado como
+`.deb` en releases, como **versión preliminar**: GNOME y KDE dejan a cualquier programa
+de la sesión escuchar el teclado, manejar la app y (GNOME) grabar la pantalla (ver
+`docs/debian.md`, apartado 6). Queda pendiente:
 
+- **Avisar en privado a GNOME y KDE** de que cualquier programa de la sesión puede
+  escuchar el teclado por `org.freedesktop.a11y.KeyboardMonitor` quedándose un momento
+  el nombre `org.gnome.Orca.KeyboardMonitor` (y que sigue escuchando tras soltarlo).
+- **Volver a evaluar Linux** cuando los escritorios restrinjan esas interfaces (o con un
+  aislamiento que se pueda recomendar, p. ej. ejecutar los agentes con Flatpak o
+  `bubblewrap` sin acceso al bus de sesión), y entonces quitar «preliminar».
 - **Verificación final en escritorio Debian 13 real (GNOME 48 y KDE Plasma 6.3)** (equipo
   físico o máquina virtual con escritorio gráfico como UTM):
-  - **GNOME 48 (Mutter 48):** comprobar en vivo la copia y limpieza de portapapeles con
-    el backend auxiliar `wl_data_device` (superficie transparente 1×1), que no puede
-    ejercitarse sin teclado en el `wl_seat` de Sway headless.
-  - **KDE Plasma 6.3 (KWin 6.3):** comprobar `ext_data_control_manager_v1` y confirmar
-    que Klipper respeta `x-kde-passwordManagerHint=secret` sin guardar la entrada en su
-    historial.
+  - **KDE Plasma 6.3 (KWin 6.3):** confirmar que Klipper respeta
+    `x-kde-passwordManagerHint=secret` sin guardar la entrada en su historial, y si
+    `org.kde.KWin.ScreenShot2` deja capturar sin diálogo con aceleración gráfica.
   - **Eventos reales de escritorio y portales:** suspensión del equipo, bloqueo de
-    pantalla, cambio de usuario, diálogos de archivo/portal (`xdg-desktop-portal`) y
-    confirmación en vivo de que el compositor bloquea capturas, registradores de teclas y
-    entrada sintética sin interacción del usuario.
+    pantalla, cambio de usuario y diálogos de archivo/portal (`xdg-desktop-portal`).
 - **Otras distribuciones y formatos:**
   - **Fedora Workstation (`.rpm`):** probar en GNOME y KDE Plasma sobre Wayland puro con
     SELinux y empaquetar `.rpm` desde el flujo de releases.

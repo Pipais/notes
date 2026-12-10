@@ -13,7 +13,8 @@ Description: Notas cifradas que otros programas no pueden leer
  con acceso al equipo (como un agente de IA) no pueda leer tus notas, ni
  siquiera mientras las tienes abiertas.
  .
- En Debian 13 con Wayland, el aislamiento del compositor, el endurecimiento
- de memoria (PR_SET_DUMPABLE), el portapapeles protegido con borrado
- automático y el bloqueo al suspender o bloquear la sesión protegen tus
- notas mientras trabajas con ellas.
+ Versión preliminar para Linux: protege el baúl en el disco, la memoria
+ de la app (PR_SET_DUMPABLE), el portapapeles (borrado al minuto) y bloquea
+ al suspender o bloquear la sesión, pero GNOME y KDE Plasma dejan que
+ cualquier programa de tu usuario registre lo que tecleas, contraseña
+ incluida, y maneje la app; GNOME, además, que grabe la pantalla.
