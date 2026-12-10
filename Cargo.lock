@@ -4424,7 +4424,13 @@ dependencies = [
  "notes-core",
  "objc2 0.6.5",
  "raw-window-handle",
+ "smol",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows-sys 0.61.2",
+ "x11rb",
+ "zbus 5.19.0",
  "zxcvbn",
 ]
 
