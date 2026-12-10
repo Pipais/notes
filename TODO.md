@@ -13,10 +13,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 - **Recuperación guiada desde `.bak`.** Si un baúl aparece dañado al abrirlo pero existe
   `<baúl>.bak` con cabecera válida, ofrecer probar o restaurar la copia desde la pantalla
   de bloqueo, en lugar de obligar a renombrar archivos a mano en el Finder.
-- **Asegurar guardado y borrado de portapapeles al salir (`on_app_quit`).** Hoy `flush` y
-  `clear_clipboard` solo corren en `window.on_window_should_close`: comprobar y cubrir
-  también el cierre con ⌘Q o desde el Dock (`cx.on_app_quit`), para no perder un
-  autoguardado pendiente ni dejar texto copiado.
 
 ## Uso diario
 

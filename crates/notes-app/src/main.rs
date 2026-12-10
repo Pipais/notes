@@ -24,6 +24,8 @@ mod vaults;
 
 use gpui_kit::*;
 
+gpui_kit::actions!(notes, [Quit]);
+
 /// Identificador de aplicación para escritorios Linux (`.desktop` e icono en Wayland/X11).
 const APP_ID: &str = "io.github.pipais.notes";
 
@@ -64,6 +66,18 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        #[cfg(target_os = "macos")]
+        {
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus(vec![Menu {
+                name: "notes".into(),
+                items: vec![MenuItem::action("Salir de notes", Quit)],
+                disabled: false,
+            }]);
+        }
+        #[cfg(not(target_os = "macos"))]
+        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
 
         // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
         cx.on_window_closed(|cx, _| cx.quit()).detach();

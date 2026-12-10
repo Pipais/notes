@@ -71,11 +71,14 @@ pub struct NotesApp {
     /// Lo último copiado desde la app y la tarea que lo borrará (ver clipboard.rs).
     copied: Option<Copied>,
     _clipboard_clear: Option<Task<()>>,
+    _on_app_quit: Subscription,
 }
 
 enum Screen {
     Locked(Box<Locked>),
     Unlocked(Box<Unlocked>),
+    /// La app está cerrándose: el baúl ya se ha guardado y borrado de memoria.
+    Closing,
 }
 
 struct Locked {
@@ -263,16 +266,18 @@ impl NotesApp {
             warnings.push(warning.into());
         }
 
-        // Al cerrar la ventana, guardar lo pendiente antes de salir.
+        // Al cerrar la ventana o salir de la app (⌘Q, menú, Dock o cierre de sesión),
+        // guardar lo pendiente, borrar el portapapeles y soltar el baúl de memoria.
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| {
-                    this.flush(cx);
-                    this.clear_clipboard();
-                });
+                this.update(cx, |this, cx| this.prepare_to_quit(cx));
             }
             true
+        });
+        let on_app_quit = cx.on_app_quit(|this, cx| {
+            this.prepare_to_quit(cx);
+            async {}
         });
 
         // Bloquear en cuanto el equipo se suspende, se bloquea la pantalla o se cambia de
@@ -382,7 +387,19 @@ impl NotesApp {
             _activation_changed: activation_changed,
             copied: None,
             _clipboard_clear: None,
+            _on_app_quit: on_app_quit,
         }
+    }
+
+    /// Guarda lo pendiente, borra el portapapeles si sigue intacto, desactiva la entrada
+    /// segura y borra el baúl de memoria antes de cerrar el proceso. Idempotente: puede
+    /// ejecutarse al cerrar la ventana y de nuevo en `on_app_quit`.
+    fn prepare_to_quit(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx);
+        self.clear_clipboard();
+        let _ = self.secure_input.set(false);
+        synthetic_input::set_vault_open(false);
+        self.screen = Screen::Closing;
     }
 
     // ---------- Bloqueo y desbloqueo ----------
@@ -1133,7 +1150,7 @@ impl NotesApp {
     fn open_id(&self) -> Option<NoteId> {
         match &self.screen {
             Screen::Unlocked(u) => u.editor.as_ref().map(|e| e.id),
-            Screen::Locked(_) => None,
+            Screen::Locked(_) | Screen::Closing => None,
         }
     }
 
@@ -1460,7 +1477,7 @@ impl NotesApp {
                 .iter()
                 .filter(|n| n.folder() == Some(id) && !n.in_trash())
                 .count(),
-            Screen::Locked(_) => return,
+            Screen::Locked(_) | Screen::Closing => return,
         };
         let done = match count {
             0 => "Carpeta eliminada".to_string(),
@@ -4248,7 +4265,7 @@ impl NotesApp {
                 .map(|n| n.title().trim().to_string())
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| "Sin título".into()),
-            Screen::Locked(_) => String::new(),
+            Screen::Locked(_) | Screen::Closing => String::new(),
         };
         let mut encrypted = div()
             .v_flex()
@@ -4629,12 +4646,19 @@ fn save_shortcuts(shortcuts: &Shortcuts, vault_dir: &FsPath) -> Option<SharedStr
         .map(|e| format!("No se pudieron guardar los atajos: {e}").into())
 }
 
+impl Drop for NotesApp {
+    fn drop(&mut self) {
+        self.clear_clipboard();
+    }
+}
+
 impl Render for NotesApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let body = match &self.screen {
             Screen::Locked(l) => self.render_locked(l, cx),
             Screen::Unlocked(u) => self.render_unlocked(u, cx),
+            Screen::Closing => div().size_full().bg(theme.muted).into_any_element(),
         };
 
         div()
