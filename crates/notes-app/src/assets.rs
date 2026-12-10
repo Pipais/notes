@@ -12,20 +12,35 @@ icon_assets!(
     ExtraIcons,
     [
         ArrowUpDown,
+        Bold,
+        Code,
         ExternalLink,
+        FileCode,
         FolderPlus,
+        Heading1,
+        Heading2,
+        Heading3,
+        Italic,
         Keyboard,
+        Link,
+        List,
+        ListChecks,
+        ListOrdered,
         Lock,
         Monitor,
         Palette,
         Paperclip,
         Pin,
         PinOff,
+        Quote,
         RefreshCw,
         Share2,
         Sparkles,
+        SquareCode,
         SquarePen,
-        Trash
+        Strikethrough,
+        Trash,
+        Type
     ]
 );
 

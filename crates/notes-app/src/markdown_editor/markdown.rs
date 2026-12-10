@@ -1,10 +1,12 @@
 //! Parser Markdown por línea y proyección Live Preview (estilo Obsidian / Typora).
 //!
 //! Cada línea lógica del documento se clasifica (`Title`, `Heading`, `Task`, `Bullet`,
-//! `Ordered`, `Quote`, `Divider` o `Paragraph`) y se proyecta a:
-//! - Si la línea está **activa** (tiene el cursor o la selección encima): el texto mostrado
-//!   coincide 1:1 con el texto crudo, atenuando los marcadores (`##`, `**`, `*`, `` ` ``…)
-//!   pero conservando los tamaños y estilos reales.
+//! `Ordered`, `Quote`, `Divider`, `CodeFenceOpen`, `CodeLine`, `CodeFenceClose` o
+//! `Paragraph`) y se proyecta a:
+//! - Si la línea está **activa** (tiene el cursor o la selección encima, o está activado el
+//!   modo «Ver Markdown sin formato»): el texto mostrado coincide 1:1 con el texto crudo,
+//!   atenuando los marcadores (`##`, `**`, `*`, `` ` ``, ```` ``` ````…) pero conservando
+//!   los tamaños y estilos reales.
 //! - Si la línea está **inactiva**: los marcadores se ocultan y el motor guarda tablas
 //!   bidireccionales `raw_to_display` / `display_to_raw` para traducir cualquier clic,
 //!   selección o coincidencia de búsqueda al byte exacto del documento original.
@@ -44,7 +46,24 @@ pub enum LineKind {
     },
     /// `---`, `***`, `___`.
     Divider,
+    /// Apertura de un bloque de código cercado (` ``` ` o ` ```rust `).
+    CodeFenceOpen {
+        language: String,
+    },
+    /// Línea de código literal dentro de un bloque cercado.
+    CodeLine,
+    /// Cierre de un bloque de código cercado (` ``` `).
+    CodeFenceClose,
     Paragraph,
+}
+
+impl LineKind {
+    pub fn is_code_block(&self) -> bool {
+        matches!(
+            self,
+            Self::CodeFenceOpen { .. } | Self::CodeLine | Self::CodeFenceClose
+        )
+    }
 }
 
 /// Estilo de un tramo de texto dentro de la línea.
@@ -65,11 +84,19 @@ pub struct DisplaySpan {
     pub style: InlineStyle,
 }
 
+/// Enlace seguro clicable proyectado sobre `display_text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSpan {
+    pub display_range: Range<usize>,
+    pub url: String,
+}
+
 #[derive(Clone, Debug)]
 struct RawSegment {
     range: Range<usize>,
     style: InlineStyle,
     hide_when_inactive: bool,
+    link_url: Option<String>,
 }
 
 /// Resultado de proyectar una línea cruda a texto visual + mapas de offsets.
@@ -79,6 +106,8 @@ pub struct ProjectedLine {
     pub active: bool,
     pub display_text: String,
     pub spans: Vec<DisplaySpan>,
+    /// Enlaces clicables (solo esquemas seguros `https://`, `http://`, `mailto:`).
+    pub links: Vec<LinkSpan>,
     /// Para cada byte `0..=raw.len()`, offset equivalente en `display_text`.
     raw_to_display: Vec<usize>,
     /// Para cada byte `0..=display_text.len()`, offset equivalente en `raw`.
@@ -105,9 +134,88 @@ impl ProjectedLine {
         let b = self.raw_to_display(raw_range.end);
         a.min(b)..a.max(b)
     }
+
+    /// URL del enlace seguro que contiene el desplazamiento `display_offset`, si hay alguno.
+    pub fn link_at_display(&self, display_offset: usize) -> Option<&str> {
+        self.links
+            .iter()
+            .find(|l| {
+                l.display_range.start <= display_offset && display_offset < l.display_range.end
+            })
+            .map(|l| l.url.as_str())
+    }
 }
 
-/// Clasifica el tipo de bloque de la línea `line_ix`.
+/// Solo se permiten esquemas web y correo (`https://`, `http://`, `mailto:`), sin
+/// espacios ni caracteres de control. Rechaza `file://`, `javascript:`, `shortcuts://`, etc.
+pub fn is_safe_link_url(url: &str) -> bool {
+    if url.is_empty() || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let lower = url.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        !rest.is_empty() && !rest.starts_with('/')
+    } else if let Some(rest) = lower.strip_prefix("mailto:") {
+        !rest.is_empty() && rest.contains('@')
+    } else {
+        false
+    }
+}
+
+/// Clasifica todas las líneas del documento teniendo en cuenta bloques de código cercados.
+pub fn classify_document(lines: &[&str]) -> Vec<LineKind> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut in_code_block = false;
+    for (line_ix, raw) in lines.iter().enumerate() {
+        if line_ix == 0 {
+            out.push(LineKind::Title);
+            continue;
+        }
+        if in_code_block {
+            if is_closing_code_fence(raw) {
+                in_code_block = false;
+                out.push(LineKind::CodeFenceClose);
+            } else {
+                out.push(LineKind::CodeLine);
+            }
+            continue;
+        }
+        if let Some(language) = parse_opening_code_fence(raw) {
+            in_code_block = true;
+            out.push(LineKind::CodeFenceOpen { language });
+            continue;
+        }
+        out.push(classify_line(line_ix, raw));
+    }
+    out
+}
+
+/// Extrae el lenguaje opcional si `raw` abre un bloque de código (` ``` ` o ` ```rust `).
+pub fn parse_opening_code_fence(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let ticks = trimmed.bytes().take_while(|&b| b == b'`').count();
+    if ticks < 3 {
+        return None;
+    }
+    let rest = trimmed[ticks..].trim();
+    // Un bloque cercado no puede llevar más comillas invertidas en la etiqueta de idioma.
+    if rest.contains('`') {
+        return None;
+    }
+    let lang = rest.split_whitespace().next().unwrap_or("").to_string();
+    Some(lang)
+}
+
+/// Comprueba si `raw` cierra un bloque de código cercado (` ``` ` sin texto adicional).
+pub fn is_closing_code_fence(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'`')
+}
+
+/// Clasifica el tipo de bloque de una línea fuera de un bloque de código cercado.
 pub fn classify_line(line_ix: usize, raw: &str) -> LineKind {
     if line_ix == 0 {
         return LineKind::Title;
@@ -175,9 +283,8 @@ pub fn classify_line(line_ix: usize, raw: &str) -> LineKind {
     LineKind::Paragraph
 }
 
-/// Proyecta una línea cruda a texto visual para Live Preview.
-pub fn project_line(line_ix: usize, raw: &str, active: bool) -> ProjectedLine {
-    let kind = classify_line(line_ix, raw);
+/// Proyecta una línea cruda a texto visual usando una clasificación ya calculada.
+pub fn project_line_with_kind(kind: LineKind, raw: &str, active: bool) -> ProjectedLine {
     let mut segments = Vec::new();
 
     match &kind {
@@ -187,6 +294,7 @@ pub fn project_line(line_ix: usize, raw: &str, active: bool) -> ProjectedLine {
                     range: 0..raw.len(),
                     style: InlineStyle::default(),
                     hide_when_inactive: false,
+                    link_url: None,
                 });
             }
         }
@@ -199,6 +307,34 @@ pub fn project_line(line_ix: usize, raw: &str, active: bool) -> ProjectedLine {
                         ..Default::default()
                     },
                     hide_when_inactive: true,
+                    link_url: None,
+                });
+            }
+        }
+        LineKind::CodeFenceOpen { .. } | LineKind::CodeFenceClose => {
+            if !raw.is_empty() {
+                segments.push(RawSegment {
+                    range: 0..raw.len(),
+                    style: InlineStyle {
+                        syntax: true,
+                        code: true,
+                        ..Default::default()
+                    },
+                    hide_when_inactive: true,
+                    link_url: None,
+                });
+            }
+        }
+        LineKind::CodeLine => {
+            if !raw.is_empty() {
+                segments.push(RawSegment {
+                    range: 0..raw.len(),
+                    style: InlineStyle {
+                        code: true,
+                        ..Default::default()
+                    },
+                    hide_when_inactive: false,
+                    link_url: None,
                 });
             }
         }
@@ -216,6 +352,7 @@ pub fn project_line(line_ix: usize, raw: &str, active: bool) -> ProjectedLine {
                         ..Default::default()
                     },
                     hide_when_inactive: true,
+                    link_url: None,
                 });
             }
             let base_style = match &kind {
@@ -229,14 +366,27 @@ pub fn project_line(line_ix: usize, raw: &str, active: bool) -> ProjectedLine {
                 },
                 _ => InlineStyle::default(),
             };
-            parse_inline(raw, prefix, raw.len(), base_style, 0, &mut segments);
+            parse_inline(raw, prefix, raw.len(), base_style, None, 0, &mut segments);
         }
         LineKind::Paragraph => {
-            parse_inline(raw, 0, raw.len(), InlineStyle::default(), 0, &mut segments);
+            parse_inline(
+                raw,
+                0,
+                raw.len(),
+                InlineStyle::default(),
+                None,
+                0,
+                &mut segments,
+            );
         }
     }
 
     build_projection(kind, raw, active, &segments)
+}
+
+#[cfg(test)]
+pub fn project_line(line_ix: usize, raw: &str, active: bool) -> ProjectedLine {
+    project_line_with_kind(classify_line(line_ix, raw), raw, active)
 }
 
 fn build_projection(
@@ -247,6 +397,7 @@ fn build_projection(
 ) -> ProjectedLine {
     let mut display_text = String::with_capacity(raw.len());
     let mut spans: Vec<DisplaySpan> = Vec::with_capacity(segments.len());
+    let mut links: Vec<LinkSpan> = Vec::new();
     let mut raw_to_display = vec![0usize; raw.len() + 1];
     let mut display_to_raw = Vec::with_capacity(raw.len() + 1);
     display_to_raw.push(0);
@@ -264,7 +415,6 @@ fn build_projection(
                     raw_to_display[raw_pos + k] = disp_pos;
                 }
                 display_text.push(ch);
-                // Rellenar display_to_raw para cada byte recién escrito.
                 let new_len = display_text.len();
                 display_to_raw[disp_pos] = raw_pos;
                 for _ in (disp_pos + 1)..new_len {
@@ -285,14 +435,24 @@ fn build_projection(
                         style: seg.style,
                     });
                 }
+                if let Some(url) = &seg.link_url {
+                    if let Some(last_link) = links.last_mut()
+                        && last_link.url == *url
+                        && last_link.display_range.end == disp_start
+                    {
+                        last_link.display_range.end = disp_end;
+                    } else {
+                        links.push(LinkSpan {
+                            display_range: disp_start..disp_end,
+                            url: url.clone(),
+                        });
+                    }
+                }
             }
         } else {
-            // Los bytes ocultos apuntan a la posición actual en `display_text`.
             for raw_pos in seg.range.clone() {
                 raw_to_display[raw_pos] = disp_start;
             }
-            // Si estamos al principio (p. ej. prefijo de bloque oculto), un clic al inicio
-            // del texto visible cae justo detrás del prefijo oculto (inicio del contenido).
             if disp_start == 0 {
                 display_to_raw[0] = seg.range.end;
             }
@@ -300,7 +460,7 @@ fn build_projection(
     }
     raw_to_display[raw.len()] = display_text.len();
     // Un clic al final visual de la línea coloca el cursor al final real de la línea cruda
-    // (detrás de cualquier marcador de cierre oculto como `**` o `---`).
+    // (detrás de cualquier marcador de cierre oculto como `**`, `---` o ` ``` `).
     if let Some(last) = display_to_raw.last_mut() {
         *last = raw.len();
     }
@@ -310,6 +470,7 @@ fn build_projection(
         active,
         display_text,
         spans,
+        links,
         raw_to_display,
         display_to_raw,
     }
@@ -322,6 +483,7 @@ fn parse_inline(
     start: usize,
     end: usize,
     base: InlineStyle,
+    link_url: Option<&str>,
     depth: usize,
     out: &mut Vec<RawSegment>,
 ) {
@@ -329,7 +491,7 @@ fn parse_inline(
         return;
     }
     if depth >= MAX_INLINE_DEPTH {
-        push_segment(out, start..end, base, false);
+        push_segment(out, start..end, base, false, link_url);
         return;
     }
 
@@ -339,7 +501,7 @@ fn parse_inline(
 
     let flush_plain = |out: &mut Vec<RawSegment>, from: usize, to: usize| {
         if from < to {
-            push_segment(out, from..to, base, false);
+            push_segment(out, from..to, base, false, link_url);
         }
     };
 
@@ -355,36 +517,50 @@ fn parse_inline(
                 code: true,
                 ..base
             };
-            push_segment(out, i..i + 1, syntax, true);
-            push_segment(out, i + 1..close, InlineStyle { code: true, ..base }, false);
-            push_segment(out, close..close + 1, syntax, true);
+            push_segment(out, i..i + 1, syntax, true, link_url);
+            push_segment(
+                out,
+                i + 1..close,
+                InlineStyle { code: true, ..base },
+                false,
+                link_url,
+            );
+            push_segment(out, close..close + 1, syntax, true, link_url);
             i = close + 1;
             plain_start = i;
             continue;
         }
 
-        // 2) Enlace Markdown `[etiqueta](url)`.
-        if bytes[i] == b'['
+        // 2) Enlace Markdown `[etiqueta](url)` (solo si el esquema es seguro; las imágenes
+        //    remotas `![alt](url)` nunca se interpretan ni se cargan).
+        let is_image_syntax = i > start && bytes[i - 1] == b'!';
+        if link_url.is_none()
+            && !is_image_syntax
+            && bytes[i] == b'['
             && let Some((label_end, url_end)) = parse_link_at(raw, i, end)
         {
-            flush_plain(out, plain_start, i);
-            let syntax = InlineStyle {
-                syntax: true,
-                ..base
-            };
-            push_segment(out, i..i + 1, syntax, true);
-            parse_inline(
-                raw,
-                i + 1,
-                label_end,
-                InlineStyle { link: true, ..base },
-                depth + 1,
-                out,
-            );
-            push_segment(out, label_end..url_end + 1, syntax, true);
-            i = url_end + 1;
-            plain_start = i;
-            continue;
+            let url = &raw[label_end + 2..url_end];
+            if is_safe_link_url(url) {
+                flush_plain(out, plain_start, i);
+                let syntax = InlineStyle {
+                    syntax: true,
+                    ..base
+                };
+                push_segment(out, i..i + 1, syntax, true, None);
+                parse_inline(
+                    raw,
+                    i + 1,
+                    label_end,
+                    InlineStyle { link: true, ..base },
+                    Some(url),
+                    depth + 1,
+                    out,
+                );
+                push_segment(out, label_end..url_end + 1, syntax, true, None);
+                i = url_end + 1;
+                plain_start = i;
+                continue;
+            }
         }
 
         // 3) Negrita + cursiva `***...***`.
@@ -399,7 +575,7 @@ fn parse_inline(
                 italic: true,
                 ..base
             };
-            push_segment(out, i..i + 3, syntax, true);
+            push_segment(out, i..i + 3, syntax, true, link_url);
             parse_inline(
                 raw,
                 i + 3,
@@ -409,10 +585,11 @@ fn parse_inline(
                     italic: true,
                     ..base
                 },
+                link_url,
                 depth + 1,
                 out,
             );
-            push_segment(out, close..close + 3, syntax, true);
+            push_segment(out, close..close + 3, syntax, true, link_url);
             i = close + 3;
             plain_start = i;
             continue;
@@ -429,16 +606,17 @@ fn parse_inline(
                 bold: true,
                 ..base
             };
-            push_segment(out, i..i + 2, syntax, true);
+            push_segment(out, i..i + 2, syntax, true, link_url);
             parse_inline(
                 raw,
                 i + 2,
                 close,
                 InlineStyle { bold: true, ..base },
+                link_url,
                 depth + 1,
                 out,
             );
-            push_segment(out, close..close + 2, syntax, true);
+            push_segment(out, close..close + 2, syntax, true, link_url);
             i = close + 2;
             plain_start = i;
             continue;
@@ -455,7 +633,7 @@ fn parse_inline(
                 strike: true,
                 ..base
             };
-            push_segment(out, i..i + 2, syntax, true);
+            push_segment(out, i..i + 2, syntax, true, link_url);
             parse_inline(
                 raw,
                 i + 2,
@@ -464,10 +642,11 @@ fn parse_inline(
                     strike: true,
                     ..base
                 },
+                link_url,
                 depth + 1,
                 out,
             );
-            push_segment(out, close..close + 2, syntax, true);
+            push_segment(out, close..close + 2, syntax, true, link_url);
             i = close + 2;
             plain_start = i;
             continue;
@@ -487,7 +666,7 @@ fn parse_inline(
                 italic: true,
                 ..base
             };
-            push_segment(out, i..i + 1, syntax, true);
+            push_segment(out, i..i + 1, syntax, true, link_url);
             parse_inline(
                 raw,
                 i + 1,
@@ -496,16 +675,16 @@ fn parse_inline(
                     italic: true,
                     ..base
                 },
+                link_url,
                 depth + 1,
                 out,
             );
-            push_segment(out, close..close + 1, syntax, true);
+            push_segment(out, close..close + 1, syntax, true, link_url);
             i = close + 1;
             plain_start = i;
             continue;
         }
 
-        // Avanzar exactamente un carácter UTF-8.
         i += raw[i..end].chars().next().map_or(1, char::len_utf8);
     }
 
@@ -517,6 +696,7 @@ fn push_segment(
     range: Range<usize>,
     style: InlineStyle,
     hide_when_inactive: bool,
+    link_url: Option<&str>,
 ) {
     if range.start >= range.end {
         return;
@@ -524,6 +704,7 @@ fn push_segment(
     if let Some(last) = out.last_mut()
         && last.style == style
         && last.hide_when_inactive == hide_when_inactive
+        && last.link_url.as_deref() == link_url
         && last.range.end == range.start
     {
         last.range.end = range.end;
@@ -532,6 +713,7 @@ fn push_segment(
             range,
             style,
             hide_when_inactive,
+            link_url: link_url.map(str::to_string),
         });
     }
 }
@@ -551,8 +733,6 @@ fn find_closing_delim(raw: &str, from: usize, end: usize, delim: &str) -> Option
     let mut offset = 0;
     while let Some(rel) = slice[offset..].find(delim) {
         let mut pos = offset + rel;
-        // En `**negrita con *cursiva***`, tomar los dos últimos `*` del triplete para que la
-        // cursiva interior conserve su `*` de cierre.
         if delim == "**" && slice[pos..].starts_with("***") {
             pos += 1;
         }
@@ -570,7 +750,6 @@ fn find_closing_single_star(raw: &str, from: usize, end: usize) -> Option<usize>
     let mut i = from;
     while i < end {
         if bytes[i] == b'*' {
-            // Ignorar `**` para no romper negrita anidada dentro de cursiva.
             if i + 1 < end && bytes[i + 1] == b'*' {
                 i += 2;
                 continue;
@@ -603,7 +782,25 @@ fn parse_link_at(raw: &str, open_bracket: usize, end: usize) -> Option<(usize, u
         return None;
     }
     let url_start = label_end + 2;
-    let close_paren = find_closing_byte(raw, url_start, end, b')')?;
+    // Permitir paréntesis balanceados dentro de la URL (p. ej. enlaces de Wikipedia).
+    let mut depth = 0usize;
+    let mut close_paren = None;
+    let mut j = url_start;
+    while j < end {
+        match bytes[j] {
+            b'(' => depth += 1,
+            b')' => {
+                if depth == 0 {
+                    close_paren = Some(j);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    let close_paren = close_paren?;
     let url = &raw[url_start..close_paren];
     if url.is_empty() || url.bytes().any(|b| b.is_ascii_whitespace()) {
         return None;
@@ -696,6 +893,82 @@ mod tests {
     }
 
     #[test]
+    fn classifies_fenced_code_blocks_without_formatting_inside() {
+        let lines = [
+            "Mi nota",
+            "```rust",
+            "let **x** = 1; // # no es encabezado",
+            "```",
+            "## Fuera del bloque",
+        ];
+        let kinds = classify_document(&lines);
+        assert_eq!(
+            kinds,
+            vec![
+                LineKind::Title,
+                LineKind::CodeFenceOpen {
+                    language: "rust".into()
+                },
+                LineKind::CodeLine,
+                LineKind::CodeFenceClose,
+                LineKind::Heading {
+                    level: 2,
+                    marker_len: 3
+                },
+            ]
+        );
+        // Dentro del bloque no se interpretan marcas `**` ni `#`.
+        let code_proj = project_line_with_kind(kinds[2].clone(), lines[2], false);
+        assert_eq!(code_proj.display_text, lines[2]);
+        assert!(
+            code_proj
+                .spans
+                .iter()
+                .all(|s| s.style.code && !s.style.bold)
+        );
+    }
+
+    #[test]
+    fn validates_safe_link_schemes_and_rejects_dangerous_ones() {
+        assert!(is_safe_link_url("https://github.com/Pipais/notes"));
+        assert!(is_safe_link_url("http://example.com"));
+        assert!(is_safe_link_url("mailto:hola@example.com"));
+        assert!(!is_safe_link_url("javascript:alert(1)"));
+        assert!(!is_safe_link_url("file:///etc/passwd"));
+        assert!(!is_safe_link_url("shortcuts://run-shortcut?name=evil"));
+        assert!(!is_safe_link_url("https:///sin-host"));
+        assert!(!is_safe_link_url("mailto:sin-arroba"));
+
+        let unsafe_line = project_line(1, "No abrir [trampa](javascript:alert(1)) aquí", false);
+        assert!(unsafe_line.links.is_empty());
+        assert_eq!(
+            unsafe_line.display_text,
+            "No abrir [trampa](javascript:alert(1)) aquí"
+        );
+
+        // Las imágenes remotas `![alt](url)` nunca se interpretan ni se cargan.
+        let img = project_line(1, "Foto ![logo](https://example.com/pixel.png) fin", false);
+        assert!(img.links.is_empty());
+        assert_eq!(
+            img.display_text,
+            "Foto ![logo](https://example.com/pixel.png) fin"
+        );
+
+        // Enlaces con paréntesis balanceados (p. ej. Wikipedia).
+        let wiki = project_line(
+            1,
+            "Ver [Rust](https://es.wikipedia.org/wiki/Rust_(lenguaje)).",
+            false,
+        );
+        assert_eq!(wiki.display_text, "Ver Rust.");
+        let pos = wiki.display_text.find("Rust").unwrap();
+        assert_eq!(
+            wiki.link_at_display(pos),
+            Some("https://es.wikipedia.org/wiki/Rust_(lenguaje)")
+        );
+    }
+
+    #[test]
     fn live_preview_hides_markers_when_inactive_and_maps_offsets_accurately() {
         let raw = "## Hola **árbol** y `código`";
         let active = project_line(1, raw, true);
@@ -707,15 +980,12 @@ mod tests {
 
         let inactive = project_line(1, raw, false);
         assert_eq!(inactive.display_text, "Hola árbol y código");
-        // Clic al principio del texto visible cae justo detrás de `## `.
         assert_eq!(inactive.display_to_raw(0), 3);
-        // La palabra `árbol` en el display apunta a `árbol` en el crudo.
         let disp_arbol = inactive.display_text.find("árbol").unwrap();
         let raw_arbol = raw.find("árbol").unwrap();
         assert_eq!(inactive.display_to_raw(disp_arbol), raw_arbol);
         assert_eq!(inactive.raw_to_display(raw_arbol), disp_arbol);
 
-        // La palabra `código` tiene estilo `code`.
         let disp_cod = inactive.display_text.find("código").unwrap();
         let span = inactive
             .spans
@@ -734,6 +1004,8 @@ mod tests {
             "Mira negrita con cursiva, tachado y notas ñ."
         );
         let link_pos = p.display_text.find("notas").unwrap();
+        assert_eq!(p.link_at_display(link_pos), Some("https://example.com"));
+        assert_eq!(p.link_at_display(0), None);
         let link_span = p
             .spans
             .iter()

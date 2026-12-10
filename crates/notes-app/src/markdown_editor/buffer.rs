@@ -632,9 +632,14 @@ impl Buffer {
         self.replace_range_inner(self.head..next, "", true, true, false)
     }
 
-    /// Salto de línea inteligente: continúa listas (`- `, `* `, `1. `, `- [ ] `) y citas (`> `),
-    /// o limpia el marcador si la línea de lista estaba vacía. En la línea 0 (título) solo
-    /// inserta `\n`.
+    /// Salto de línea inteligente:
+    /// - Dentro de un bloque de código cercado (` ``` `): conserva la sangría de la línea
+    ///   sin aplicar continuación de listas ni citas.
+    /// - Al final de una apertura de bloque sin cerrar (` ``` ` o ` ```lang `): inserta el
+    ///   cierre automático y deja el cursor dentro del bloque.
+    /// - Fuera de bloques de código: continúa listas (`- `, `* `, `1. `, `- [ ] `) y citas
+    ///   (`> `), o limpia el marcador si el elemento estaba vacío.
+    /// - En la línea 0 (título): solo inserta `\n`.
     pub fn insert_newline_smart(&mut self) -> bool {
         if self.has_selection() {
             let sel = self.selection();
@@ -647,6 +652,40 @@ impl Buffer {
         let line_range = self.line_range_at(self.head);
         let line = &self.text[line_range.clone()];
         let cursor_col = self.head - line_range.start;
+
+        if self.is_inside_code_block(line_ix) {
+            if super::markdown::is_closing_code_fence(line) {
+                return self.replace_range_inner(self.head..self.head, "\n", true, true, false);
+            }
+            let indent_len = line[..cursor_col]
+                .bytes()
+                .take_while(|&b| b == b' ' || b == b'\t')
+                .count();
+            let mut ins = String::with_capacity(1 + indent_len);
+            ins.push('\n');
+            ins.push_str(&line[..indent_len]);
+            return self.replace_range_inner(self.head..self.head, &ins, true, true, false);
+        }
+
+        // Si acaba de escribirse una apertura de bloque cercado (` ``` ` o ` ```rust `) sin
+        // par de cierre, cerrar el bloque automáticamente y dejar el cursor dentro.
+        if cursor_col == line.len()
+            && super::markdown::parse_opening_code_fence(line).is_some()
+            && self.count_code_fence_lines() % 2 == 1
+        {
+            let ticks = line.trim().bytes().take_while(|&b| b == b'`').count();
+            let mut ins = String::with_capacity(2 + ticks);
+            ins.push_str("\n\n");
+            for _ in 0..ticks {
+                ins.push('`');
+            }
+            let cursor_after = self.head + 1;
+            let changed = self.replace_range_inner(self.head..self.head, &ins, true, true, false);
+            if changed {
+                self.set_cursor(cursor_after);
+            }
+            return changed;
+        }
 
         if let Some(cont) = list_continuation(line)
             && cursor_col >= cont.marker_len
@@ -661,6 +700,40 @@ impl Buffer {
             return self.replace_range_inner(self.head..self.head, &ins, true, true, false);
         }
         self.replace_range_inner(self.head..self.head, "\n", true, true, false)
+    }
+
+    /// Indica si `line_ix` está dentro de un bloque de código cercado abierto en una línea anterior.
+    fn is_inside_code_block(&self, line_ix: usize) -> bool {
+        let mut in_code = false;
+        for (ix, range) in self.line_ranges().into_iter().enumerate() {
+            if ix == line_ix {
+                break;
+            }
+            if ix == 0 {
+                continue;
+            }
+            let line = &self.text[range];
+            if in_code {
+                if super::markdown::is_closing_code_fence(line) {
+                    in_code = false;
+                }
+            } else if super::markdown::parse_opening_code_fence(line).is_some() {
+                in_code = true;
+            }
+        }
+        in_code
+    }
+
+    /// Cuenta las líneas del cuerpo que tienen delimitador de bloque de código (` ``` `).
+    fn count_code_fence_lines(&self) -> usize {
+        self.line_ranges()
+            .into_iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, r)| {
+                super::markdown::parse_opening_code_fence(&self.text[r.clone()]).is_some()
+            })
+            .count()
     }
 
     /// Indenta o desindenta con `Tab` / `⇧Tab` las líneas tocadas por la selección.
@@ -823,6 +896,208 @@ impl Buffer {
         true
     }
 
+    /// Alterna un encabezado `# ` / `## ` / `### ` en las líneas cubiertas por la selección.
+    /// Nunca modifica la línea 0 (título de la nota).
+    pub fn toggle_heading(&mut self, level: u8) -> bool {
+        if !(1..=3).contains(&level) {
+            return false;
+        }
+        let sel = self.selection();
+        let first_line = self.line_index_at(sel.start);
+        let last_line = self.line_index_at(sel.end);
+        if last_line == 0 {
+            return false;
+        }
+        let ranges = self.line_ranges();
+        let block_start = ranges[first_line].start;
+        let block_end = ranges[last_line].end;
+        let original = &self.text[block_start..block_end];
+
+        let target = match level {
+            1 => "# ",
+            2 => "## ",
+            _ => "### ",
+        };
+
+        let all_match = original
+            .split('\n')
+            .enumerate()
+            .filter(|(i, _)| first_line + i > 0)
+            .all(|(_, line)| line.starts_with(target));
+
+        let mut rebuilt = String::with_capacity(original.len() + (last_line - first_line + 1) * 4);
+        let mut first_delta: isize = 0;
+        let mut total_delta: isize = 0;
+
+        for (i, line) in original.split('\n').enumerate() {
+            if i > 0 {
+                rebuilt.push('\n');
+            }
+            if first_line + i == 0 {
+                rebuilt.push_str(line);
+                continue;
+            }
+            let rest = strip_heading_prefix(line);
+            let next = if all_match {
+                rest.to_string()
+            } else {
+                format!("{target}{rest}")
+            };
+            let delta = next.len() as isize - line.len() as isize;
+            total_delta += delta;
+            if i == 0 {
+                first_delta = delta;
+            }
+            rebuilt.push_str(&next);
+        }
+
+        if rebuilt == original {
+            return false;
+        }
+        let had_selection = self.has_selection();
+        self.replace_range_inner(block_start..block_end, &rebuilt, true, true, false);
+        let max_end = block_start + rebuilt.len();
+        if had_selection {
+            let new_start = (sel.start as isize + first_delta)
+                .clamp(block_start as isize, max_end as isize) as usize;
+            let new_end = (sel.end as isize + total_delta)
+                .clamp(new_start as isize, max_end as isize) as usize;
+            self.set_selection(new_start, new_end);
+        } else {
+            let new_pos = (sel.start as isize + first_delta)
+                .clamp(block_start as isize, max_end as isize) as usize;
+            self.set_cursor(new_pos);
+        }
+        true
+    }
+
+    pub fn toggle_bullet_list(&mut self) -> bool {
+        self.toggle_block_prefix(BlockPrefix::Bullet)
+    }
+
+    pub fn toggle_ordered_list(&mut self) -> bool {
+        self.toggle_block_prefix(BlockPrefix::Ordered)
+    }
+
+    pub fn toggle_task_list(&mut self) -> bool {
+        self.toggle_block_prefix(BlockPrefix::Task)
+    }
+
+    pub fn toggle_quote(&mut self) -> bool {
+        self.toggle_block_prefix(BlockPrefix::Quote)
+    }
+
+    fn toggle_block_prefix(&mut self, kind: BlockPrefix) -> bool {
+        let sel = self.selection();
+        let first_line = self.line_index_at(sel.start);
+        let last_line = self.line_index_at(sel.end);
+        if last_line == 0 {
+            return false;
+        }
+        let ranges = self.line_ranges();
+        let block_start = ranges[first_line].start;
+        let block_end = ranges[last_line].end;
+        let original = &self.text[block_start..block_end];
+
+        let all_match = original
+            .split('\n')
+            .enumerate()
+            .filter(|(i, _)| first_line + i > 0)
+            .all(|(_, line)| strip_block_prefix(line).2 == Some(kind));
+
+        let mut rebuilt = String::with_capacity(original.len() + (last_line - first_line + 1) * 8);
+        let mut first_delta: isize = 0;
+        let mut total_delta: isize = 0;
+        let mut order_num: usize = 0;
+
+        for (i, line) in original.split('\n').enumerate() {
+            if i > 0 {
+                rebuilt.push('\n');
+            }
+            if first_line + i == 0 {
+                rebuilt.push_str(line);
+                continue;
+            }
+            let (indent, rest, _) = strip_block_prefix(line);
+            let next = if all_match {
+                format!("{}{rest}", &line[..indent])
+            } else {
+                match kind {
+                    BlockPrefix::Bullet => format!("{}- {rest}", &line[..indent]),
+                    BlockPrefix::Task => format!("{}- [ ] {rest}", &line[..indent]),
+                    BlockPrefix::Ordered => {
+                        order_num += 1;
+                        format!("{}{order_num}. {rest}", &line[..indent])
+                    }
+                    BlockPrefix::Quote => format!("> {rest}"),
+                }
+            };
+            let delta = next.len() as isize - line.len() as isize;
+            total_delta += delta;
+            if i == 0 {
+                first_delta = delta;
+            }
+            rebuilt.push_str(&next);
+        }
+
+        if rebuilt == original {
+            return false;
+        }
+        let had_selection = self.has_selection();
+        self.replace_range_inner(block_start..block_end, &rebuilt, true, true, false);
+        let max_end = block_start + rebuilt.len();
+        if had_selection {
+            let new_start = (sel.start as isize + first_delta)
+                .clamp(block_start as isize, max_end as isize) as usize;
+            let new_end = (sel.end as isize + total_delta)
+                .clamp(new_start as isize, max_end as isize) as usize;
+            self.set_selection(new_start, new_end);
+        } else {
+            let new_pos = (sel.start as isize + first_delta)
+                .clamp(block_start as isize, max_end as isize) as usize;
+            self.set_cursor(new_pos);
+        }
+        true
+    }
+
+    /// Inserta un bloque de código cercado (` ``` `) o envuelve la selección actual.
+    /// No actúa sobre la línea 0 (título) ni si el cursor ya está dentro de un bloque cercado.
+    pub fn insert_code_block(&mut self) -> bool {
+        let sel = self.selection();
+        let line_ix = self.line_index_at(sel.start);
+        if line_ix == 0 || self.is_inside_code_block(line_ix) {
+            return false;
+        }
+        let start_lr = self.line_range_at(sel.start);
+        if super::markdown::parse_opening_code_fence(&self.text[start_lr.clone()]).is_some() {
+            return false;
+        }
+        if sel.start < sel.end {
+            let inner = self.text[sel.clone()].to_string();
+            let end_lr = self.line_range_at(sel.end);
+            let lead = if sel.start > start_lr.start { "\n" } else { "" };
+            let trail = if sel.end < end_lr.end { "\n" } else { "" };
+            let replacement = format!("{lead}```\n{inner}\n```{trail}");
+            let inner_start = sel.start + lead.len() + 4;
+            let inner_end = inner_start + inner.len();
+            self.replace_range_inner(sel, &replacement, true, true, false);
+            self.set_selection(inner_start, inner_end);
+            return true;
+        }
+
+        let (replacement, cursor_rel) = if start_lr.is_empty() {
+            ("```\n\n```", 4)
+        } else if sel.start == start_lr.end {
+            ("\n```\n\n```", 5)
+        } else {
+            ("\n```\n\n```\n", 5)
+        };
+        let pos = sel.start;
+        self.replace_range_inner(pos..pos, replacement, true, true, false);
+        self.set_cursor(pos + cursor_rel);
+        true
+    }
+
     /// Alterna `- [ ] ` ↔ `- [x] ` (o `* [ ] ` ↔ `* [x] `) en la línea `line_ix`.
     pub fn toggle_checkbox_on_line(&mut self, line_ix: usize) -> bool {
         if line_ix == 0 {
@@ -890,6 +1165,50 @@ impl Buffer {
         }
         matches
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockPrefix {
+    Bullet,
+    Ordered,
+    Task,
+    Quote,
+}
+
+fn strip_heading_prefix(line: &str) -> &str {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=3).contains(&hashes) && line.as_bytes().get(hashes) == Some(&b' ') {
+        &line[hashes + 1..]
+    } else {
+        line
+    }
+}
+
+fn strip_block_prefix(line: &str) -> (usize, &str, Option<BlockPrefix>) {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let rest = &line[indent..];
+    for bullet in ["- ", "* "] {
+        if let Some(after) = rest.strip_prefix(bullet)
+            && (after.starts_with("[ ] ") || after.starts_with("[x] ") || after.starts_with("[X] "))
+        {
+            return (indent, &after[4..], Some(BlockPrefix::Task));
+        }
+    }
+    for bullet in ["- ", "* "] {
+        if let Some(after) = rest.strip_prefix(bullet) {
+            return (indent, after, Some(BlockPrefix::Bullet));
+        }
+    }
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && digits <= 6 && rest[digits..].starts_with(". ") {
+        return (indent, &rest[digits + 2..], Some(BlockPrefix::Ordered));
+    }
+    if indent == 0
+        && let Some(after) = rest.strip_prefix("> ")
+    {
+        return (0, after, Some(BlockPrefix::Quote));
+    }
+    (indent, rest, None)
 }
 
 struct ListContinuation {
@@ -1103,5 +1422,77 @@ mod tests {
         assert_eq!(&buf.text()[hits[0].clone()], "Árbol");
         assert_eq!(&buf.text()[hits[1].clone()], "árbol");
         assert_eq!(&buf.text()[hits[2].clone()], "ÁRBOL");
+    }
+
+    #[test]
+    fn smart_enter_handles_fenced_code_blocks_and_indentation() {
+        // Escribir apertura sin cierre auto-cierra el bloque y coloca el cursor dentro.
+        let mut buf = Buffer::from_note("Código", "```rust");
+        buf.set_cursor(buf.len());
+        assert!(buf.insert_newline_smart());
+        assert_eq!(buf.text(), "Código\n```rust\n\n```");
+        assert_eq!(buf.head(), "Código\n```rust\n".len());
+
+        // Dentro del bloque conserva sangría y NO continúa listas (`- `).
+        let mut inside = Buffer::from_note("Código", "```\n    - literal\n```");
+        let pos = "Código\n```\n    - literal".len();
+        inside.set_cursor(pos);
+        assert!(inside.insert_newline_smart());
+        assert_eq!(inside.text(), "Código\n```\n    - literal\n    \n```");
+
+        // Si el bloque ya está balanceado, pulsar Intro tras ` ```rust ` no añade otro cierre.
+        let mut balanced = Buffer::from_note("Código", "```rust\nlet x = 1;\n```");
+        let after_open = "Código\n```rust".len();
+        balanced.set_cursor(after_open);
+        assert!(balanced.insert_newline_smart());
+        assert_eq!(balanced.text(), "Código\n```rust\n\nlet x = 1;\n```");
+    }
+
+    #[test]
+    fn heading_list_quote_and_code_block_toggles() {
+        let mut buf = Buffer::from_note("Título", "Sección");
+        buf.set_cursor(buf.len());
+        assert!(buf.toggle_heading(2));
+        assert_eq!(buf.text(), "Título\n## Sección");
+        assert!(buf.toggle_heading(1));
+        assert_eq!(buf.text(), "Título\n# Sección");
+        assert!(buf.toggle_heading(1));
+        assert_eq!(buf.text(), "Título\nSección");
+
+        // No toca la línea del título.
+        buf.set_cursor(2);
+        assert!(!buf.toggle_heading(1));
+        assert!(!buf.toggle_bullet_list());
+        assert!(!buf.insert_code_block());
+
+        // Listas y cambio limpio entre viñeta, tareas, numerada y cita.
+        let mut list = Buffer::from_note("T", "uno\ndos");
+        let start = "T\n".len();
+        list.set_selection(start, list.len());
+        assert!(list.toggle_bullet_list());
+        assert_eq!(list.text(), "T\n- uno\n- dos");
+        assert!(list.toggle_ordered_list());
+        assert_eq!(list.text(), "T\n1. uno\n2. dos");
+        assert!(list.toggle_task_list());
+        assert_eq!(list.text(), "T\n- [ ] uno\n- [ ] dos");
+        assert!(list.toggle_quote());
+        assert_eq!(list.text(), "T\n> uno\n> dos");
+        assert!(list.toggle_quote());
+        assert_eq!(list.text(), "T\nuno\ndos");
+
+        // Bloque de código: sobre línea vacía y envolviendo selección.
+        let mut empty = Buffer::from_note("T", "\n");
+        empty.set_cursor("T\n".len());
+        assert!(empty.insert_code_block());
+        assert_eq!(empty.text(), "T\n```\n\n```\n");
+        assert_eq!(empty.head(), "T\n```\n".len());
+        // Ya dentro del bloque, volver a pulsarlo no anida otro bloque.
+        assert!(!empty.insert_code_block());
+
+        let mut wrap = Buffer::from_note("T", "fn main() {}");
+        wrap.set_selection("T\n".len(), wrap.len());
+        assert!(wrap.insert_code_block());
+        assert_eq!(wrap.text(), "T\n```\nfn main() {}\n```");
+        assert_eq!(&*wrap.selected_text(), "fn main() {}");
     }
 }

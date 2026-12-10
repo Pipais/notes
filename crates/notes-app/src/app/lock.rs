@@ -278,6 +278,7 @@ impl NotesApp {
                     vault,
                     editor: None,
                     status,
+                    hovered_link: None,
                     pending_save: None,
                     password_form: None,
                     shortcuts_panel: None,

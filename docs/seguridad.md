@@ -23,6 +23,7 @@ Contenido:
 - [14. Adjuntos cifrados aparte, cada uno con su clave](#14-adjuntos-cifrados-aparte-cada-uno-con-su-clave)
 - [15. Límites específicos de Linux (Debian 13)](#15-límites-específicos-de-linux-debian-13)
 - [16. Comprobación de actualizaciones (apagada por defecto)](#16-comprobación-de-actualizaciones-apagada-por-defecto)
+- [17. Enlaces seguros en el editor y sin imágenes remotas](#17-enlaces-seguros-en-el-editor-y-sin-imágenes-remotas)
 - [Excepciones para desarrollo](#excepciones-para-desarrollo)
 - [Criptografía](#criptografía)
 
@@ -417,6 +418,26 @@ ejecutados: [docs/debian.md](debian.md).
 - **No cubre:** si un programa con acceso a tu carpeta de baúles escribe `si` en
   `actualizaciones`, la app haría la consulta a GitHub igualmente — pero la URL de la API
   y la de la release están fijadas en el código y nunca se envía ningún dato del baúl.
+
+## 17. Enlaces seguros en el editor y sin imágenes remotas
+
+- **Qué protege:** que abrir una nota filtre tu IP o ejecute acciones locales sin que te
+  des cuenta. Muchos editores Markdown cargan imágenes remotas (`![alt](https://…)`) en
+  cuanto abres el documento (píxeles de seguimiento) o pasan cualquier esquema de URL al
+  sistema operativo (`file://`, `shortcuts://`, `javascript:`…).
+- **Cómo:**
+  - El editor nunca interpreta ni descarga imágenes remotas (`![alt](url)` se muestra como
+    texto literal; las imágenes dentro de una nota son siempre adjuntos cifrados locales).
+  - Los enlaces `[texto](url)` solo se reconocen como clicables si el esquema es
+    `https://`, `http://` o `mailto:`, sin espacios ni caracteres de control; cualquier
+    otro esquema queda como texto plano sin estilo.
+  - Un clic normal siempre coloca el cursor para editar: un enlace solo se abre con
+    `⌘+clic` (macOS) o `Ctrl+clic` (Linux/Windows), y al pasar el ratón encima la barra
+    de estado enseña la URL de destino antes de abrir nada.
+- **Coste:** para abrir un enlace hace falta pulsar `⌘` o `Ctrl` al hacer clic, y las
+  imágenes referenciadas por URL externa no se previsualizan dentro de la nota.
+- **No cubre:** el destino del sitio web una vez que decides abrir un enlace `https://` o
+  `http://` en tu navegador.
 
 ## Excepciones para desarrollo
 
