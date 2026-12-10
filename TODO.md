@@ -108,11 +108,10 @@ y hace falta un Windows real (PC o máquina virtual) para probar cada protecció
 atacándola, como se ha hecho en Mac.
 
 - **Estado:** la interfaz (GPUI) ya funciona en Windows (es la de Zed) y el núcleo es Rust
-  sin nada de plataforma. Del código propio de Windows solo están la exclusión de
+  sin nada de plataforma; `.github/workflows/ci.yml` ya compila y pasa `clippy` y tests en
+  `windows-latest` en cada PR. Del código propio de Windows solo están la exclusión de
   capturas (`capture.rs`) y la ruta del baúl (`paths.rs`). No se puede compilar para
   Windows desde un Mac: GPUI necesita el compilador de recursos de Windows (`llvm-rc`).
-- **Fase 1, compilar en GitHub Actions** con `windows-latest` (`cargo check` y tests) para
-  ver qué falla. En repositorio privado, los minutos de Windows cuentan el doble.
 - **Fase 2, versión básica:** atajos con Ctrl en vez de ⌘ (y mostrarlos como "Ctrl+N";
   fn⌃↑ es Ctrl+RePág), textos que nombran el Mac ("Papelera del Mac", "Finder",
   "suspender el Mac"), comprobar `%APPDATA%\notes` y los permisos de los archivos (hoy
@@ -171,13 +170,11 @@ Mac.
     antiguas: para que un `.deb` sirva en Debian y Ubuntu a la vez hay que compilar sobre
     una base con `glibc` antigua o usar Flatpak.
 - **Estado:** la interfaz (GPUI) ya funciona en Linux (requiere Vulkan, por hardware o
-  `lavapipe`) y el núcleo es Rust sin nada de plataforma con archivos `0600`. Ya existen
-  `hardening.rs` (`RLIMIT_CORE=0` y `PR_SET_DUMPABLE=0`), `paths.rs`
+  `lavapipe`) y el núcleo es Rust sin nada de plataforma con archivos `0600`;
+  `.github/workflows/ci.yml` ya compila y pasa `clippy` y tests en `ubuntu-latest` en cada
+  PR. Ya existen `hardening.rs` (`RLIMIT_CORE=0` y `PR_SET_DUMPABLE=0`), `paths.rs`
   (`$XDG_DATA_HOME/notes` con `0700`), el reloj `CLOCK_BOOTTIME` en `system_lock.rs` y la
   detección de Wayland/X11 en `capture.rs`.
-- **Fase 1, compilar en GitHub Actions** con `ubuntu-latest` (`cargo check`, tests y
-  `clippy`), instalando las librerías de sistema que pide GPUI (`libxkbcommon-dev`,
-  `libwayland-dev`, `libvulkan-dev`, etc.).
 - **Fase 2, versión básica:** atajos con Ctrl en vez de ⌘ y textos neutros sin nombrar el
   Mac (compartido con Windows), mandar baúles a la papelera de FreeDesktop
   (`~/.local/share/Trash` o portal `org.freedesktop.portal.Trash`), usar siempre Wayland
