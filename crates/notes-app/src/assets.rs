@@ -12,14 +12,18 @@ icon_assets!(
     ExtraIcons,
     [
         ArrowUpDown,
+        ExternalLink,
         FolderPlus,
         Keyboard,
         Lock,
         Monitor,
+        Palette,
         Paperclip,
         Pin,
         PinOff,
+        RefreshCw,
         Share2,
+        Sparkles,
         SquarePen,
         Trash
     ]

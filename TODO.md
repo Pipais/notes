@@ -20,22 +20,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 - **Mostrar la versión instalada y las licencias dentro de la app.** Enseñar la versión
   (`CARGO_PKG_VERSION`) y el acceso a los avisos de licencia (p. ej. en el pie de Ajustes
   o en un panel «Acerca de notes»).
-- **Avisar de que hay una versión nueva (desactivado por defecto).** Hoy la app no se
-  conecta a nada: no lleva cliente HTTP ni TLS. Si se añade, que sea así:
-  - Una opción en Ajustes («Buscar actualizaciones»), apagada hasta que el usuario la
-    active. Con ella, una vez al día pregunta por HTTPS a la API de GitHub
-    (`/repos/Pipais/notes/releases/latest`) si hay una versión mayor que
-    `CARGO_PKG_VERSION`.
-  - Si la hay, muestra «Hay una versión nueva (X.Y.Z)» con un botón que abre la página de
-    la release. El enlace se construye con el número de versión, nunca se toma de la
-    respuesta, para que una respuesta manipulada no pueda mandar a otro sitio.
-  - Nunca descarga ni instala nada: el usuario actualiza a mano y comprueba el SHA-256 y
-    la atestación, como en «Instalar». Nada de actualización automática mientras la app
-    no esté notarizada: un actualizador que sustituye el binario es justo lo que
-    atacaría alguien.
-  - Coste: un cliente HTTPS con TLS (unas 20–30 crates más en `notes-app`, revisando sus
-    licencias en `about.toml`), y GitHub ve la IP y que se usa `notes` una vez al día.
-    Explicarlo en `docs/seguridad.md` y en el README («solo se conecta si lo activas»).
 
 ## A largo plazo
 

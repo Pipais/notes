@@ -179,7 +179,11 @@ Debian 13: [docs/debian.md](docs/debian.md).
   arriba y de abajo (fn⌃↑ y fn⌃↓ / Ctrl+RePág y Ctrl+AvPág), mandar la nota a la papelera
   (⇧⌘⌫ / Ctrl+Mayús+Retroceso), mostrar u ocultar la barra lateral (⌃⌘S / Ctrl+B) y
   bloquear (⌘L / Ctrl+L).
-- Modo claro, oscuro o el del sistema.
+- Modo claro, oscuro o el del sistema, y temas visuales en Ajustes → Tema (**Clásico**,
+  **Liquid Glass** con `NSGlassEffectView` nativo en macOS 26+ y **Papel**).
+- Comprobación opcional de nuevas versiones en Ajustes → Actualizaciones (**apagada por
+  defecto**: solo se conecta a GitHub si la activas o pulsas «Comprobar ahora», una vez al
+  día, sin enviar datos de tus notas y sin descargar ni instalar nada automáticamente).
 - Se bloquea a mano, tras un rato sin actividad (5 minutos si no eliges otro tiempo) y
   en cuanto el equipo se suspende o se bloquea la pantalla. Se puede cambiar la
   contraseña.

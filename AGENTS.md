@@ -63,10 +63,13 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
     shortcuts_panel.rs   Atajos de teclado globales y panel de configuración.
   src/attachments.rs   Adjuntos en la interfaz: leer archivos, imágenes, tamaños y
                        guardar una copia sin cifrar.
-  src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.
+  src/appearance.rs    Modo claro, oscuro o del sistema (`apariencia`) y temas visuales
+                       (`tema`: Clásico, Liquid Glass y Papel).
   src/auto_lock.rs     Tiempos de autobloqueo que se pueden elegir (el elegido va dentro
                        del baúl, cifrado).
   src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
+  src/glass.rs         Vidrio líquido nativo en macOS (`NSGlassEffectView` en macOS 26+,
+                       fallback a vibrancia en macOS 12–15).
   src/hardening.rs     Sin volcados de memoria (`RLIMIT_CORE=0`), sin depurador
                        (`PT_DENY_ATTACH` en macOS, `PR_SET_DUMPABLE=0` en Linux).
   src/capture.rs       Excluir la ventana de capturas de pantalla y detectar Wayland,
@@ -93,6 +96,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        en Linux no puede distinguirlos (avisa `secure_input.rs`).
   src/trash.rs         Mandar un baúl eliminado a la Papelera (macOS y FreeDesktop Trash
                        v1.0 en Linux).
+  src/updates.rs       Comprobación opcional de nuevas versiones en GitHub Releases
+                       (apagada por defecto; HTTPS con TLS del sistema, sin descargas).
   src/system_lock.rs   Bloquear al suspender, bloquear la pantalla o cambiar de usuario
                        (macOS y D-Bus `systemd-logind`/ScreenSaver en Linux); reloj del
                        autobloqueo que cuenta el tiempo dormido.

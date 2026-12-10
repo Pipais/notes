@@ -9,6 +9,7 @@ mod auto_lock;
 mod capture;
 mod clipboard;
 mod dates;
+mod glass;
 mod hardening;
 mod import;
 mod note_search;
@@ -20,6 +21,7 @@ mod shortcuts;
 mod synthetic_input;
 mod system_lock;
 mod trash;
+mod updates;
 mod vaults;
 
 use gpui_kit::*;
@@ -82,6 +84,18 @@ fn main() {
         // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
         cx.on_window_closed(|cx, _| cx.quit()).detach();
 
+        #[cfg(target_os = "macos")]
+        let titlebar = Some(TitlebarOptions {
+            title: Some("notes".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(18.), px(18.))),
+        });
+        #[cfg(not(target_os = "macos"))]
+        let titlebar = Some(TitlebarOptions {
+            title: Some("notes".into()),
+            ..Default::default()
+        });
+
         let options = WindowOptions {
             app_id: Some(APP_ID.into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -89,10 +103,7 @@ fn main() {
                 size(px(980.), px(660.)),
                 cx,
             ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("notes".into()),
-                ..Default::default()
-            }),
+            titlebar,
             ..Default::default()
         };
 

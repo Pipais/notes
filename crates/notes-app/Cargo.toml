@@ -18,6 +18,9 @@ raw-window-handle = "0.6"
 async-channel = "2"
 # Medidor de fuerza de la contraseña (ver password_strength.rs).
 zxcvbn = { version = "3", default-features = false }
+# Comprobación opcional de nuevas versiones por HTTPS usando el TLS del sistema (ver updates.rs).
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

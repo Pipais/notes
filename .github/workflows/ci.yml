@@ -76,6 +76,7 @@ jobs:
             libfontconfig1-dev \
             libfreetype-dev \
             libvulkan-dev \
+            libssl-dev \
             dbus-daemon \
             desktop-file-utils
 
