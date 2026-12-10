@@ -408,6 +408,31 @@ mod platform {
         }
     }
 
+    /// Comprueba con el bus que el emisor único de `msg` es realmente el dueño actual de
+    /// `org.freedesktop.login1` (bloquea señales falsificadas tanto broadcast como unicast).
+    async fn is_from_login1(conn: &Connection, msg: &zbus::Message) -> bool {
+        let header = msg.header();
+        let Some(sender) = header.sender() else {
+            return false;
+        };
+        let Ok(reply) = conn
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetNameOwner",
+                &(LOGIN1_BUS,),
+            )
+            .await
+        else {
+            return false;
+        };
+        reply
+            .body()
+            .deserialize::<String>()
+            .is_ok_and(|owner| owner == sender.as_str())
+    }
+
     pub(super) async fn watch_system_connection(
         conn: Connection,
         tx: async_channel::Sender<Reason>,
@@ -421,9 +446,13 @@ mod platform {
             let mut tasks = Vec::new();
 
             // 1. Suspensión: suscribir antes de adquirir el inhibidor para no perder señales.
+            // Fijamos `.sender(LOGIN1_BUS)` para que `dbus-daemon` descarte señales broadcast
+            // falsificadas por procesos sin privilegios, y verificamos además el dueño real
+            // contra señales unicast dirigidas a nuestro nombre único.
             let sleep_rule = MatchRule::builder()
                 .msg_type(MessageType::Signal)
-                .path(LOGIN1_PATH)
+                .sender(LOGIN1_BUS)
+                .and_then(|b| b.path(LOGIN1_PATH))
                 .and_then(|b| b.interface(LOGIN1_MANAGER))
                 .and_then(|b| b.member("PrepareForSleep"))
                 .map(|b| b.build());
@@ -442,6 +471,9 @@ mod platform {
                         let Ok(msg) = item else {
                             break;
                         };
+                        if !is_from_login1(&conn_sleep, &msg).await {
+                            continue;
+                        }
                         let Ok(start) = msg.body().deserialize::<bool>() else {
                             continue;
                         };
@@ -466,7 +498,8 @@ mod platform {
             {
                 let lock_rule = MatchRule::builder()
                     .msg_type(MessageType::Signal)
-                    .path(session_path.as_ref())
+                    .sender(LOGIN1_BUS)
+                    .and_then(|b| b.path(session_path.as_ref()))
                     .and_then(|b| b.interface(LOGIN1_SESSION))
                     .and_then(|b| b.member("Lock"))
                     .map(|b| b.build());
@@ -474,11 +507,18 @@ mod platform {
                 if let Ok(rule) = lock_rule
                     && let Ok(mut stream) = MessageStream::for_match_rule(rule, &conn, None).await
                 {
+                    let conn_lock = conn.clone();
                     let tx_lock = tx.clone();
                     tasks.push(ex.spawn(async move {
                         while let Some(item) = stream.next().await {
-                            if tx_lock.is_closed() || item.is_err() {
+                            if tx_lock.is_closed() {
                                 break;
+                            }
+                            let Ok(msg) = item else {
+                                break;
+                            };
+                            if !is_from_login1(&conn_lock, &msg).await {
+                                continue;
                             }
                             let _ = tx_lock.try_send(Reason::ScreenLocked);
                         }
@@ -487,7 +527,8 @@ mod platform {
 
                 let props_rule = MatchRule::builder()
                     .msg_type(MessageType::Signal)
-                    .path(session_path.as_ref())
+                    .sender(LOGIN1_BUS)
+                    .and_then(|b| b.path(session_path.as_ref()))
                     .and_then(|b| b.interface(DBUS_PROPERTIES))
                     .and_then(|b| b.member("PropertiesChanged"))
                     .and_then(|b| b.add_arg(LOGIN1_SESSION))
@@ -496,6 +537,7 @@ mod platform {
                 if let Ok(rule) = props_rule
                     && let Ok(mut stream) = MessageStream::for_match_rule(rule, &conn, None).await
                 {
+                    let conn_props = conn.clone();
                     let tx_props = tx.clone();
                     tasks.push(ex.spawn(async move {
                         while let Some(item) = stream.next().await {
@@ -505,6 +547,9 @@ mod platform {
                             let Ok(msg) = item else {
                                 break;
                             };
+                            if !is_from_login1(&conn_props, &msg).await {
+                                continue;
+                            }
                             let Ok((iface, changed, _invalidated)) = msg.body().deserialize::<(
                                 String,
                                 HashMap<String, OwnedValue>,
@@ -773,7 +818,16 @@ mod tests {
                 .build()
                 .await
                 .unwrap();
+            let sys_client_name = sys_client
+                .unique_name()
+                .expect("nombre único en el bus")
+                .to_string();
             let sess_client = zbus::connection::Builder::address(addr.as_str())
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let attacker = zbus::connection::Builder::address(addr.as_str())
                 .unwrap()
                 .build()
                 .await
@@ -817,6 +871,65 @@ mod tests {
                     "debe adquirir el inhibidor de sueño al arrancar"
                 );
                 assert!(!is_pipe_closed(&inhibit_readers.lock().unwrap()[0]));
+
+                // 0. Ataque de suplantación: un cliente que NO es dueño de `org.freedesktop.login1`
+                // intenta falsificar PrepareForSleep(true) (broadcast y unicast), Session.Lock y
+                // PropertiesChanged(Active=false). Deben ignorarse y el inhibidor seguir abierto.
+                attacker
+                    .emit_signal(
+                        None::<&str>,
+                        "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager",
+                        "PrepareForSleep",
+                        &(true,),
+                    )
+                    .await
+                    .unwrap();
+                attacker
+                    .emit_signal(
+                        Some(sys_client_name.as_str()),
+                        "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager",
+                        "PrepareForSleep",
+                        &(true,),
+                    )
+                    .await
+                    .unwrap();
+                attacker
+                    .emit_signal(
+                        None::<&str>,
+                        SESSION_PATH,
+                        "org.freedesktop.login1.Session",
+                        "Lock",
+                        &(),
+                    )
+                    .await
+                    .unwrap();
+                let mut spoofed_props: HashMap<&str, Value<'_>> = HashMap::new();
+                spoofed_props.insert("Active", Value::Bool(false));
+                attacker
+                    .emit_signal(
+                        None::<&str>,
+                        SESSION_PATH,
+                        "org.freedesktop.DBus.Properties",
+                        "PropertiesChanged",
+                        &(
+                            "org.freedesktop.login1.Session",
+                            spoofed_props,
+                            Vec::<&str>::new(),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                smol::Timer::after(Duration::from_millis(120)).await;
+                assert!(
+                    rx.try_recv().is_err(),
+                    "las señales falsificadas de otro cliente deben ignorarse"
+                );
+                assert!(
+                    !is_pipe_closed(&inhibit_readers.lock().unwrap()[0]),
+                    "una señal falsificada no puede hacer soltar el inhibidor de sueño"
+                );
 
                 // 1. PrepareForSleep(true) -> Reason::Sleep + suelta inhibidor tras la demora.
                 server

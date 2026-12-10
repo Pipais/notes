@@ -1561,7 +1561,9 @@ mod platform {
 
                 if req.selection == self.atoms.clipboard
                     && let Some(&own_ts) = self.selection.active_handle()
-                    && (req.time == CURRENT_TIME || own_ts == CURRENT_TIME || req.time >= own_ts)
+                    && (req.time == CURRENT_TIME
+                        || own_ts == CURRENT_TIME
+                        || (req.time.wrapping_sub(own_ts) as i32) >= 0)
                 {
                     if req.target == self.atoms.targets {
                         let targets = [
@@ -2052,7 +2054,24 @@ mod tests {
             assert_eq!(still_ext.stdout, b"copiado-externo");
             drop(_guard);
 
-            // 4. Texto grande (> 64 KiB, supera el buffer de pipe del kernel).
+            // 4. Dos copias seguidas sin borrar entre medias: borrar la primera deja intacta la segunda.
+            let copy_a = copy("copia-a-wl").expect("copia A Wayland");
+            let copy_b = copy("copia-b-wl").expect("copia B Wayland");
+            clear_if_unchanged(copy_a);
+            let still_b = Command::new("wl-paste")
+                .arg("--no-newline")
+                .output()
+                .expect("wl-paste copia B");
+            assert!(still_b.status.success());
+            assert_eq!(still_b.stdout, b"copia-b-wl");
+            clear_if_unchanged(copy_b);
+            let cleared_b = Command::new("wl-paste")
+                .arg("--no-newline")
+                .output()
+                .expect("wl-paste tras borrar B");
+            assert!(!cleared_b.status.success() || cleared_b.stdout.is_empty());
+
+            // 5. Texto grande (> 64 KiB, supera el buffer de pipe del kernel).
             let big = "Línea secreta con ñ y €.\n".repeat(6_000);
             let copied_big = copy(&big).expect("copia grande Wayland");
             let big_out = Command::new("wl-paste")
@@ -2154,7 +2173,24 @@ mod tests {
             assert_eq!(still_ext.stdout, b"externo-x11");
             drop(_guard);
 
-            // 4. Texto grande (> 300 KiB, ejercita transferencia incremental ICCCM INCR).
+            // 4. Dos copias seguidas sin borrar entre medias: borrar la primera deja intacta la segunda.
+            let copy_a = copy("copia-a-x11").expect("copia A X11");
+            let copy_b = copy("copia-b-x11").expect("copia B X11");
+            clear_if_unchanged(copy_a);
+            let still_b = Command::new("xclip")
+                .args(["-o", "-selection", "clipboard", "-t", "UTF8_STRING"])
+                .output()
+                .expect("xclip copia B");
+            assert!(still_b.status.success());
+            assert_eq!(still_b.stdout, b"copia-b-x11");
+            clear_if_unchanged(copy_b);
+            let cleared_b = Command::new("xclip")
+                .args(["-o", "-selection", "clipboard"])
+                .output()
+                .expect("xclip tras borrar B");
+            assert!(!cleared_b.status.success() || cleared_b.stdout.is_empty());
+
+            // 5. Texto grande (> 300 KiB, ejercita transferencia incremental ICCCM INCR).
             let big = "Bloque X11 con acentos áéíóú y €.\n".repeat(12_000);
             let copied_big = copy(&big).expect("copia grande X11");
             let big_out = Command::new("xclip")
