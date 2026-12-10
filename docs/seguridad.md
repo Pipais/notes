@@ -22,6 +22,7 @@ Contenido:
 - [13. La app, firmada con el runtime endurecido](#13-la-app-firmada-con-el-runtime-endurecido)
 - [14. Adjuntos cifrados aparte, cada uno con su clave](#14-adjuntos-cifrados-aparte-cada-uno-con-su-clave)
 - [15. Límites específicos de Linux (Debian 13)](#15-límites-específicos-de-linux-debian-13)
+- [16. Comprobación de actualizaciones (apagada por defecto)](#16-comprobación-de-actualizaciones-apagada-por-defecto)
 - [Excepciones para desarrollo](#excepciones-para-desarrollo)
 - [Criptografía](#criptografía)
 
@@ -60,7 +61,8 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   "miran" la pantalla haciendo capturas continuas.
 - **Cómo:**
   - En **macOS**, la ventana se excluye de capturas y grabaciones
-    (`NSWindow.sharingType = .none`); en ellas sale vacía.
+    (`NSWindow.sharingType = .none`); en ellas sale vacía, también con el tema Liquid
+    Glass (`NSGlassEffectView` y capa transparente).
   - En **Linux sobre Wayland** no hay forma de excluir una ventana. Los clientes Wayland
     no pueden capturar la pantalla, y las apps aisladas (Flatpak) pasan por el diálogo del
     portal (`xdg-desktop-portal`), pero **GNOME 48 deja grabar la pantalla a cualquier
@@ -388,6 +390,28 @@ Además:
 
 Detalles técnicos completos, guía de pruebas en Debian 13 y resultados de los ataques
 ejecutados: [docs/debian.md](debian.md).
+
+## 16. Comprobación de actualizaciones (apagada por defecto)
+
+- **Qué protege:** tu privacidad de red y la integridad del binario. Por defecto `notes`
+  **no se conecta a nada**: mientras no actives «Buscar actualizaciones» en Ajustes (o
+  pulses «Comprobar ahora»), nunca abre una conexión de red.
+- **Cómo:** si la activas, una vez al día hace una petición HTTPS (`ureq` con el TLS y
+  los certificados raíz del sistema, sin redirecciones y con un límite de 64 KiB) a
+  `https://api.github.com/repos/Pipais/notes/releases/latest`, enviando solo la versión
+  de la app en el `User-Agent` (ningún dato de tus baúles ni de tus notas). Extrae
+  únicamente `tag_name` si es una versión estable `X.Y.Z` (ignora borradores,
+  prereleases y cualquier URL de la respuesta) y, si es mayor que la instalada, construye
+  el enlace fijo `https://github.com/Pipais/notes/releases/tag/vX.Y.Z` con esos tres
+  números. Nunca descarga ni instala nada: tú decides cuándo actualizar y compruebas el
+  SHA-256 y la atestación.
+- **Coste:** añade un cliente HTTPS ligero (`ureq` sobre el TLS nativo del sistema). Si
+  activas la búsqueda automática, GitHub ve tu dirección IP y que usas `notes` una vez al
+  día. La preferencia se guarda en el archivo sin cifrar `actualizaciones` junto al baúl
+  (solo `si`/`no`, la fecha de la última comprobación y la última versión vista).
+- **No cubre:** si un programa con acceso a tu carpeta de baúles escribe `si` en
+  `actualizaciones`, la app haría la consulta a GitHub igualmente — pero la URL de la API
+  y la de la release están fijadas en el código y nunca se envía ningún dato del baúl.
 
 ## Excepciones para desarrollo
 

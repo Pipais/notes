@@ -164,6 +164,7 @@ jobs:
                 libfontconfig1-dev \
                 libfreetype-dev \
                 libvulkan-dev \
+                libssl-dev \
                 dpkg-dev \
                 binutils \
                 dbus-daemon \

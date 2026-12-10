@@ -7,9 +7,11 @@ use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{Error as VaultError, Recovery, Vault, Zeroizing};
 
+use crate::glass::WindowGlass;
 use crate::password_strength::Strength;
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
@@ -437,8 +439,15 @@ impl NotesApp {
         }
         cx.notify();
     }
-    pub(super) fn render_locked(&self, locked: &Locked, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_locked(
+        &self,
+        locked: &Locked,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
+        let glass = self.app_theme.is_glass();
+        let mac_chrome = cfg!(target_os = "macos") && !window.is_fullscreen();
         let first = locked.names.is_empty();
         let (heading, button) = match (locked.creating, locked.recovering, first) {
             (true, _, true) => ("Crea tu baúl", "Crear baúl"),
@@ -452,10 +461,11 @@ impl NotesApp {
             .gap_3()
             .w(px(380.))
             .p_6()
-            .rounded_lg()
+            .rounded(if glass { px(16.) } else { px(8.) })
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
+            .when(glass, |d| d.shadow_lg())
             .child(
                 div()
                     .text_2xl()
@@ -590,19 +600,41 @@ impl NotesApp {
         } else {
             self.vaults.path(&self.current).display().to_string()
         };
+        let bg = if glass && WindowGlass::supported() {
+            transparent_black()
+        } else {
+            theme.muted
+        };
         div()
             .v_flex()
             .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .bg(theme.muted)
-            .child(card)
+            .bg(bg)
+            .when(mac_chrome, |d| {
+                d.child(
+                    div()
+                        .h(px(36.))
+                        .w_full()
+                        .flex_none()
+                        .window_control_area(WindowControlArea::Drag),
+                )
+            })
+            .children(self.render_warnings(&theme))
+            .children(self.render_update_banner(cx))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(footer),
+                    .v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(card)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(footer),
+                    ),
             )
             .into_any_element()
     }
