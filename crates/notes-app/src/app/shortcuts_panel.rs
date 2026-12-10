@@ -144,7 +144,7 @@ impl NotesApp {
         };
         u.shortcuts_panel = None;
         if let Some(editor) = &u.editor {
-            editor.body.update(cx, |s, cx| s.focus(window, cx));
+            editor.doc.update(cx, |d, cx| d.focus(window, cx));
         }
         cx.notify();
     }

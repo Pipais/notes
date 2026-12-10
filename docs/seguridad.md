@@ -50,6 +50,11 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   - En **Linux (Debian 13)**, con `prctl(PR_SET_DUMPABLE, 0)`: hace que `/proc/<pid>/mem`
     y `/proc/<pid>/maps` pasen a pertenecer a `root` y que `ptrace` (`gdb`, `strace`) del
     mismo usuario falle incluso con `yama/ptrace_scope = 0`. Comprobado en Debian 13.8.
+  - Además, el editor Markdown propio (`markdown_editor/`) guarda tanto el texto de la
+    nota abierta como su historial de deshacer/rehacer en buffers `Zeroizing`, que se
+    borran de memoria al cambiar de nota, bloquear o cerrar la app (las copias efímeras
+    que moldea GPUI en pantalla y los campos auxiliares de `gpui-kit` siguen protegidos
+    por el aislamiento de memoria del proceso).
 - **Coste:** ninguno en el uso normal.
 - **No cubre:** root/administrador (nada puede). En Linux, tampoco impide que el kernel
   pagine memoria del proceso a una partición **swap sin cifrar**; si el equipo tiene

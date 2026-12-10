@@ -82,6 +82,14 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
                        textos en español y niveles pensados para Argon2).
   src/import.rs        Importar notas de archivos Markdown o de texto (y de carpetas).
+  src/markdown_editor/ Editor Markdown propio en GPUI con Live Preview:
+    mod.rs               Fachada pública (`MarkdownEditor`, `MarkdownEditorEvent`).
+    buffer.rs            Buffer único UTF-8 en `Zeroizing<String>`, historial reversible
+                         borrable, IME/UTF-16, listas inteligentes y búsqueda `⌘F`.
+    markdown.rs          Clasificación de bloques, estilos en línea y proyección
+                         bidireccional Live Preview.
+    view.rs              Entidad GPUI, `EntityInputHandler`, columna centrada (~740 px)
+                         y renderizado de líneas de altura variable.
   src/note_search.rs   Buscar en todas las notas (sin mayúsculas ni tildes) y el
                        fragmento de texto de cada resultado.
   src/paths.rs         Ubicación del baúl por sistema operativo.
@@ -284,8 +292,10 @@ archivo temporal y bórralo al terminar.
 ## Limitaciones conocidas
 
 - Con el baúl abierto, root/administrador puede leer la memoria. No tiene solución.
-- Los campos de texto de gpui-kit guardan copias (`SharedString`, historial de deshacer)
-  que no podemos borrar; la defensa es que nadie pueda leer la memoria del proceso.
+- El editor de notas propio borra su buffer e historial de deshacer con `Zeroizing`, pero
+  los campos auxiliares de gpui-kit (búsqueda, contraseñas) y las líneas moldeadas por
+  GPUI (`SharedString`) guardan copias que no podemos borrar; la defensa sigue siendo que
+  nadie pueda leer la memoria del proceso.
 - Windows: falta proteger la memoria del proceso.
 - Linux X11 no permite excluir la ventana de capturas; la app lo avisa.
 - La app se crea sin accesibilidad para no exponer las notas, así que VoiceOver, Orca y

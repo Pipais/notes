@@ -553,7 +553,6 @@ impl NotesApp {
             return None;
         };
         let inputs = [
-            u.editor.as_ref().map(|e| &e.title),
             u.search.as_ref().map(|s| &s.input),
             u.renaming.as_ref().map(|r| &r.input),
             Some(&u.filter),
@@ -566,12 +565,12 @@ impl NotesApp {
                 return Some(Zeroizing::new(state.selected_text().to_string()));
             }
         }
-        let body = &u.editor.as_ref()?.body;
-        let state = body.read(cx);
+        let doc = &u.editor.as_ref()?.doc;
+        let state = doc.read(cx);
         state
             .focus_handle(cx)
             .is_focused(window)
-            .then(|| Zeroizing::new(state.selected_text().to_string()))
+            .then(|| state.selected_text())
     }
 
     /// Borra el portapapeles si sigue teniendo lo que se copió desde la app.
@@ -758,7 +757,7 @@ impl NotesApp {
                             if let Screen::Unlocked(u) = &this.screen
                                 && let Some(editor) = &u.editor
                             {
-                                editor.body.update(cx, |s, cx| s.focus(window, cx));
+                                editor.doc.update(cx, |d, cx| d.focus(window, cx));
                             }
                         }
                     }))

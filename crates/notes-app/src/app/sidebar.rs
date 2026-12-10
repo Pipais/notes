@@ -547,7 +547,7 @@ impl NotesApp {
         let editor = u.editor.as_ref().filter(|e| e.id == id);
         // El título en edición puede ir por delante de lo guardado.
         let title = match editor {
-            Some(e) => e.title.read(cx).value().to_string(),
+            Some(e) => e.doc.read(cx).title(),
             None => note.title().to_string(),
         };
         let (title, color) = if title.trim().is_empty() {
