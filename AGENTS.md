@@ -46,7 +46,21 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        (`notes.1`).
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las
                        notas (ni en macOS ni por AT-SPI2 en Linux).
-  src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
+  src/app/             Interfaz principal dividida por áreas:
+    mod.rs               Estado raíz (`NotesApp`, `Screen`, `Unlocked`), vista
+                         desbloqueada, menú de Ajustes, portapapeles y cierre limpio.
+    lock.rs              Pantalla de bloqueo, abrir/crear, recuperación desde `.bak` y
+                         selector/importación de baúles.
+    sidebar.rs           Barra lateral: árbol de carpetas, notas, papelera, filtro y
+                         arrastrar.
+    editor.rs            Editor de la nota abierta, autoguardado, búsqueda en la nota y
+                         papelera.
+    attachments.rs       Adjuntos de la nota abierta y visor de imágenes.
+    password.rs          Panel de cambio de contraseña del baúl.
+    vault_panel.rs       Panel del baúl: renombrar, copia cifrada y eliminar.
+    share.rs             Panel para compartir una nota como baúl cifrado o Markdown.
+    import_panel.rs      Importar notas desde archivos/carpetas y resumen.
+    shortcuts_panel.rs   Atajos de teclado globales y panel de configuración.
   src/attachments.rs   Adjuntos en la interfaz: leer archivos, imágenes, tamaños y
                        guardar una copia sin cifrar.
   src/appearance.rs    Modo claro, oscuro o del sistema; preferencia en `apariencia`.

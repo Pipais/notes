@@ -37,12 +37,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
     licencias en `about.toml`), y GitHub ve la IP y que se usa `notes` una vez al día.
     Explicarlo en `docs/seguridad.md` y en el README («solo se conecta si lo activas»).
 
-## Mantenimiento
-
-- **Trocear `crates/notes-app/src/app.rs`.** Ya ronda las 4.800 líneas; dividirlo en
-  módulos más pequeños (pantalla de bloqueo, barra lateral, editor, paneles de ajustes,
-  baúl, compartir y atajos) antes de añadir subcarpetas o más vistas.
-
 ## A largo plazo
 
 - **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae

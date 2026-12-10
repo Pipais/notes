@@ -279,7 +279,7 @@ Trash v1.0:
   (otros programas pueden registrar las teclas, manejar la app y, en GNOME, grabar la
   pantalla); en X11 o XWayland, tres (capturas de pantalla, registradores de teclas y
   entrada sintética) recomendando Wayland nativo.
-- **Textos neutros y carpeta de exportación (`app.rs`, `auto_lock.rs`):** fuera de macOS
+- **Textos neutros y carpeta de exportación (`app/mod.rs`, `auto_lock.rs`):** fuera de macOS
   los textos hablan de «Papelera», «gestor de archivos», «equipo» y «copias de seguridad
   externas» en lugar de «Mac», «Finder» o «Time Machine». `export_dir()` resuelve en
   Linux `XDG_DOCUMENTS_DIR` → `~/.config/user-dirs.dirs` → `~/Documentos` →
@@ -294,7 +294,7 @@ El portapapeles de Linux funciona en Rust puro sobre los sockets nativos (sin la
   código fuente de `gpui-pre-0.3.15`, `gpui-pre-linux-0.3.15`, `gpui-base-0.12.0`,
   `gpui-component-0.12.0` y `gpui-kit-0.12.0`: aunque `gpui-pre-linux` define las
   primitivas de `PRIMARY`, ningún componente de GPUI ni de `gpui-kit` llama nunca a
-  `write_to_primary` al seleccionar texto, y `app.rs` intercepta `Copy` y `Cut` en la
+  `write_to_primary` al seleccionar texto, y `app/mod.rs` intercepta `Copy` y `Cut` en la
   raíz de la ventana.
 - **Marca confidencial y borrado seguro:** ofrece los tipos MIME
   `text/plain;charset=utf-8`, `UTF8_STRING`, `text/plain` y
