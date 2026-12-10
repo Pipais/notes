@@ -32,6 +32,8 @@ pub enum Error {
     /// La contraseña **sí** se cambió, pero no se pudo reemplazar ni borrar la copia
     /// `.bak`, que todavía se abre con la contraseña anterior.
     OldBackupRemains(std::io::Error),
+    /// El baúl ya está abierto en otra instancia o ventana de `notes`.
+    AlreadyOpen,
 }
 
 impl fmt::Display for Error {
@@ -54,6 +56,7 @@ impl fmt::Display for Error {
                 "la contraseña se cambió, pero queda una copia .bak que se abre con la \
                  anterior ({e})"
             ),
+            Error::AlreadyOpen => f.write_str("el baúl ya está abierto en otra ventana"),
         }
     }
 }

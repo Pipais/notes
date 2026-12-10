@@ -605,6 +605,11 @@ impl NotesApp {
                     VaultError::WrongPasswordOrCorrupted => {
                         "Contraseña incorrecta o baúl dañado.".to_string()
                     }
+                    VaultError::AlreadyOpen => {
+                        "Este baúl ya está abierto en otra ventana de notes. Ciérrala o bloquéala \
+                         allí antes de abrirlo aquí."
+                            .to_string()
+                    }
                     other => other.to_string(),
                 };
                 // Pantalla nueva: el campo con la contraseña fallida se descarta entero.
@@ -1655,6 +1660,8 @@ impl NotesApp {
             .and_then(|()| crate::trash::move_to_trash(&attachments));
         let notice = match result {
             Ok(()) => {
+                // El archivo `.lock` está vacío y solo sirve mientras el baúl existe.
+                let _ = std::fs::remove_file(Vault::lock_path(&path));
                 let names = self.vaults.list();
                 self.current = names
                     .first()

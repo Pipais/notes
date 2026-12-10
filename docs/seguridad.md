@@ -258,6 +258,8 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Cómo:** la app no escribe nada sin cifrar salvo tres archivos pequeños junto a los
   baúles: `apariencia` (modo claro u oscuro), `ultimo-baul` (el nombre del último baúl
   abierto, para que salga elegido al volver) y `atajos` (las combinaciones de teclas).
+  También crea un archivo vacío `<baúl>.lock` junto a cada baúl abierto para impedir que
+  dos ventanas de `notes` lo abran a la vez y se pisen los cambios.
   Ninguno dice nada de las notas. Otro programa podría editarlos, pero como mucho
   cambiaría el aspecto, qué baúl sale elegido o qué tecla hace qué (por ejemplo, que una
   combinación mande la nota a la papelera, de donde se recupera); lo que sí afecta a la

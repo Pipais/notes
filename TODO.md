@@ -7,9 +7,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 
 ## Seguridad y fiabilidad
 
-- **Evitar abrir el mismo baúl en dos instancias a la vez.** Usar un bloqueo de archivo
-  (`flock` en Unix) sobre el `.vault` o un archivo de bloqueo junto a él, para que dos
-  instancias de `notes` no puedan abrir el mismo baúl y pisarse los cambios en silencio.
 - **Recuperación guiada desde `.bak`.** Si un baúl aparece dañado al abrirlo pero existe
   `<baúl>.bak` con cabecera válida, ofrecer probar o restaurar la copia desde la pantalla
   de bloqueo, en lugar de obligar a renombrar archivos a mano en el Finder.
