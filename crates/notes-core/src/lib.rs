@@ -27,5 +27,5 @@ pub use attachment::{Attachment, AttachmentId, MAX_ATTACHMENT_BYTES};
 pub use error::Error;
 pub use format::KdfParams;
 pub use note::{Folder, FolderId, Note, NoteId, SortOrder};
-pub use vault::{NewKeys, PasswordChange, SharedNote, Vault};
+pub use vault::{NewKeys, PasswordChange, Recovery, SharedNote, Vault};
 pub use zeroize::Zeroizing;

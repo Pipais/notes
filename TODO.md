@@ -5,19 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **Las plataformas activas son macOS y Debian 13 (Trixie).** Lo pendiente de Windows y
 del resto de distribuciones Linux queda al final, en "Más adelante".
 
-## Seguridad y fiabilidad
-
-- **Evitar abrir el mismo baúl en dos instancias a la vez.** Usar un bloqueo de archivo
-  (`flock` en Unix) sobre el `.vault` o un archivo de bloqueo junto a él, para que dos
-  instancias de `notes` no puedan abrir el mismo baúl y pisarse los cambios en silencio.
-- **Recuperación guiada desde `.bak`.** Si un baúl aparece dañado al abrirlo pero existe
-  `<baúl>.bak` con cabecera válida, ofrecer probar o restaurar la copia desde la pantalla
-  de bloqueo, en lugar de obligar a renombrar archivos a mano en el Finder.
-- **Asegurar guardado y borrado de portapapeles al salir (`on_app_quit`).** Hoy `flush` y
-  `clear_clipboard` solo corren en `window.on_window_should_close`: comprobar y cubrir
-  también el cierre con ⌘Q o desde el Dock (`cx.on_app_quit`), para no perder un
-  autoguardado pendiente ni dejar texto copiado.
-
 ## Uso diario
 
 - **Pegar imágenes desde el portapapeles como adjunto (⌘V).** Leer los bytes de imagen del

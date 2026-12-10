@@ -182,6 +182,7 @@ mod tests {
             "notes.vault",
             "Trabajo.vault",
             "notes.vault.bak",
+            "notes.vault.lock",
             "apariencia",
             "x.tmp",
         ] {
