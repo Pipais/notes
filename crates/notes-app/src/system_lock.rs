@@ -31,7 +31,7 @@ use std::time::Duration;
 
 /// Por qué se bloquea el baúl sin que lo pida el usuario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), expect(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub enum Reason {
     Sleep,
     ScreenLocked,
@@ -50,6 +50,21 @@ impl Reason {
             Reason::SessionSwitched => "Se bloqueó al cambiar de usuario.",
         }
     }
+}
+
+/// Cuántos bloqueos por aviso del sistema ha terminado ya la interfaz. En Linux, al
+/// suspender, el inhibidor de `logind` se suelta en cuanto este número sube (el baúl ya
+/// está guardado y cerrado), y no tras una espera fija que podría quedarse corta.
+static LOCKS_HANDLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// La interfaz lo llama después de bloquear el baúl por un aviso que llegó de [`watch`].
+pub fn lock_handled() {
+    LOCKS_HANDLED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn locks_handled() -> u64 {
+    LOCKS_HANDLED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Empieza a escuchar los avisos del sistema. Llamar una vez, en el hilo principal, con la
@@ -218,14 +233,15 @@ mod platform {
     use super::Reason;
     use super::linux_events::{prepare_for_sleep, screen_saver_active, session_property_change};
 
-    /// Margen entre enviar `Reason::Sleep` a la interfaz y soltar el inhibidor `"delay"` de
-    /// `systemd-logind`.
+    /// Espera máxima entre enviar `Reason::Sleep` a la interfaz y soltar el inhibidor
+    /// `"delay"` de `systemd-logind`.
     ///
-    /// El guardado del baúl usa la clave maestra ya en memoria (XChaCha20-Poly1305 + escritura
-    /// atómica) y suele tardar unos pocos milisegundos; 500 ms dan holgura de sobra para
-    /// guardar, borrar el portapapeles y limpiar la memoria sin retrasar de forma perceptible
-    /// la suspensión (el límite por defecto de `logind` es `InhibitDelayMaxSec=5`).
-    pub(super) const SLEEP_INHIBITOR_RELEASE_DELAY: Duration = Duration::from_millis(500);
+    /// El inhibidor se suelta en cuanto la interfaz confirma que ha bloqueado
+    /// ([`super::lock_handled`]): normalmente unos milisegundos. Esta espera solo cuenta si
+    /// la interfaz está ocupada (p. ej. guardando adjuntos grandes) y queda por debajo del
+    /// límite por defecto de `logind` (`InhibitDelayMaxSec=5`), pasado el cual suspendería
+    /// de todos modos.
+    pub(super) const SLEEP_INHIBITOR_RELEASE_DELAY: Duration = Duration::from_secs(4);
 
     const LOGIN1_BUS: &str = "org.freedesktop.login1";
     const LOGIN1_PATH: &str = "/org/freedesktop/login1";
@@ -248,14 +264,17 @@ mod platform {
     }
 
     pub fn watch(tx: async_channel::Sender<Reason>) {
+        let tx_thread = tx.clone();
         let spawned = thread::Builder::new()
             .name("notes-system-lock".into())
             .spawn(move || {
-                smol::block_on(run_watchers(tx));
+                smol::block_on(run_watchers(tx_thread));
             });
 
         if spawned.is_err() {
-            // Si no se puede crear el hilo, el canal habría quedado cerrado al soltar `tx`.
+            // Sin hilo no llegará ningún aviso; mantener el canal abierto para que la tarea
+            // de la interfaz siga esperando (el autobloqueo por inactividad sigue activo).
+            std::mem::forget(tx);
         }
     }
 
@@ -478,9 +497,21 @@ mod platform {
                             continue;
                         };
                         if let Some(reason) = prepare_for_sleep(start) {
-                            let _ = tx_sleep.try_send(reason);
+                            let handled_before = super::locks_handled();
+                            let sent = tx_sleep.try_send(reason).is_ok();
                             if inhibitor.is_some() {
-                                smol::Timer::after(sleep_release_delay).await;
+                                // Esperar a que la interfaz confirme el bloqueo (como mucho
+                                // `sleep_release_delay`) antes de dejar suspender.
+                                let deadline = std::time::Instant::now() + sleep_release_delay;
+                                while sent
+                                    && super::locks_handled() == handled_before
+                                    && std::time::Instant::now() < deadline
+                                {
+                                    smol::Timer::after(Duration::from_millis(10)).await;
+                                }
+                                if !sent {
+                                    smol::Timer::after(sleep_release_delay).await;
+                                }
                                 // Soltar el FD avisa a logind de que ya puede suspender.
                                 inhibitor.take();
                             }

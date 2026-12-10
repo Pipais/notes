@@ -322,15 +322,37 @@ mod platform {
         },
     }
 
+    /// Conexión con el hilo que sirve el portapapeles. Al soltarla, el hilo lo nota, borra
+    /// lo que tenga copiado y termina: así una copia que llegó tarde (después de
+    /// `COPY_TIMEOUT`) no se queda en el portapapeles sin que nada la borre.
     struct WorkerHandle {
-        tx: mpsc::Sender<Command>,
+        tx: Option<mpsc::Sender<Command>>,
         wake_fd: OwnedFd,
     }
 
+    impl Drop for WorkerHandle {
+        fn drop(&mut self) {
+            // Primero cerrar el canal y luego despertar al hilo, para que vea el cierre.
+            drop(self.tx.take());
+            wake_eventfd(&self.wake_fd);
+        }
+    }
+
     impl WorkerHandle {
+        fn new(tx: mpsc::Sender<Command>, wake_fd: OwnedFd) -> Self {
+            Self {
+                tx: Some(tx),
+                wake_fd,
+            }
+        }
+
+        fn sender(&self) -> Result<&mpsc::Sender<Command>, ()> {
+            self.tx.as_ref().ok_or(())
+        }
+
         fn send_copy(&self, mark: u64, text: Zeroizing<Vec<u8>>) -> Result<bool, ()> {
             let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-            self.tx
+            self.sender()?
                 .send(Command::Copy {
                     mark,
                     text,
@@ -343,7 +365,7 @@ mod platform {
 
         fn send_clear(&self, mark: u64) -> Result<(), ()> {
             let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-            self.tx
+            self.sender()?
                 .send(Command::Clear {
                     mark,
                     reply: reply_tx,
@@ -444,8 +466,9 @@ mod platform {
         match handle.send_copy(mark, payload) {
             Ok(ok) => ok,
             Err(()) => {
-                // El hilo del servidor gráfico murió (p. ej. reconexión): limpiamos la
-                // ranura para poder reintentar en la siguiente copia.
+                // El hilo murió o no respondió a tiempo. Soltar la conexión hace que, si
+                // aún sigue vivo, borre lo que llegue a copiar y termine (ver
+                // `WorkerHandle`); la siguiente copia crea uno nuevo.
                 *slot = None;
                 false
             }
@@ -455,8 +478,11 @@ mod platform {
     pub fn write(text: &str) -> Option<Mark> {
         let id = NEXT_MARK.fetch_add(1, Ordering::Relaxed);
 
-        if has_env("WAYLAND_DISPLAY") && try_copy_on(Backend::Wayland, id, text) {
-            return Some(Mark {
+        // En una sesión Wayland, solo el portapapeles de Wayland. Si falla, no copiar: el
+        // de X11 (por XWayland) lo puede leer cualquier programa X11 en cualquier momento,
+        // sin foco, que es justo lo que Wayland evita.
+        if has_env("WAYLAND_DISPLAY") {
+            return try_copy_on(Backend::Wayland, id, text).then_some(Mark {
                 id,
                 backend: Backend::Wayland,
             });
@@ -1218,8 +1244,14 @@ mod platform {
                     };
                     let _ = ready_tx.send(true);
 
-                    loop {
-                        while let Ok(cmd) = cmd_rx.try_recv() {
+                    'serve: loop {
+                        loop {
+                            let cmd = match cmd_rx.try_recv() {
+                                Ok(cmd) => cmd,
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                // La app soltó la conexión: borrar lo copiado y terminar.
+                                Err(mpsc::TryRecvError::Disconnected) => break 'serve,
+                            };
                             match cmd {
                                 Command::Copy { mark, text, reply } => {
                                     let ok = handle_copy(
@@ -1299,10 +1331,7 @@ mod platform {
                 return None;
             }
             match ready_rx.recv_timeout(COPY_TIMEOUT) {
-                Ok(true) => Some(WorkerHandle {
-                    tx: cmd_tx,
-                    wake_fd,
-                }),
+                Ok(true) => Some(WorkerHandle::new(cmd_tx, wake_fd)),
                 _ => None,
             }
         }
@@ -1757,8 +1786,14 @@ mod platform {
                     };
                     let _ = ready_tx.send(true);
 
-                    loop {
-                        while let Ok(cmd) = cmd_rx.try_recv() {
+                    'serve: loop {
+                        loop {
+                            let cmd = match cmd_rx.try_recv() {
+                                Ok(cmd) => cmd,
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                // La app soltó la conexión: borrar lo copiado y terminar.
+                                Err(mpsc::TryRecvError::Disconnected) => break 'serve,
+                            };
                             match cmd {
                                 Command::Copy { mark, text, reply } => {
                                     let ok = state.handle_copy(mark, text);
@@ -1816,10 +1851,7 @@ mod platform {
                 return None;
             }
             match ready_rx.recv_timeout(INIT_TIMEOUT) {
-                Ok(true) => Some(WorkerHandle {
-                    tx: cmd_tx,
-                    wake_fd,
-                }),
+                Ok(true) => Some(WorkerHandle::new(cmd_tx, wake_fd)),
                 _ => None,
             }
         }

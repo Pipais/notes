@@ -282,6 +282,8 @@ impl NotesApp {
             while let Ok(reason) = events.recv().await {
                 let alive =
                     this.update_in(cx, |this, window, cx| this.lock_because(reason, window, cx));
+                // El baúl ya está guardado y cerrado: en Linux, esto deja suspender.
+                system_lock::lock_handled();
                 if alive.is_err() {
                     break;
                 }

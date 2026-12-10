@@ -203,7 +203,8 @@ jobs:
               apt-get update
               apt-get install -y "/tmp/$DEB"
               test -x /usr/bin/notes
-              ! ldd /usr/bin/notes | grep -q "not found"
+              # (`! cmd` no para el script con `sh -e`: hace falta un if explícito.)
+              if ldd /usr/bin/notes | grep "not found"; then exit 1; fi
               test -f /usr/share/applications/io.github.pipais.notes.desktop
               test -f /usr/share/man/man1/notes.1.gz
               test -f /usr/share/doc/notes/changelog.gz
