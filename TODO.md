@@ -5,12 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **Las plataformas activas son macOS y Debian 13 (Trixie).** Lo pendiente de Windows y
 del resto de distribuciones Linux queda al final, en "Más adelante".
 
-## Seguridad y fiabilidad
-
-- **Recuperación guiada desde `.bak`.** Si un baúl aparece dañado al abrirlo pero existe
-  `<baúl>.bak` con cabecera válida, ofrecer probar o restaurar la copia desde la pantalla
-  de bloqueo, en lugar de obligar a renombrar archivos a mano en el Finder.
-
 ## Uso diario
 
 - **Pegar imágenes desde el portapapeles como adjunto (⌘V).** Leer los bytes de imagen del

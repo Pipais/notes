@@ -15,6 +15,73 @@ use crate::crypto::{self, Key, NONCE_LEN};
 use crate::format::{self, KdfParams, MAX_FILE_LEN, PREFIX_LEN};
 use crate::note::{self, Folder, FolderId, Note, NoteId, SortOrder};
 
+/// Resultado de [`Vault::recover_from_backup`].
+#[derive(Debug)]
+pub enum Recovery {
+    /// El baúl principal sí se abrió con la contraseña: no se ha tocado `.bak`.
+    MainWasValid(Vault),
+    /// El baúl principal estaba dañado; se restauró desde `<baúl>.bak` y ya está abierto.
+    RestoredFromBackup(Vault),
+}
+
+struct DecodedVault {
+    kdf: KdfParams,
+    master: Key,
+    wrap_nonce: [u8; NONCE_LEN],
+    wrapped_key: Vec<u8>,
+    settings: Settings,
+    folders: Vec<Folder>,
+    notes: Vec<Note>,
+    included: Vec<(AttachmentId, Vec<u8>)>,
+}
+
+fn decode_vault_bytes(bytes: &[u8], password: &[u8]) -> Result<DecodedVault, Error> {
+    let raw = format::parse(bytes)?;
+
+    let kek = crypto::derive_kek(password, &raw.kdf)?;
+    let master_bytes = crypto::open(&kek, &raw.wrap_nonce, raw.wrapped_key, raw.header)?;
+    let mut master: Key = Default::default();
+    master.copy_from_slice(&master_bytes);
+
+    let plain = crypto::open(&master, &raw.payload_nonce, raw.payload, raw.prefix)?;
+    let codec::Content {
+        settings,
+        folders,
+        mut notes,
+        included,
+    } = codec::decode(&plain, raw.version)?;
+    // Una nota que apunta a una carpeta que no existe queda suelta: mejor eso que no
+    // poder abrir el baúl.
+    for n in &mut notes {
+        if n.folder.is_some_and(|f| !folders.iter().any(|x| x.id == f)) {
+            n.folder = None;
+        }
+    }
+
+    // Baúl de una versión anterior: la cabecera (que incluye la versión) autentica la
+    // clave envuelta, así que se vuelve a envolver con la cabecera actual. Se usa la
+    // KEK ya derivada: no cuesta otro Argon2. El siguiente guardado escribe el archivo
+    // en la versión actual.
+    let (wrap_nonce, wrapped_key) = if raw.version < format::VERSION {
+        let nonce = crypto::random_nonce()?;
+        let header = format::encode_header(&raw.kdf);
+        (nonce, crypto::seal(&kek, &nonce, master.as_ref(), &header)?)
+    } else {
+        (raw.wrap_nonce, raw.wrapped_key.to_vec())
+    };
+
+    Ok(DecodedVault {
+        kdf: raw.kdf,
+        master,
+        wrap_nonce,
+        wrapped_key,
+        settings,
+        folders,
+        notes,
+        included,
+    })
+}
+
 /// Un baúl abierto. Mientras existe, la clave maestra y las notas están en memoria;
 /// al soltarlo se borran.
 pub struct Vault {
@@ -94,61 +161,84 @@ impl Vault {
         fs::metadata(&path)?;
         let lock = acquire_lock(&path)?;
         let bytes = read_capped(&path)?;
-        let raw = format::parse(&bytes)?;
+        let decoded = decode_vault_bytes(&bytes, password)?;
+        Self::from_decoded(path, decoded, lock)
+    }
 
-        let kek = crypto::derive_kek(password, &raw.kdf)?;
-        let master_bytes = crypto::open(&kek, &raw.wrap_nonce, raw.wrapped_key, raw.header)?;
-        let mut master: Key = Default::default();
-        master.copy_from_slice(&master_bytes);
+    /// Intenta recuperar un baúl dañado desde `<baúl>.bak` con `password`.
+    ///
+    /// Por seguridad, nunca sustituye un baúl sano ni una versión más nueva:
+    /// 1. Adquiere el bloqueo de `<baúl>.lock` (falla con [`Error::AlreadyOpen`] si está
+    ///    abierto en otra ventana).
+    /// 2. Prueba primero a abrir el baúl principal: si se descifra con `password`, lo
+    ///    devuelve sin tocar `.bak` ([`Recovery::MainWasValid`]); si es de una versión más
+    ///    nueva ([`Error::UnsupportedVersion`]), falla sin sobrescribirlo.
+    /// 3. Si el principal no se puede abrir, descifra `<baúl>.bak` con `password`. Solo si
+    ///    `.bak` se abre bien, copia sus bytes de forma atómica sobre el principal
+    ///    (conservando `.bak`) y devuelve [`Recovery::RestoredFromBackup`].
+    pub fn recover_from_backup(
+        path: impl Into<PathBuf>,
+        password: &[u8],
+    ) -> Result<Recovery, Error> {
+        let path = path.into();
+        let bak = sibling(&path, ".bak");
+        // Comprobar antes de bloquear para no dejar un `.lock` si no hay copia `.bak`.
+        fs::metadata(&bak)?;
+        let lock = acquire_lock(&path)?;
 
-        let plain = crypto::open(&master, &raw.payload_nonce, raw.payload, raw.prefix)?;
-        let codec::Content {
-            settings,
-            folders,
-            mut notes,
-            included,
-        } = codec::decode(&plain, raw.version)?;
-        // Una nota que apunta a una carpeta que no existe queda suelta: mejor eso que no
-        // poder abrir el baúl.
-        for n in &mut notes {
-            if n.folder.is_some_and(|f| !folders.iter().any(|x| x.id == f)) {
-                n.folder = None;
+        // Si el archivo principal es válido con esta contraseña, nunca lo pisamos con una
+        // copia más vieja (p. ej. si el usuario solo se equivocó al teclear antes).
+        if let Ok(main_bytes) = read_capped(&path) {
+            match decode_vault_bytes(&main_bytes, password) {
+                Ok(decoded) => {
+                    let vault = Self::from_decoded(path, decoded, lock)?;
+                    return Ok(Recovery::MainWasValid(vault));
+                }
+                Err(Error::UnsupportedVersion(v)) => return Err(Error::UnsupportedVersion(v)),
+                Err(_) => {}
             }
         }
 
-        // Baúl de una versión anterior: la cabecera (que incluye la versión) autentica la
-        // clave envuelta, así que se vuelve a envolver con la cabecera actual. Se usa la
-        // KEK ya derivada: no cuesta otro Argon2. El siguiente guardado escribe el archivo
-        // en la versión actual.
-        let (wrap_nonce, wrapped_key) = if raw.version < format::VERSION {
-            let nonce = crypto::random_nonce()?;
-            let header = format::encode_header(&raw.kdf);
-            (nonce, crypto::seal(&kek, &nonce, master.as_ref(), &header)?)
-        } else {
-            (raw.wrap_nonce, raw.wrapped_key.to_vec())
-        };
+        let bak_bytes = read_capped(&bak)?;
+        let decoded = decode_vault_bytes(&bak_bytes, password)?;
+        write_replacing(&path, &bak_bytes)?;
+        let vault = Self::from_decoded(path, decoded, lock)?;
+        Ok(Recovery::RestoredFromBackup(vault))
+    }
 
+    fn from_decoded(path: PathBuf, decoded: DecodedVault, lock: VaultLock) -> Result<Self, Error> {
         let vault = Vault {
             path,
-            kdf: raw.kdf.clone(),
-            master,
-            wrap_nonce,
-            wrapped_key,
-            settings,
-            folders,
-            notes,
+            kdf: decoded.kdf,
+            master: decoded.master,
+            wrap_nonce: decoded.wrap_nonce,
+            wrapped_key: decoded.wrapped_key,
+            settings: decoded.settings,
+            folders: decoded.folders,
+            notes: decoded.notes,
             removed_attachments: RefCell::default(),
             _lock: lock,
         };
         // Una copia o una nota compartida trae los adjuntos dentro: se sacan a su
         // carpeta (siguen cifrados con su clave). El siguiente guardado ya no los incluye.
-        vault.extract_included(included)?;
+        vault.extract_included(decoded.included)?;
         Ok(vault)
     }
 
     /// Archivo de bloqueo de un baúl: `<baúl>.lock`, junto al archivo del baúl.
     pub fn lock_path(vault: &Path) -> PathBuf {
         lock_path(vault)
+    }
+
+    /// Copia de seguridad anterior de un baúl: `<baúl>.bak`.
+    pub fn backup_path(vault: &Path) -> PathBuf {
+        sibling(vault, ".bak")
+    }
+
+    /// Si existe `<baúl>.bak` con cabecera válida de una versión que esta app entiende.
+    pub fn has_valid_backup(vault: &Path) -> bool {
+        let bak = Self::backup_path(vault);
+        bak.is_file() && Self::check_file(&bak).is_ok()
     }
 
     /// Carpeta de los adjuntos: `<baúl>.adjuntos`, junto al archivo del baúl.
@@ -1851,5 +1941,100 @@ mod tests {
 
         drop(v);
         assert!(Vault::open(&new, b"pw").is_ok());
+    }
+
+    #[test]
+    fn recover_restores_from_backup_when_header_or_payload_is_corrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        v.add("en-copia".into(), "guardada".into()).unwrap();
+        v.save().unwrap();
+        v.add("ultima".into(), "reciente".into()).unwrap();
+        v.save().unwrap();
+        drop(v);
+        assert!(Vault::has_valid_backup(&path));
+
+        // 1. Archivo principal truncado / cabecera dañada.
+        fs::write(&path, b"basura").unwrap();
+        assert!(Vault::check_file(&path).is_err());
+        let recovered = match Vault::recover_from_backup(&path, b"pw").unwrap() {
+            Recovery::RestoredFromBackup(v) => v,
+            Recovery::MainWasValid(_) => panic!("debería haberse restaurado desde .bak"),
+        };
+        assert_eq!(recovered.path(), path.as_path());
+        assert_eq!(recovered.notes().len(), 1);
+        assert_eq!(recovered.notes()[0].title(), "en-copia");
+        assert!(Vault::backup_path(&path).exists());
+        drop(recovered);
+        // El archivo principal ya vuelve a abrirse con normalidad.
+        assert_eq!(Vault::open(&path, b"pw").unwrap().notes().len(), 1);
+
+        // 2. Cabecera válida, pero un bit cambiado en el contenido cifrado.
+        let mut bytes = fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        fs::write(&path, &bytes).unwrap();
+        assert!(Vault::check_file(&path).is_ok());
+        assert!(matches!(
+            Vault::open(&path, b"pw"),
+            Err(Error::WrongPasswordOrCorrupted)
+        ));
+        let recovered = match Vault::recover_from_backup(&path, b"pw").unwrap() {
+            Recovery::RestoredFromBackup(v) => v,
+            Recovery::MainWasValid(_) => panic!("debería haberse restaurado desde .bak"),
+        };
+        assert_eq!(recovered.notes()[0].title(), "en-copia");
+    }
+
+    #[test]
+    fn recover_keeps_healthy_main_and_rejects_wrong_password_or_newer_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        v.add("primera".into(), String::new()).unwrap();
+        v.save().unwrap();
+        v.add("segunda".into(), String::new()).unwrap();
+        v.save().unwrap();
+        drop(v);
+
+        // Si el baúl principal está sano, nunca se sobrescribe con la copia más antigua.
+        let main = match Vault::recover_from_backup(&path, b"pw").unwrap() {
+            Recovery::MainWasValid(v) => v,
+            Recovery::RestoredFromBackup(_) => panic!("el principal estaba sano"),
+        };
+        assert_eq!(main.notes().len(), 2);
+        // Mientras está abierto, otro intento falla por bloqueo.
+        assert!(matches!(
+            Vault::recover_from_backup(&path, b"pw"),
+            Err(Error::AlreadyOpen)
+        ));
+        drop(main);
+
+        // Con contraseña equivocada, no toca ni el principal dañado ni `.bak`.
+        fs::write(&path, b"roto").unwrap();
+        let bak_before = fs::read(Vault::backup_path(&path)).unwrap();
+        assert!(matches!(
+            Vault::recover_from_backup(&path, b"otra"),
+            Err(Error::WrongPasswordOrCorrupted)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"roto");
+        assert_eq!(fs::read(Vault::backup_path(&path)).unwrap(), bak_before);
+
+        // Si el principal es de una versión futura, nunca se pisa con `.bak`.
+        let mut future = bak_before.clone();
+        future[8..10].copy_from_slice(&(format::VERSION + 1).to_le_bytes());
+        fs::write(&path, &future).unwrap();
+        assert!(matches!(
+            Vault::recover_from_backup(&path, b"pw"),
+            Err(Error::UnsupportedVersion(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), future);
+
+        // Con `.bak` dañado o ausente, `has_valid_backup` es falso.
+        fs::write(Vault::backup_path(&path), b"roto").unwrap();
+        assert!(!Vault::has_valid_backup(&path));
+        fs::remove_file(Vault::backup_path(&path)).unwrap();
+        assert!(!Vault::has_valid_backup(&path));
     }
 }
