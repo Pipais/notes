@@ -2,7 +2,7 @@
 //!
 //! El elegido se guarda cifrado dentro de cada baúl (`Vault::auto_lock_secs`), no en un
 //! archivo aparte: así otro programa no puede alargarlo para que el baúl siga abierto más
-//! tiempo. Sea cual sea, el baúl se bloquea también al suspender el Mac o al bloquear la
+//! tiempo. Sea cual sea, el baúl se bloquea también al suspender el equipo o al bloquear la
 //! pantalla (ver system_lock.rs).
 
 use std::time::Duration;

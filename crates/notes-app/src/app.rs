@@ -182,7 +182,7 @@ struct ImportPanel {
     folders: Vec<String>,
     /// Archivos que no se importaron, con el motivo.
     skipped: Vec<(PathBuf, String)>,
-    /// Lo que se eligió, para enseñarlo en el Finder.
+    /// Lo que se eligió, para enseñarlo en el gestor de archivos.
     sources: Vec<PathBuf>,
 }
 
@@ -251,8 +251,16 @@ impl NotesApp {
     ) -> Self {
         let mut warnings: Vec<SharedString> =
             hardening.warnings.into_iter().map(Into::into).collect();
+        // Con el baúl abierto, ignorar teclas y clics sintéticos (ver synthetic_input.rs).
+        if let Some(warning) = synthetic_input::install(window) {
+            warnings.push(warning.into());
+        }
         if let Err(e) = crate::capture::exclude_from_capture(window) {
             warnings.push(format!("La ventana puede aparecer en capturas: {e}").into());
+        }
+        let secure_input = SecureInput::new(window);
+        if let Some(warning) = secure_input.initial_warning() {
+            warnings.push(warning.into());
         }
 
         // Al cerrar la ventana, guardar lo pendiente antes de salir.
@@ -267,7 +275,7 @@ impl NotesApp {
             true
         });
 
-        // Bloquear en cuanto el Mac se suspende, se bloquea la pantalla o se cambia de
+        // Bloquear en cuanto el equipo se suspende, se bloquea la pantalla o se cambia de
         // usuario (ver system_lock.rs).
         let events = system_lock::watch();
         let system_lock = cx.spawn_in(window, async move |this, cx| {
@@ -327,7 +335,7 @@ impl NotesApp {
 
         let appearance = Appearance::load(&settings_path(vaults.dir()));
         appearance.apply(window, cx);
-        // Con "Sistema", seguir a macOS también si cambia con la app abierta.
+        // Con "Sistema", seguir al sistema también si cambia con la app abierta.
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
             if this.appearance == Appearance::System {
                 Appearance::System.apply(window, cx);
@@ -368,7 +376,7 @@ impl NotesApp {
             shortcuts,
             _shortcut_interceptor: shortcut_interceptor,
             _appearance_changed: appearance_changed,
-            secure_input: SecureInput::new(),
+            secure_input,
             _activation_changed: activation_changed,
             copied: None,
             _clipboard_clear: None,
@@ -1601,7 +1609,7 @@ impl NotesApp {
     }
 
     /// Elimina el baúl abierto: lo bloquea y manda su archivo y su `.bak` a la Papelera
-    /// del Mac, cifrados. Hace falta haber escrito su nombre (y, por el filtro de entrada
+    /// del sistema, cifrados. Hace falta haber escrito su nombre (y, por el filtro de entrada
     /// sintética, con el teclado real).
     fn delete_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Unlocked(u) = &self.screen else {
@@ -1635,9 +1643,14 @@ impl NotesApp {
                     .unwrap_or_else(|| vaults::DEFAULT_NAME.to_string());
                 let creating = names.is_empty();
                 self.show_lock_screen(creating, window, cx);
+                let trash_name = if cfg!(target_os = "macos") {
+                    "la Papelera del Mac"
+                } else {
+                    "la Papelera"
+                };
                 format!(
-                    "«{name}» está en la Papelera del Mac, cifrado. Se puede recuperar desde \
-                     allí hasta que la vacíes."
+                    "«{name}» está en {trash_name}, cifrado. Se puede recuperar desde allí hasta \
+                     que la vacíes."
                 )
             }
             Err(e) => format!("No se pudo eliminar «{name}»: {e}."),
@@ -1653,11 +1666,7 @@ impl NotesApp {
     /// Guarda una copia cifrada del baúl abierto donde elija el usuario.
     fn export_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush(cx);
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let documents = home.join("Documents");
-        let dir = if documents.is_dir() { documents } else { home };
+        let dir = Self::export_dir();
         let suggested = format!("{} copia {}.vault", self.current, today());
         let answer = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
@@ -1980,13 +1989,25 @@ impl NotesApp {
         }
     }
 
-    /// Carpeta donde se propone guardar lo que se comparte: Documentos, o la de inicio.
+    /// Carpeta donde se propone guardar lo que se comparte o exporta: Documentos, o la de inicio.
     fn export_dir() -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let documents = home.join("Documents");
-        if documents.is_dir() { documents } else { home }
+        #[cfg(target_os = "linux")]
+        {
+            resolve_linux_export_dir(
+                std::env::var_os("XDG_DOCUMENTS_DIR").as_deref(),
+                std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let documents = home.join("Documents");
+            if documents.is_dir() { documents } else { home }
+        }
     }
 
     /// Guarda la nota como un baúl cifrado nuevo, con la contraseña del panel.
@@ -2303,9 +2324,12 @@ impl NotesApp {
                         }));
                 } else {
                     panel.message = Some(
-                        "Un atajo tiene que llevar ⌘, ⌃ o ⌥ además de otra tecla: si no, esa \
-                         tecla dejaría de escribirse."
-                            .into(),
+                        format!(
+                            "Un atajo tiene que llevar {} además de otra tecla: si no, esa tecla \
+                             dejaría de escribirse.",
+                            crate::shortcuts::MODIFIER_NAMES
+                        )
+                        .into(),
                     );
                 }
                 cx.notify();
@@ -4068,9 +4092,15 @@ impl NotesApp {
             .children(strength_meter(form.strength.as_ref(), &theme))
             .child(Input::new(&form.confirm))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
+                if cfg!(target_os = "macos") {
+                    "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
                      deja de abrirlo. Las copias de seguridad que hayas hecho por tu cuenta \
-                     (p. ej. Time Machine) siguen abriéndose con la anterior.",
+                     (p. ej. Time Machine) siguen abriéndose con la anterior."
+                } else {
+                    "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
+                     deja de abrirlo. Las copias de seguridad externas que hayas hecho por tu \
+                     cuenta siguen abriéndose con la anterior."
+                },
             ));
         if let Some(err) = &form.error {
             card = card.child(div().text_sm().text_color(theme.danger).child(err.clone()));
@@ -4150,17 +4180,26 @@ impl NotesApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Atajos de teclado"),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Funcionan también mientras escribes. Pulsa uno para cambiarlo; cada atajo \
-                 tiene que llevar ⌘, ⌃ o ⌥.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "Funcionan también mientras escribes. Pulsa uno para cambiarlo; cada atajo \
+                     tiene que llevar {}.",
+                        crate::shortcuts::MODIFIER_NAMES
+                    )),
+            )
             .child(div().v_flex().gap_2().children(rows));
         if panel.recording.is_some() {
             card = card.child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Esc para cancelar · ⌫ para dejarla sin atajo"),
+                    .child(format!(
+                        "Esc para cancelar · {} para dejarla sin atajo",
+                        crate::shortcuts::CLEAR_KEY_NAME
+                    )),
             );
         }
         if let Some(message) = &panel.message {
@@ -4264,11 +4303,15 @@ impl NotesApp {
                     .font_weight(FontWeight::MEDIUM)
                     .child("Como Markdown, sin cifrar"),
             )
-            .child(div().text_sm().child(
-                "El archivo queda en claro: cualquier programa de tu Mac podrá leerlo, y si \
-                 lo mandas por correo o mensajería, también los servicios por los que pase. \
-                 Úsalo solo para lo que no te importe que se lea.",
-            ))
+            .child(div().text_sm().child(if cfg!(target_os = "macos") {
+                "El archivo queda en claro: cualquier programa de tu Mac podrá leerlo, y si lo \
+                 mandas por correo o mensajería, también los servicios por los que pase. Úsalo \
+                 solo para lo que no te importe que se lea."
+            } else {
+                "El archivo queda en claro: cualquier programa de tu equipo podrá leerlo, y si lo \
+                 mandas por correo o mensajería, también los servicios por los que pase. Úsalo \
+                 solo para lo que no te importe que se lea."
+            }))
             .child(
                 div().h_flex().justify_end().child(
                     Button::new("share-markdown")
@@ -4383,7 +4426,11 @@ impl NotesApp {
                             Button::new("reveal-sources")
                                 .tab_stop(false)
                                 .outline()
-                                .label("Mostrar los originales en el Finder")
+                                .label(if cfg!(target_os = "macos") {
+                                    "Mostrar los originales en el Finder"
+                                } else {
+                                    "Mostrar los originales en el gestor de archivos"
+                                })
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     if let Some(path) = &first {
                                         cx.reveal_path(path);
@@ -4472,10 +4519,17 @@ impl NotesApp {
                     .child("Copia de seguridad"),
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Guarda una copia cifrada del baúl donde quieras (un USB, iCloud Drive…). \
-                 Se abre con la contraseña de ahora; si la cambias después, la copia sigue \
-                 abriéndose con la anterior. Para recuperarla, en la pantalla de bloqueo: \
-                 desplegable de baúles → Abrir una copia…",
+                if cfg!(target_os = "macos") {
+                    "Guarda una copia cifrada del baúl donde quieras (un USB, iCloud Drive…). \
+                     Se abre con la contraseña de ahora; si la cambias después, la copia sigue \
+                     abriéndose con la anterior. Para recuperarla, en la pantalla de bloqueo: \
+                     desplegable de baúles → Abrir una copia…"
+                } else {
+                    "Guarda una copia cifrada del baúl donde quieras (un USB, un disco externo, \
+                     la nube…). Se abre con la contraseña de ahora; si la cambias después, la \
+                     copia sigue abriéndose con la anterior. Para recuperarla, en la pantalla de \
+                     bloqueo: desplegable de baúles → Abrir una copia…"
+                },
             ))
             .child(
                 div().h_flex().child(
@@ -4503,11 +4557,15 @@ impl NotesApp {
                         .text_color(theme.danger)
                         .child("PELIGRO"),
                 )
-                .child(div().text_sm().child(
-                    "Eliminar el baúl lo manda a la Papelera del Mac junto con su copia \
-                     .bak. Sigue cifrado, y se puede recuperar desde allí hasta que la \
-                     vacíes. Para confirmarlo, escribe su nombre:",
-                ))
+                .child(div().text_sm().child(if cfg!(target_os = "macos") {
+                    "Eliminar el baúl lo manda a la Papelera del Mac junto con su copia .bak. \
+                     Sigue cifrado, y se puede recuperar desde allí hasta que la vacíes. Para \
+                     confirmarlo, escribe su nombre:"
+                } else {
+                    "Eliminar el baúl lo manda a la Papelera junto con su copia .bak. Sigue \
+                     cifrado, y se puede recuperar desde allí hasta que la vacíes. Para \
+                     confirmarlo, escribe su nombre:"
+                }))
                 .child(Input::new(&panel.confirm))
                 .child(
                     div().h_flex().justify_end().child(
@@ -4795,4 +4853,170 @@ fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) ->
         .icon(Icon::new(icon))
         .tooltip(label)
         .accessibility_label(label)
+}
+
+/// Resuelve la carpeta de documentos en Linux: `XDG_DOCUMENTS_DIR`, `user-dirs.dirs`,
+/// `~/Documentos`, `~/Documents` y, por último, `$HOME`.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_linux_export_dir(
+    xdg_documents_dir: Option<&std::ffi::OsStr>,
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(dir) = xdg_documents_dir
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+    {
+        return dir;
+    }
+    let home = home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let config_dir = xdg_config_home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    if let Ok(contents) = std::fs::read_to_string(config_dir.join("user-dirs.dirs"))
+        && let Some(dir) = parse_xdg_documents_dir(&contents, &home).filter(|p| p.is_dir())
+    {
+        return dir;
+    }
+    for name in ["Documentos", "Documents"] {
+        let dir = home.join(name);
+        if dir.is_dir() {
+            return dir;
+        }
+    }
+    home
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_xdg_documents_dir(contents: &str, home: &FsPath) -> Option<PathBuf> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(raw) = line.strip_prefix("XDG_DOCUMENTS_DIR=") else {
+            continue;
+        };
+        let raw = raw.trim();
+        let value = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw);
+        let unescape = |s: &str| {
+            let mut out = String::with_capacity(s.len());
+            let mut chars = s.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        if value == "$HOME" {
+            return Some(home.to_path_buf());
+        }
+        if let Some(rest) = value.strip_prefix("$HOME/") {
+            return Some(home.join(unescape(rest)));
+        }
+        let path = PathBuf::from(unescape(value));
+        if path.is_absolute() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::resolve_linux_export_dir;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("notes-app-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn linux_export_dir_prefers_xdg_then_documentos_then_documents_then_home() {
+        let root = temp_dir("export-dir");
+        let home = root.join("home");
+        let xdg_env = root.join("custom-env");
+        let xdg_cfg = root.join("config");
+        let xdg_file_docs = home.join("Mis documentos");
+        let docs_es = home.join("Documentos");
+        let docs_en = home.join("Documents");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&xdg_env).unwrap();
+        fs::create_dir_all(&xdg_cfg).unwrap();
+
+        // 1. Variable de entorno XDG_DOCUMENTS_DIR.
+        assert_eq!(
+            resolve_linux_export_dir(
+                Some(xdg_env.as_os_str()),
+                Some(xdg_cfg.as_os_str()),
+                Some(home.as_os_str()),
+            ),
+            xdg_env
+        );
+
+        // 2. user-dirs.dirs cuando existe la carpeta declarada.
+        fs::create_dir_all(&xdg_file_docs).unwrap();
+        fs::write(
+            xdg_cfg.join("user-dirs.dirs"),
+            "# Comentario\nXDG_DOCUMENTS_DIR=\"$HOME/Mis documentos\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(None, Some(xdg_cfg.as_os_str()), Some(home.as_os_str())),
+            xdg_file_docs
+        );
+
+        // 3. ~/Documentos antes que ~/Documents si user-dirs.dirs no aplica.
+        fs::remove_dir_all(&xdg_file_docs).unwrap();
+        fs::create_dir_all(&docs_es).unwrap();
+        fs::create_dir_all(&docs_en).unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(
+                Some(OsStr::new("")),
+                Some(xdg_cfg.as_os_str()),
+                Some(home.as_os_str()),
+            ),
+            docs_es
+        );
+
+        // 4. ~/Documents si no existe ~/Documentos.
+        fs::remove_dir_all(&docs_es).unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(None, None, Some(home.as_os_str())),
+            docs_en
+        );
+
+        // 5. Fallback a $HOME.
+        fs::remove_dir_all(&docs_en).unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(None, None, Some(home.as_os_str())),
+            home
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

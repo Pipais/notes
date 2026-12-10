@@ -42,27 +42,53 @@ fn relative_to(secs: u64, now: u64, date: impl Fn(u64) -> (i64, u32, u32)) -> St
     }
 }
 
-/// Año, mes y día en la hora local del Mac.
-#[cfg(unix)]
+/// Año, mes y día en la hora local.
 fn local_date(secs: u64) -> (i64, u32, u32) {
-    let t = secs as libc::time_t;
+    let (y, m, d, _, _, _) = local_datetime(secs);
+    (y, m, d)
+}
+
+/// Año, mes, día, hora, minuto y segundo en la hora local.
+#[cfg(unix)]
+pub fn local_datetime(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let Ok(t) = libc::time_t::try_from(secs) else {
+        return utc_datetime(secs);
+    };
     // SAFETY: `tm` es una estructura de C que se rellena entera; `localtime_r` es la
     // versión segura entre hilos.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
     if !ok {
-        return utc_date(secs);
+        return utc_datetime(secs);
     }
     (
         i64::from(tm.tm_year) + 1900,
         (tm.tm_mon + 1) as u32,
         tm.tm_mday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+        tm.tm_sec.clamp(0, 59) as u32,
     )
 }
 
+/// Año, mes, día, hora, minuto y segundo en la hora local (UTC fuera de Unix).
 #[cfg(not(unix))]
-fn local_date(secs: u64) -> (i64, u32, u32) {
-    utc_date(secs)
+pub fn local_datetime(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    utc_datetime(secs)
+}
+
+/// Fecha y hora civil en UTC.
+pub fn utc_datetime(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let (y, m, d) = utc_date(secs);
+    let day_secs = (secs % 86_400) as u32;
+    (
+        y,
+        m,
+        d,
+        day_secs / 3600,
+        (day_secs % 3600) / 60,
+        day_secs % 60,
+    )
 }
 
 /// Fecha civil en UTC (algoritmo de Howard Hinnant).
@@ -89,6 +115,7 @@ mod tests {
         // 5 de diciembre de 2026, 12:00 UTC.
         assert_eq!(utc_date(1_796_472_000), (2026, 12, 5));
         assert_eq!(utc_date(951_782_400), (2000, 2, 29));
+        assert_eq!(utc_datetime(1_796_472_000 + 3661), (2026, 12, 5, 13, 1, 1));
     }
 
     #[test]

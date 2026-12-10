@@ -24,6 +24,9 @@ mod vaults;
 
 use gpui_kit::*;
 
+/// Identificador de aplicación para escritorios Linux (`.desktop` e icono en Wayland/X11).
+const APP_ID: &str = "io.github.pipais.notes";
+
 fn main() {
     // Lo primero, antes de que exista ningún secreto en memoria.
     let mut hardening = hardening::harden_process();
@@ -44,35 +47,45 @@ fn main() {
     };
 
     // Sin accesibilidad, para que otros programas no lean las notas (ver accessibility.rs).
-    accessibility::application()
-        .with_assets(assets::AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            // Con el baúl abierto, ignorar teclas y clics sintéticos (ver synthetic_input.rs).
-            if let Some(warning) = synthetic_input::install() {
-                hardening.warnings.push(warning);
-            }
+    let app = accessibility::application().with_assets(assets::AppAssets);
+    #[cfg(target_os = "linux")]
+    let app = {
+        let mut env = GraphicalEnvironment::detect();
+        // Si hay sesión Wayland, impedir que caiga a XWayland (X11) en silencio.
+        if std::env::var_os("ZED_HEADLESS").is_none()
+            && env.wayland_display.as_ref().is_some_and(|v| !v.is_empty())
+        {
+            env.x11_display = None;
+            app.with_windowing(WindowingRequest::Windowed(env))
+        } else {
+            app
+        }
+    };
 
-            // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+    app.run(move |cx| {
+        gpui_kit::init(cx);
 
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(980.), px(660.)),
-                    cx,
-                ))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("notes".into()),
-                    ..Default::default()
-                }),
+        // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+
+        let options = WindowOptions {
+            app_id: Some(APP_ID.into()),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(980.), px(660.)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("notes".into()),
                 ..Default::default()
-            };
+            }),
+            ..Default::default()
+        };
 
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| app::NotesApp::new(vaults, hardening, window, cx))
-            })
-            .expect("no se pudo abrir la ventana");
-            cx.activate(true);
-        });
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| app::NotesApp::new(vaults, hardening, window, cx))
+        })
+        .expect("no se pudo abrir la ventana");
+        cx.activate(true);
+    });
 }

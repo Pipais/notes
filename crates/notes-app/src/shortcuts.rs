@@ -1,18 +1,32 @@
 //! Atajos de teclado, que se pueden cambiar en Ajustes → Atajos de teclado.
 //!
 //! Se atienden antes que los campos de texto (ver `NotesApp::new`), así funcionan también
-//! mientras se escribe en una nota. Por eso cada atajo tiene que llevar ⌘, ⌃ o ⌥: sin
-//! ellos, una tecla normal dejaría de escribirse.
+//! mientras se escribe en una nota. Por eso cada atajo tiene que llevar un modificador
+//! (⌘, ⌃ o ⌥ en macOS; Ctrl, Alt o Super en Linux y Windows): sin ellos, una tecla normal
+//! dejaría de escribirse.
 //!
 //! Se guardan en el archivo `atajos`, junto a los baúles, una línea por orden
-//! (`nueva-nota=cmd-n`). No va cifrado ni dentro del baúl: son los mismos para todos los
-//! baúles y no dan acceso a nada. Si otro programa lo editara, como mucho cambiaría qué
-//! tecla hace qué (por ejemplo, que una combinación mande la nota a la papelera, de donde
-//! se recupera). Las teclas sintéticas se ignoran igualmente (ver synthetic_input.rs).
+//! (`nueva-nota=cmd-n` en macOS, `nueva-nota=ctrl-n` en Linux y Windows). No va cifrado ni
+//! dentro del baúl: son los mismos para todos los baúles y no dan acceso a nada. Si otro
+//! programa lo editara, como mucho cambiaría qué tecla hace qué (por ejemplo, que una
+//! combinación mande la nota a la papelera, de donde se recupera). Las teclas sintéticas se
+//! ignoran igualmente (ver synthetic_input.rs).
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::Keystroke;
+
+/// Modificadores válidos, en el estilo del sistema actual, para los avisos de la interfaz.
+#[cfg(target_os = "macos")]
+pub const MODIFIER_NAMES: &str = "⌘, ⌃ o ⌥";
+#[cfg(not(target_os = "macos"))]
+pub const MODIFIER_NAMES: &str = "Ctrl, Alt o Super";
+
+/// Nombre de la tecla para dejar una orden sin atajo en el panel de atajos.
+#[cfg(target_os = "macos")]
+pub const CLEAR_KEY_NAME: &str = "⌫";
+#[cfg(not(target_os = "macos"))]
+pub const CLEAR_KEY_NAME: &str = "Retroceso";
 
 /// Lo que se puede hacer con un atajo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -70,31 +84,50 @@ impl Command {
         }
     }
 
-    /// Atajo de fábrica.
-    ///
-    /// Mandar a la papelera es ⌘⇧⌫ y no ⌘⌫: mientras se escribe, ⌘⌫ borra hasta el
-    /// principio de la línea, y atenderlo antes que el campo de texto mandaría notas a la
-    /// papelera sin querer.
+    /// Atajo de fábrica en forma textual, parametrizado por plataforma para poder probarlo.
+    fn default_spec(self, macos: bool) -> &'static str {
+        if macos {
+            match self {
+                Command::SearchAll => "cmd-shift-f",
+                Command::NewNote => "cmd-n",
+                Command::NewFolder => "cmd-shift-n",
+                // fn + ⌃ + ↑ / ↓ en un teclado de Mac.
+                Command::PreviousNote => "ctrl-pageup",
+                Command::NextNote => "ctrl-pagedown",
+                Command::FindInNote => "cmd-f",
+                // Mandar a la papelera es ⌘⇧⌫ y no ⌘⌫: mientras se escribe, ⌘⌫ borra
+                // hasta el principio de la línea.
+                Command::DeleteNote => "cmd-shift-backspace",
+                // El de macOS para la barra lateral (Finder, Mail). ⌘\ no sirve: en un
+                // teclado español la barra invertida ya lleva ⌥.
+                Command::ToggleSidebar => "cmd-ctrl-s",
+                Command::Lock => "cmd-l",
+            }
+        } else {
+            match self {
+                Command::SearchAll => "ctrl-shift-f",
+                Command::NewNote => "ctrl-n",
+                Command::NewFolder => "ctrl-shift-n",
+                Command::PreviousNote => "ctrl-pageup",
+                Command::NextNote => "ctrl-pagedown",
+                Command::FindInNote => "ctrl-f",
+                // Ctrl+Retroceso borra la palabra anterior mientras se escribe.
+                Command::DeleteNote => "ctrl-shift-backspace",
+                // Convención habitual en Linux/Windows y sin AltGr en teclado español.
+                Command::ToggleSidebar => "ctrl-b",
+                Command::Lock => "ctrl-l",
+            }
+        }
+    }
+
+    /// Atajo de fábrica para el sistema actual.
     fn default_shortcut(self) -> Shortcut {
-        let s = match self {
-            Command::SearchAll => "cmd-shift-f",
-            Command::NewNote => "cmd-n",
-            Command::NewFolder => "cmd-shift-n",
-            // fn + ⌃ + ↑ / ↓ en un teclado de Mac.
-            Command::PreviousNote => "ctrl-pageup",
-            Command::NextNote => "ctrl-pagedown",
-            Command::FindInNote => "cmd-f",
-            Command::DeleteNote => "cmd-shift-backspace",
-            // El de macOS para la barra lateral (Finder, Mail). ⌘\ no sirve: en un teclado
-            // español la barra invertida ya lleva ⌥.
-            Command::ToggleSidebar => "cmd-ctrl-s",
-            Command::Lock => "cmd-l",
-        };
-        Shortcut::parse(s).expect("los atajos de fábrica son válidos")
+        Shortcut::parse(self.default_spec(cfg!(target_os = "macos")))
+            .expect("los atajos de fábrica son válidos")
     }
 }
 
-/// Una combinación de teclas con al menos ⌘, ⌃ o ⌥.
+/// Una combinación de teclas con al menos ⌘/Super, Ctrl o Alt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     cmd: bool,
@@ -106,7 +139,8 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
-    /// Lee `cmd-shift-n`. Falla si no lleva ⌘, ⌃ o ⌥, o si falta la tecla.
+    /// Lee `cmd-shift-n`, `ctrl-shift-f` o `super-l`. Falla si no lleva modificador
+    /// principal (⌘/Super, Ctrl o Alt) o si falta la tecla.
     fn parse(s: &str) -> Option<Self> {
         let mut shortcut = Shortcut {
             cmd: false,
@@ -121,8 +155,8 @@ impl Shortcut {
             None => s.rsplit_once('-').unwrap_or(("", s)),
         };
         for m in mods.split('-').filter(|m| !m.is_empty()) {
-            match m {
-                "cmd" => shortcut.cmd = true,
+            match m.to_ascii_lowercase().as_str() {
+                "cmd" | "super" | "win" => shortcut.cmd = true,
                 "ctrl" => shortcut.ctrl = true,
                 "alt" => shortcut.alt = true,
                 "shift" => shortcut.shift = true,
@@ -138,7 +172,18 @@ impl Shortcut {
             && !self.key.is_empty()
             && !matches!(
                 self.key.as_str(),
-                "cmd" | "ctrl" | "alt" | "shift" | "fn" | "function" | "capslock"
+                "cmd"
+                    | "ctrl"
+                    | "control"
+                    | "alt"
+                    | "shift"
+                    | "super"
+                    | "win"
+                    | "platform"
+                    | "meta"
+                    | "fn"
+                    | "function"
+                    | "capslock"
             )
     }
 
@@ -155,9 +200,14 @@ impl Shortcut {
     }
 
     fn unparse(&self) -> String {
+        let platform_mod = if cfg!(target_os = "macos") {
+            "cmd-"
+        } else {
+            "super-"
+        };
         let mut s = String::new();
         for (on, name) in [
-            (self.cmd, "cmd-"),
+            (self.cmd, platform_mod),
             (self.ctrl, "ctrl-"),
             (self.alt, "alt-"),
             (self.shift, "shift-"),
@@ -170,8 +220,17 @@ impl Shortcut {
         s
     }
 
-    /// Para mostrar, al estilo de macOS: `⌃⇧⌘N`, `fn⌃↑`.
+    /// Para mostrar, al estilo del sistema: `⌃⇧⌘N` en macOS, `Ctrl+Mayús+N` en Linux/Windows.
     pub fn display(&self) -> String {
+        if cfg!(target_os = "macos") {
+            self.display_macos()
+        } else {
+            self.display_standard()
+        }
+    }
+
+    /// Formato de macOS: `⌃⇧⌘N`, `fn⌃↑`.
+    fn display_macos(&self) -> String {
         let mut s = String::new();
         // fn + flecha es lo que se pulsa en un Mac para Re Pág / Av Pág / Inicio / Fin.
         let (fn_key, key) = match self.key.as_str() {
@@ -206,6 +265,41 @@ impl Shortcut {
         }
         s.push_str(&key);
         s
+    }
+
+    /// Formato de Linux y Windows en español: `Ctrl+Mayús+F`, `Ctrl+RePág`, `Alt+N`, `Super+L`.
+    fn display_standard(&self) -> String {
+        let mut parts: Vec<String> = Vec::with_capacity(5);
+        for (on, label) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.cmd, "Super"),
+            (self.shift, "Mayús"),
+        ] {
+            if on {
+                parts.push(label.to_string());
+            }
+        }
+        let key = match self.key.as_str() {
+            "pageup" => "RePág".to_string(),
+            "pagedown" => "AvPág".to_string(),
+            "home" => "Inicio".to_string(),
+            "end" => "Fin".to_string(),
+            "up" => "↑".to_string(),
+            "down" => "↓".to_string(),
+            "left" => "←".to_string(),
+            "right" => "→".to_string(),
+            "backspace" => "Retroceso".to_string(),
+            "delete" => "Supr".to_string(),
+            "enter" => "Intro".to_string(),
+            "escape" => "Esc".to_string(),
+            "tab" => "Tab".to_string(),
+            "space" => "Espacio".to_string(),
+            "insert" => "Insert".to_string(),
+            k => k.to_uppercase(),
+        };
+        parts.push(key);
+        parts.join("+")
     }
 
     /// Si la pulsación es esta combinación. La tecla fn no cuenta: solo cambia qué tecla
@@ -317,6 +411,23 @@ mod tests {
     }
 
     #[test]
+    fn defaults_are_valid_and_unique_on_both_platforms() {
+        for macos in [true, false] {
+            let mut seen = Vec::new();
+            for command in Command::ALL {
+                let s = Shortcut::parse(command.default_spec(macos))
+                    .expect("atajo de fábrica inválido");
+                assert!(
+                    !seen.contains(&s),
+                    "atajo duplicado para {command:?} (macos={macos})"
+                );
+                seen.push(s);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn defaults_are_found() {
         let s = Shortcuts::default();
         assert_eq!(s.find(&keystroke("cmd-n")), Some(Command::NewNote));
@@ -335,30 +446,137 @@ mod tests {
         assert_eq!(s.find(&keystroke("cmd-backspace")), None);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn defaults_are_found() {
+        let s = Shortcuts::default();
+        assert_eq!(s.find(&keystroke("ctrl-n")), Some(Command::NewNote));
+        assert_eq!(s.find(&keystroke("ctrl-shift-f")), Some(Command::SearchAll));
+        assert_eq!(s.find(&keystroke("ctrl-shift-n")), Some(Command::NewFolder));
+        assert_eq!(
+            s.find(&keystroke("ctrl-pageup")),
+            Some(Command::PreviousNote)
+        );
+        assert_eq!(s.find(&keystroke("ctrl-pagedown")), Some(Command::NextNote));
+        assert_eq!(s.find(&keystroke("ctrl-f")), Some(Command::FindInNote));
+        assert_eq!(
+            s.find(&keystroke("ctrl-shift-backspace")),
+            Some(Command::DeleteNote)
+        );
+        assert_eq!(s.find(&keystroke("ctrl-b")), Some(Command::ToggleSidebar));
+        assert_eq!(s.find(&keystroke("ctrl-l")), Some(Command::Lock));
+        assert_eq!(s.find(&keystroke("n")), None);
+        assert_eq!(s.find(&keystroke("ctrl-backspace")), None);
+    }
+
     #[test]
     fn needs_a_modifier() {
         assert!(Shortcut::parse("n").is_none());
         assert!(Shortcut::parse("shift-n").is_none());
         assert!(Shortcut::parse("cmd-shift").is_none());
+        assert!(Shortcut::parse("ctrl-super").is_none());
         assert!(Shortcut::parse("alt-n").is_some());
+        assert!(Shortcut::parse("super-l").is_some());
         assert!(Shortcut::from_keystroke(&keystroke("shift-a")).is_none());
+        assert_eq!(
+            Shortcut::from_keystroke(&keystroke("super-l")),
+            Shortcut::parse("cmd-l")
+        );
+        assert_eq!(
+            Shortcut::from_keystroke(&keystroke("ctrl-shift-backspace")),
+            Shortcut::parse("ctrl-shift-backspace")
+        );
     }
 
     #[test]
     fn display_like_macos() {
-        assert_eq!(Command::PreviousNote.default_shortcut().display(), "fn⌃↑");
-        assert_eq!(Command::NewFolder.default_shortcut().display(), "⇧⌘N");
-        assert_eq!(Command::DeleteNote.default_shortcut().display(), "⇧⌘⌫");
-        assert_eq!(Shortcut::parse("cmd--").unwrap().display(), "⌘-");
+        assert_eq!(
+            Shortcut::parse(Command::PreviousNote.default_spec(true))
+                .unwrap()
+                .display_macos(),
+            "fn⌃↑"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::NewFolder.default_spec(true))
+                .unwrap()
+                .display_macos(),
+            "⇧⌘N"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::DeleteNote.default_spec(true))
+                .unwrap()
+                .display_macos(),
+            "⇧⌘⌫"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::ToggleSidebar.default_spec(true))
+                .unwrap()
+                .display_macos(),
+            "⌃⌘S"
+        );
+        assert_eq!(Shortcut::parse("cmd--").unwrap().display_macos(), "⌘-");
+    }
+
+    #[test]
+    fn display_like_linux() {
+        assert_eq!(
+            Shortcut::parse(Command::NewNote.default_spec(false))
+                .unwrap()
+                .display_standard(),
+            "Ctrl+N"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::SearchAll.default_spec(false))
+                .unwrap()
+                .display_standard(),
+            "Ctrl+Mayús+F"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::PreviousNote.default_spec(false))
+                .unwrap()
+                .display_standard(),
+            "Ctrl+RePág"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::NextNote.default_spec(false))
+                .unwrap()
+                .display_standard(),
+            "Ctrl+AvPág"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::DeleteNote.default_spec(false))
+                .unwrap()
+                .display_standard(),
+            "Ctrl+Mayús+Retroceso"
+        );
+        assert_eq!(
+            Shortcut::parse(Command::ToggleSidebar.default_spec(false))
+                .unwrap()
+                .display_standard(),
+            "Ctrl+B"
+        );
+        assert_eq!(
+            Shortcut::parse("alt-delete").unwrap().display_standard(),
+            "Alt+Supr"
+        );
+        assert_eq!(
+            Shortcut::parse("super-l").unwrap().display_standard(),
+            "Super+L"
+        );
+        assert_eq!(
+            Shortcut::parse("ctrl--").unwrap().display_standard(),
+            "Ctrl+-"
+        );
     }
 
     #[test]
     fn set_takes_over_conflicts() {
         let mut s = Shortcuts::default();
-        let taken = s.set(Command::Lock, Shortcut::parse("cmd-n"));
+        let new_note = Command::NewNote.default_shortcut();
+        let taken = s.set(Command::Lock, Some(new_note.clone()));
         assert_eq!(taken, Some(Command::NewNote));
         assert_eq!(s.get(Command::NewNote), None);
-        assert_eq!(s.find(&keystroke("cmd-n")), Some(Command::Lock));
+        assert_eq!(s.get(Command::Lock), Some(&new_note));
     }
 
     #[test]
@@ -369,9 +587,20 @@ mod tests {
         let mut s = Shortcuts::default();
         s.set(Command::Lock, Shortcut::parse("ctrl-alt-l"));
         s.set(Command::NewFolder, None);
-        s.set(Command::ToggleSidebar, Shortcut::parse("cmd--"));
+        s.set(Command::ToggleSidebar, Shortcut::parse("super--"));
         s.save(&path).unwrap();
         assert_eq!(Shortcuts::load(&path), s);
+        // También entiende `cmd-` y `super-` indistintamente al cargar.
+        std::fs::write(&path, "bloquear=cmd-k\nnueva-nota=super-j\n").unwrap();
+        let loaded = Shortcuts::load(&path);
+        assert_eq!(
+            loaded.get(Command::Lock),
+            Shortcut::parse("super-k").as_ref()
+        );
+        assert_eq!(
+            loaded.get(Command::NewNote),
+            Shortcut::parse("cmd-j").as_ref()
+        );
         // Líneas raras o desconocidas no estropean nada.
         std::fs::write(&path, "bloquear=n\nnada=cmd-x\nbasura\n").unwrap();
         assert_eq!(Shortcuts::load(&path), Shortcuts::default());
