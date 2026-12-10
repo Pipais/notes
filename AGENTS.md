@@ -12,10 +12,10 @@ en `docs/seguridad.md`; léelos antes de tocar `notes-core` o las protecciones. 
 añades o cambias una protección, explícala en `docs/seguridad.md` (qué protege, cómo,
 qué cuesta y qué no cubre) y, si cambia lo que promete la app, en la tabla del README.
 
-**Por ahora solo se desarrolla y se prueba la versión de macOS.** No hace falta
-implementar ni probar lo específico de Windows o Linux, pero tampoco hay que romper lo
-que ya existe: el código de esas plataformas debe seguir compilando. La lista de trabajo
-está en `TODO.md`.
+**Las plataformas activas son macOS y Debian 13 (Trixie, `amd64` y `arm64`).** No hace
+falta implementar ni probar lo específico de Windows ni de otras distribuciones Linux
+todavía, pero el código de Windows debe seguir compilando. La guía completa de Debian 13
+está en `docs/debian.md`, y la lista de trabajo en `TODO.md`.
 
 ## Estructura
 
@@ -40,7 +40,12 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   macos/               `Info.plist`, icono (1024 px) y plantilla de los avisos de
                        licencia (`licencias-terceros.hbs`) de `notes.app`.
-  src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las notas.
+  linux/               Lanzador FreeDesktop (`io.github.pipais.notes.desktop`), plantilla
+                       de control Debian (`control.in`), plantilla de licencias para
+                       `copyright` (`licencias-terceros.hbs`) y página de manual
+                       (`notes.1`).
+  src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las
+                       notas (ni en macOS ni por AT-SPI2 en Linux).
   src/app.rs           Pantalla de bloqueo, lista, editor, autoguardado, autobloqueo.
   src/attachments.rs   Adjuntos en la interfaz: leer archivos, imágenes, tamaños y
                        guardar una copia sin cifrar.
@@ -48,11 +53,15 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/auto_lock.rs     Tiempos de autobloqueo que se pueden elegir (el elegido va dentro
                        del baúl, cifrado).
   src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
-  src/hardening.rs     Sin volcados de memoria, sin depurador.
-  src/capture.rs       Excluir la ventana de capturas de pantalla.
-  src/dates.rs         Fechas de la lista ("hace 5 min", "ayer", "3 dic") en hora local.
-  src/clipboard.rs     Copiar sin dejar el texto en el portapapeles: solo este Mac,
-                       confidencial y borrado al minuto.
+  src/hardening.rs     Sin volcados de memoria (`RLIMIT_CORE=0`), sin depurador
+                       (`PT_DENY_ATTACH` en macOS, `PR_SET_DUMPABLE=0` en Linux).
+  src/capture.rs       Excluir la ventana de capturas de pantalla y detectar Wayland,
+                       X11 o XWayland en Linux por el `RawWindowHandle` real.
+  src/dates.rs         Fechas de la lista ("hace 5 min", "ayer", "3 dic") y hora local
+                       para `.trashinfo` en Linux.
+  src/clipboard.rs     Portapapeles protegido con borrado al minuto: en macOS solo local
+                       y confidencial; en Linux solo `CLIPBOARD` (nunca `PRIMARY`), con
+                       `x-kde-passwordManagerHint=secret` en Wayland y X11.
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
                        textos en español y niveles pensados para Argon2).
   src/import.rs        Importar notas de archivos Markdown o de texto (y de carpetas).
@@ -61,34 +70,44 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/paths.rs         Ubicación del baúl por sistema operativo.
   src/share.rs         Compartir una nota: nombre de archivo y Markdown (el baúl cifrado
                        lo crea `Vault::share_note`).
-  src/shortcuts.rs     Atajos de teclado y el archivo `atajos` donde se guardan.
-  src/secure_input.rs  Entrada segura mientras la ventana está delante (contra
-                       registradores de teclas).
-  src/synthetic_input.rs  Con el baúl abierto, ignora teclas y clics que no vienen del
-                       teclado y el ratón reales.
-  src/trash.rs         Mandar un baúl eliminado a la Papelera del Mac.
-  src/system_lock.rs   Bloquear al suspender el Mac, bloquear la pantalla o cambiar de
-                       usuario; reloj del autobloqueo que cuenta el tiempo dormido.
+  src/shortcuts.rs     Atajos de teclado (`⌘` en macOS, `Ctrl` en Linux/Windows) y el
+                       archivo `atajos` donde se guardan.
+  src/secure_input.rs  Entrada segura mientras la ventana está delante en macOS; en Linux
+                       confía en Wayland y avisa en X11/XWayland.
+  src/synthetic_input.rs  En macOS ignora teclas y clics sintéticos con el baúl abierto;
+                       en Linux confía en Wayland y avisa en X11/XWayland.
+  src/trash.rs         Mandar un baúl eliminado a la Papelera (macOS y FreeDesktop Trash
+                       v1.0 en Linux).
+  src/system_lock.rs   Bloquear al suspender, bloquear la pantalla o cambiar de usuario
+                       (macOS y D-Bus `systemd-logind`/ScreenSaver en Linux); reloj del
+                       autobloqueo que cuenta el tiempo dormido.
   src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos, el
                        último abierto (`ultimo-baul`) y añadir una copia (`import`).
 scripts/
   empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido
                        (`--universal`: Apple Silicon e Intel; `--instalar`).
+  empaquetar-debian.sh Crea `notes_<VERSION>_<ARCH>.deb` (`amd64`/`arm64`) para Debian 13
+                       con iconos, `.desktop`, página de manual, `copyright` y
+                       dependencias (`dpkg-shlibdeps` + librerías `dlopen`).
 LICENSE              Licencia MIT.
 about.toml           Licencias aceptadas en las dependencias (cargo-about).
 SECURITY.md          Cómo avisar de un fallo de seguridad (en privado) y qué cuenta.
 docs/
   seguridad.md         Cada protección en detalle (qué protege, cómo, qué cuesta y qué
-                       no cubre) y la criptografía.
+                       no cubre) en macOS y Linux, y la criptografía.
+  debian.md            Documentación completa de Debian 13 (requisitos, OrbStack/Docker,
+                       decisiones en Linux, empaquetado `.deb` y pruebas de ataque).
   captura.png          Captura del README: baúl de prueba con notas inventadas.
 .github/
-  workflows/ci.yml     En cada PR y en `main`: formato, clippy, tests (macOS, Linux y
-                       Windows) y comprobación de licencias (`cargo-about`).
+  workflows/ci.yml     En cada PR y en `main`: formato, clippy, tests (macOS, Linux con
+                       `desktop-file-validate` y `dbus-daemon`, y Windows) y comprobación
+                       de licencias (`cargo-about` para macOS y Linux).
   workflows/audit.yml  En cada PR, en `main` y cada semana: auditoría de `Cargo.lock` con
                        `cargo-audit` (vulnerabilidades, `unsound` y `yanked`).
-  workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,
-                       publica el .zip con su SHA-256 y la atestación de procedencia.
-  release-notes.md     Plantilla de las notas de cada release.
+  workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub `notes.app`
+                       universal y los `.deb` de Debian 13 (`amd64` y `arm64`, probados
+                       en contenedores limpios), con sus SHA-256 y atestaciones.
+  release-notes.md     Plantilla de las notas de cada release (macOS y Debian 13).
 ```
 
 ## Comandos
@@ -99,27 +118,32 @@ cargo clippy --workspace --all-targets      # debe quedar sin avisos
 cargo fmt --all
 cargo run -p notes-app                      # abre la app
 ./scripts/empaquetar-macos.sh               # notes.app firmada (ad hoc, runtime endurecido)
+./scripts/empaquetar-debian.sh              # Debian 13: notes_<VERSION>_<ARCH>.deb
 ```
 
-Empaquetar necesita cargo-about en la versión que fija `CARGO_ABOUT` en el script
-(`cargo install --locked cargo-about --version 0.9.3 --features cli`). Mete en el
-paquete `LICENSE` y `LICENCIAS-TERCEROS.txt`, y falla si una dependencia trae una
-licencia que no está en `about.toml`: no la añadas a la lista sin revisarla (nada de
-GPL ni licencias que obliguen a abrir el código de `notes` o impidan distribuirla).
+Empaquetar necesita cargo-about en la versión que fija `CARGO_ABOUT` en
+`scripts/empaquetar-macos.sh` (`cargo install --locked cargo-about --version 0.9.3 --features cli`).
+Mete en el paquete `LICENSE` y `LICENCIAS-TERCEROS.txt` (en Debian, `/usr/share/doc/notes/copyright`),
+y falla si una dependencia trae una licencia que no está en `about.toml`: no la añadas a
+la lista sin revisarla (nada de GPL ni licencias que obliguen a abrir el código de `notes`
+o impidan distribuirla).
 
 ### Publicar una release
 
 1. Sube la versión en `crates/notes-app/Cargo.toml` (y `Cargo.lock`) con un PR.
 2. Ya en `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. El flujo
    `.github/workflows/release.yml` comprueba que la etiqueta coincide con la versión,
-   pasa los tests, crea `notes.app` universal, comprueba la firma y publica la release.
+   pasa los tests, crea `notes.app` universal en macOS y los paquetes `.deb` de Debian 13
+   (`amd64` y `arm64`, compilados y probados en contenedores `debian:trixie`), comprueba
+   firmas/instalación y publica la release.
 3. Las etiquetas `v*` solo las crea el administrador del repositorio y no se pueden
    mover ni borrar (reglas del repositorio): si una release sale mal, se arregla con
    una versión nueva, nunca reutilizando la etiqueta.
-4. Cada .zip lleva su atestación de procedencia (GitHub solo la da en repositorios
-   públicos; si el repositorio volviera a ser privado, el flujo se la salta). Para
-   probar el flujo sin publicar nada, lánzalo a mano (`gh workflow run release.yml`):
-   deja el .zip como artefacto de la ejecución.
+4. Cada artefacto (`.zip` y ambos `.deb`) lleva su atestación de procedencia (GitHub
+   solo la da en repositorios públicos; si el repositorio volviera a ser privado, el
+   flujo se la salta). Para probar el flujo sin publicar nada, lánzalo a mano
+   (`gh workflow run release.yml`): deja los tres paquetes como artefactos de la
+   ejecución.
 
 Las acciones del flujo van fijadas por commit, no por etiqueta: al actualizarlas,
 busca el commit de la versión nueva y revisa sus cambios. El repositorio solo admite
@@ -214,6 +238,22 @@ archivo temporal y bórralo al terminar.
 - El usuario puede tener su propia instancia de `notes` abierta: cierra solo la tuya,
   por su PID. No uses `pkill`.
 
+### Probar Debian 13 desde macOS (OrbStack y Docker)
+
+- Se usa una VM Debian 13 en OrbStack (`orb create debian:trixie notes-debian`) y
+  contenedores Docker `debian:trixie` (`--platform linux/arm64` y `--platform linux/amd64`)
+  para pruebas limpias de compilación e instalación `.deb`.
+- Ejecuta siempre con `orb -m notes-debian bash -lc '...'` (para cargar `~/.cargo/bin`) y
+  `export CARGO_TARGET_DIR="$HOME/.cache/notes-target"` (para compilar sobre `ext4` sin
+  mezclar con el `target/` de macOS).
+- Para Wayland sin pantalla usa **`sway` 1.10 en modo headless**
+  (`WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman`) con Vulkan por
+  software `lavapipe` (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`). No uses
+  `weston --backend=headless` 14.0: no expone `wl_seat` ni `zwlr_data_control_manager_v1`
+  y GPUI falla al arrancar.
+- La receta completa (paquetes, tests en vivo de portapapeles/D-Bus/AT-SPI2 y validación
+  en contenedores limpios) está en `docs/debian.md`.
+
 ## Convenciones
 
 - Rust edición 2024, workspace con `resolver = "3"`.
@@ -228,21 +268,27 @@ archivo temporal y bórralo al terminar.
   que no podemos borrar; la defensa es que nadie pueda leer la memoria del proceso.
 - Windows: falta proteger la memoria del proceso.
 - Linux X11 no permite excluir la ventana de capturas; la app lo avisa.
-- La app se crea sin accesibilidad para no exponer las notas, así que VoiceOver y los
-  demás lectores de pantalla no pueden usarla.
-- Con el baúl abierto no funciona nada que teclee o pulse por el usuario (gestores de
-  contraseñas, expansores de texto, Control Universal, control remoto). Un teclado o
-  ratón virtual instalado como extensión del sistema sí pasa el filtro.
-- El filtro de entrada sintética, la entrada segura, el portapapeles protegido y el
-  bloqueo al suspender o al bloquear la pantalla solo existen en macOS. Fuera de macOS, copiar desde la app no hace nada.
+- La app se crea sin accesibilidad para no exponer las notas, así que VoiceOver, Orca y
+  los demás lectores de pantalla no pueden usarla.
+- En macOS, con el baúl abierto no funciona nada que teclee o pulse por el usuario
+  (gestores de contraseñas, expansores de texto, Control Universal, control remoto). Un
+  teclado o ratón virtual instalado como extensión del sistema sí pasa el filtro.
+- En Linux (Debian 13), las protecciones de pantalla, teclado y entrada sintética dependen
+  del aislamiento de **Wayland** (no existen en X11/XWayland, ni si el usuario está en el
+  grupo `input` o dio permiso persistente de portal); además no hay equivalente al runtime
+  endurecido de macOS frente a cambios en `$HOME` (`LD_PRELOAD`, `.desktop`, proxy en
+  `WAYLAND_DISPLAY`) ni protección contra swap sin cifrar.
+- En Windows todavía no están implementados el portapapeles protegido, el bloqueo al
+  suspender ni la protección de memoria/entrada; fuera de macOS y Linux, copiar desde la
+  app no hace nada.
 - Copiar y cortar no los atienden los campos de texto: la raíz de la ventana intercepta
   las acciones `Copy` y `Cut` (`capture_action`) y copia con `clipboard.rs`. Si añades
   un campo de texto nuevo, inclúyelo en `focused_selection` para que se pueda copiar.
 - Los atajos de teclado no son acciones de GPUI: los atiende `handle_keystroke` con
   `intercept_keystrokes`, antes que los campos de texto, para que funcionen también
   mientras se escribe y se puedan cambiar sin tocar el mapa de teclas. Por eso todos
-  llevan ⌘, ⌃ o ⌥. Para añadir uno, crea una variante en `shortcuts::Command` y
-  atiéndela en `run_command`.
+  llevan modificador (`⌘`, `⌃` o `⌥` en macOS; `Ctrl`, `Alt` o `Super` en Linux/Windows).
+  Para añadir uno, crea una variante en `shortcuts::Command` y atiéndela en `run_command`.
 - Los atajos de fábrica tienen que funcionar con un teclado español: evita teclas que
   en él lleven ⌥ (`\`, `[`, `]`, `{`, `}`, `@`, `#`).
 - Mientras `notes` está delante, las apps que escuchan el teclado (TextExpander, atajos

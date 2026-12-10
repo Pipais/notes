@@ -1,10 +1,12 @@
 # notes
 
-Notas cifradas para tu Mac que un agente de IA no puede leer, ni siquiera mientras las
-tienes abiertas delante.
+Notas cifradas para macOS y Debian 13 que un agente de IA no puede leer, ni siquiera
+mientras las tienes abiertas delante.
 
-> Estado: primera versión, [0.1.0](https://github.com/Pipais/notes/releases/latest), y en
-> desarrollo. De momento solo para macOS.
+> Estado: en desarrollo (primera versión publicada:
+> [0.1.0](https://github.com/Pipais/notes/releases/latest)). Disponible para **macOS**
+> (12+, Apple Silicon e Intel) y **Debian 13 (Trixie)** (`amd64` y `arm64`, recomendado
+> sobre Wayland).
 
 ## ¿Por qué no otra app?
 
@@ -25,6 +27,8 @@ Un agente de IA que controla tu ordenador puede leer tus archivos, hacer captura
 pantalla, leer el contenido de las ventanas y pulsar y teclear por ti. `notes` está
 pensada para que, aun así, no pueda leer tus notas.
 
+### En macOS
+
 | Un programa en tu máquina (p. ej. un agente de IA) que… | ¿Puede leer tus notas? |
 |---|---|
 | lee los archivos del disco | **No.** El baúl está cifrado. |
@@ -41,29 +45,53 @@ pensada para que, aun así, no pueda leer tus notas.
 | instala un teclado o ratón virtual como extensión del sistema | **Sí**: llega como si fuera real. Exige que lo apruebes al instalarlo. |
 | tiene permisos de **root/administrador mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. |
 
+### En Debian 13 (Linux): Wayland frente a X11
+
+En Debian 13 sobre **Wayland** (GNOME o KDE Plasma) las protecciones se acercan a las de
+macOS, pero con límites propios de Linux. En **X11** (o XWayland) no existe protección
+real de pantalla ni de teclado y la app lo avisa con una franja amarilla.
+
+| Un programa en tu máquina (p. ej. un agente de IA) que… | En Wayland (GNOME, KDE…) | En X11 / XWayland |
+|---|---|---|
+| lee los archivos del disco | **No.** El baúl está cifrado (`0600`). | **No.** El baúl está cifrado (`0600`). |
+| borra o estropea los archivos del disco | **No puede leerlas, pero sí hacerte perderlas.** Guarda copias cifradas en otro sitio. | Igual. |
+| lista la carpeta de la app (`~/.local/share/notes`) | **Solo los nombres de tus baúles.** | **Solo los nombres de tus baúles.** |
+| lee la memoria de la app sin ser root | **No.** `PR_SET_DUMPABLE=0` y `RLIMIT_CORE=0` lo impiden (cuidado con el swap sin cifrar). | **No.** Igual (cuidado con el swap sin cifrar). |
+| hace capturas de pantalla o graba la pantalla | **No**, salvo permiso interactivo o persistente por portal (`xdg-desktop-portal`). | **Sí.** X11 no aísla la pantalla. |
+| lee el contenido de la ventana por accesibilidad (AT-SPI2) | **No.** La app no publica nada por accesibilidad. | **No.** La app no publica nada por accesibilidad. |
+| manda teclas o clics a la ventana | **No**, salvo permiso de escritorio remoto por portal o grupo `input`. | **Sí.** Cualquier programa puede inyectar eventos. |
+| registra lo que tecleas | **No**, salvo que el usuario pertenezca al grupo `input`. | **Sí.** Cualquier programa puede escuchar el teclado. |
+| lee el portapapeles | **Solo durante un minuto** lo que copies tú; nunca escribe en `PRIMARY` y marca `x-kde-passwordManagerHint=secret`. | Igual. |
+| modifica tu `$HOME` antes de abrir `notes` (`LD_PRELOAD`, lanzador en `~/.local/share/applications/`, proxy en `WAYLAND_DISPLAY`) | **Sí.** Linux no tiene runtime endurecido para binarios sin privilegios; el `.deb` en `/usr/bin/notes` solo impide modificar el binario. | **Sí.** |
+| tiene permisos de **root mientras el baúl está abierto** | **Sí.** Ningún programa puede impedirlo. | **Sí.** Ningún programa puede impedirlo. |
+
 Con el baúl **bloqueado**, lo único que hay en tu ordenador es el archivo cifrado: sin la
 contraseña no se puede leer, tenga los permisos que tenga quien lo intente. Bloquéalo
 cuando no lo uses; la app lo hace sola tras un rato sin actividad y al suspenderse el
-Mac o bloquearse la pantalla.
+equipo o bloquearse la pantalla.
 
 Cómo lo consigue cada protección, qué cuesta y qué no cubre:
 [docs/seguridad.md](docs/seguridad.md). Lo que se cifra y cómo:
-[Criptografía](docs/seguridad.md#criptografía).
+[Criptografía](docs/seguridad.md#criptografía). Guía completa de Debian 13 (entornos,
+empaquetado y pruebas realizadas): [docs/debian.md](docs/debian.md).
 
 ## Instalar
 
+Las releases se compilan en GitHub, no en el ordenador de nadie, con su SHA-256 y su
+atestación de procedencia (`gh attestation verify`), que prueba que el paquete salió de
+este código y de `.github/workflows/release.yml`.
+
+### macOS
+
 Descárgala de [Releases](https://github.com/Pipais/notes/releases/latest): cada versión
-trae `notes-X.Y.Z-macos-universal.zip` (Apple Silicon e Intel) y su SHA-256. Se compila
-en GitHub, no en el ordenador de nadie. Requiere macOS 12 o posterior; de momento solo
-se ha probado en macOS 27 con Apple Silicon.
+trae `notes-X.Y.Z-macos-universal.zip` (Apple Silicon e Intel) y su SHA-256. Requiere
+macOS 12 o posterior; de momento solo se ha probado en macOS 27 con Apple Silicon.
 
 1. Comprueba que el archivo es el publicado:
    ```sh
    shasum -a 256 notes-X.Y.Z-macos-universal.zip   # igual que el de la release
    gh attestation verify notes-X.Y.Z-macos-universal.zip --repo Pipais/notes
    ```
-   La atestación de GitHub prueba que el .zip salió de este código y del flujo
-   `.github/workflows/release.yml`.
 2. Descomprímelo y arrastra `notes.app` a Aplicaciones.
 3. La primera vez macOS avisará de que no puede comprobar la app: está firmada ad hoc
    (con el [runtime endurecido](docs/seguridad.md#13-la-app-firmada-con-el-runtime-endurecido)),
@@ -74,11 +102,30 @@ se ha probado en macOS 27 con Apple Silicon.
    `flags=0x10002(adhoc,runtime)`.
 
 Para que macOS no avise haría falta firmarla con Developer ID y notarizarla (ver
-`TODO.md`).
+`TODO.md`). Dentro de `notes.app` (`Contents/Resources`) van la licencia de `notes`
+(`LICENSE`) y la de cada librería que lleva (`LICENCIAS-TERCEROS.txt`).
 
-Dentro de `notes.app` (clic derecho → Mostrar contenido del paquete → `Contents/Resources`)
-van la licencia de `notes` (`LICENSE`) y la de cada librería que lleva
-(`LICENCIAS-TERCEROS.txt`).
+### Debian 13 (Trixie)
+
+Descarga de [Releases](https://github.com/Pipais/notes/releases/latest) el paquete `.deb`
+de tu arquitectura: `notes_X.Y.Z_amd64.deb` (`x86_64`) o `notes_X.Y.Z_arm64.deb`
+(`aarch64`), junto con su `.sha256`. Requiere sesión **Wayland** (GNOME o KDE Plasma)
+para las protecciones de pantalla y teclado; en X11 funciona con aviso y sin ellas.
+
+1. Comprueba que el paquete es el publicado:
+   ```sh
+   sha256sum notes_X.Y.Z_amd64.deb   # igual que el .sha256 de la release (en macOS: shasum -a 256)
+   gh attestation verify notes_X.Y.Z_amd64.deb --repo Pipais/notes
+   ```
+   (Sustituye `amd64` por `arm64` en equipos ARM.)
+2. Instálalo con `apt` (resuelve automáticamente las librerías de Vulkan y Wayland):
+   ```sh
+   sudo apt install ./notes_X.Y.Z_amd64.deb   # o ./notes_X.Y.Z_arm64.deb
+   ```
+
+Las licencias de `notes` y de todas sus dependencias Rust quedan en
+`/usr/share/doc/notes/copyright`. Más detalles sobre requisitos, Vulkan y pruebas en
+Debian 13: [docs/debian.md](docs/debian.md).
 
 ## Qué hace
 
@@ -86,14 +133,14 @@ van la licencia de `notes` (`LICENSE`) y la de cada librería que lleva
 - Varios baúles, cada uno con su contraseña: se elige cuál abrir en la pantalla de
   bloqueo, y sale el último que abriste. Con el baúl abierto, en Ajustes → Baúl… se le
   cambia el nombre o se elimina (zona "Peligro": hay que escribir su nombre, y va a la
-  Papelera del Mac, cifrado, de donde se puede recuperar).
+  Papelera del sistema, cifrado, de donde se puede recuperar).
 - Copias de seguridad: Ajustes → Baúl… → Exportar copia… guarda una copia cifrada donde
-  quieras (un USB, iCloud Drive…), que se abre con la contraseña que tenía el baúl al
-  exportarla. Para recuperarla, o para llevar tus notas a otro Mac: en la pantalla de
+  quieras (un USB, la nube…), que se abre con la contraseña que tenía el baúl al
+  exportarla. Para recuperarla, o para llevar tus notas a otro equipo: en la pantalla de
   bloqueo, desplegable de baúles → Abrir una copia…
-- Adjuntar archivos a una nota (⋯ → Adjuntar archivo…, o arrastrándolos desde el
-  Finder), de hasta 50 MB cada uno. Se guardan cifrados; las imágenes se ven dentro de
-  la app y de los demás se puede guardar una copia (sin cifrar, con aviso).
+- Adjuntar archivos a una nota (⋯ → Adjuntar archivo…, o arrastrándolos desde el gestor
+  de archivos), de hasta 50 MB cada uno. Se guardan cifrados; las imágenes se ven dentro
+  de la app y de los demás se puede guardar una copia (sin cifrar, con aviso).
 - Compartir una nota (⋯ → Compartir…): como baúl cifrado con una contraseña nueva, que
   quien lo reciba abre en `notes` con "Abrir una copia…", o como Markdown sin cifrar,
   con aviso.
@@ -108,16 +155,19 @@ van la licencia de `notes` (`LICENSE`) y la de cada librería que lleva
 - Cada nota muestra cuándo se cambió ("hace 5 min", "ayer", "3 dic"). Se pueden fijar
   arriba (⋯ → Fijar arriba) y ordenar por última modificación, fecha de creación o
   título (Ajustes → Ordenar notas); el orden se guarda cifrado dentro del baúl.
-- Buscar en todas las notas (⇧⌘F), sin distinguir mayúsculas ni tildes, también en la
-  papelera; y dentro de la nota abierta (⌘F). La búsqueda se hace en memoria, sobre el
-  baúl abierto: no se guarda ningún índice en el disco.
-- Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado: buscar en
-  todas (⇧⌘F), buscar en la nota (⌘F), nota nueva (⌘N), carpeta nueva (⇧⌘N), nota de
-  arriba y de abajo (fn⌃↑ y fn⌃↓), mandar la nota a la papelera (⇧⌘⌫), mostrar u ocultar
-  la barra lateral (⌃⌘S) y bloquear (⌘L).
+- Buscar en todas las notas (⇧⌘F / Ctrl+Mayús+F), sin distinguir mayúsculas ni tildes,
+  también en la papelera; y dentro de la nota abierta (⌘F / Ctrl+F). La búsqueda se hace
+  en memoria, sobre el baúl abierto: no se guarda ningún índice en el disco.
+- Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado (con ⌘ en macOS
+  y Ctrl en Linux): buscar en todas (⇧⌘F / Ctrl+Mayús+F), buscar en la nota
+  (⌘F / Ctrl+F), nota nueva (⌘N / Ctrl+N), carpeta nueva (⇧⌘N / Ctrl+Mayús+N), nota de
+  arriba y de abajo (fn⌃↑ y fn⌃↓ / Ctrl+RePág y Ctrl+AvPág), mandar la nota a la papelera
+  (⇧⌘⌫ / Ctrl+Mayús+Retroceso), mostrar u ocultar la barra lateral (⌃⌘S / Ctrl+B) y
+  bloquear (⌘L / Ctrl+L).
 - Modo claro, oscuro o el del sistema.
 - Se bloquea a mano, tras un rato sin actividad (5 minutos si no eliges otro tiempo) y
-  en cuanto el Mac se suspende o se bloquea la pantalla. Se puede cambiar la contraseña.
+  en cuanto el equipo se suspende o se bloquea la pantalla. Se puede cambiar la
+  contraseña.
 
 ## Desarrollo
 
@@ -127,19 +177,22 @@ van la licencia de `notes` (`LICENSE`) y la de cada librería que lleva
 ```sh
 cargo test --workspace
 cargo run -p notes-app
-./scripts/empaquetar-macos.sh              # crea target/release/notes.app
-./scripts/empaquetar-macos.sh --instalar   # y la copia a /Applications
-./scripts/empaquetar-macos.sh --universal  # para Apple Silicon e Intel
+./scripts/empaquetar-macos.sh              # macOS: crea target/release/notes.app
+./scripts/empaquetar-macos.sh --instalar   # macOS: y la copia a /Applications
+./scripts/empaquetar-macos.sh --universal  # macOS: para Apple Silicon e Intel
+./scripts/empaquetar-debian.sh             # Debian 13: crea target/release/notes_<VER>_<ARCH>.deb
 ```
 
 Empaquetar necesita [cargo-about](https://github.com/EmbarkStudios/cargo-about), que
 genera los avisos de licencia de las dependencias (`about.toml`):
 `cargo install --locked cargo-about --version 0.9.3 --features cli`.
 
-Para usar `notes` a diario, instala `notes.app`: el binario de `cargo run` no tiene el
-[runtime endurecido](docs/seguridad.md#13-la-app-firmada-con-el-runtime-endurecido).
-Para probar sin tocar tu baúl, usa `NOTES_VAULT=/ruta/temporal.vault`. El resto de la
-guía de desarrollo está en `AGENTS.md`.
+Para usar `notes` a diario, instala `notes.app` en macOS (el binario de `cargo run` no
+tiene el [runtime endurecido](docs/seguridad.md#13-la-app-firmada-con-el-runtime-endurecido))
+o el paquete `.deb` en Debian 13. Para probar sin tocar tu baúl, usa
+`NOTES_VAULT=/ruta/temporal.vault`. El resto de la guía de desarrollo está en `AGENTS.md`
+y el proceso completo para Debian 13 (incluido desarrollo desde macOS con OrbStack y
+Docker) en [docs/debian.md](docs/debian.md).
 
 ## Avisar de un fallo de seguridad
 
@@ -148,5 +201,6 @@ nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.
 
 ## Licencia
 
-[MIT](LICENSE). Las licencias de las librerías que usa van en
-`notes.app` (`Contents/Resources/LICENCIAS-TERCEROS.txt`).
+[MIT](LICENSE). Las licencias de las librerías que usa van en `notes.app`
+(`Contents/Resources/LICENCIAS-TERCEROS.txt`) y en el paquete `.deb`
+(`/usr/share/doc/notes/copyright`).
