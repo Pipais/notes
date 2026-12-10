@@ -1,0 +1,1093 @@
+//! Vista principal: pantalla de bloqueo y editor de notas.
+
+mod attachments;
+mod editor;
+mod import_panel;
+mod lock;
+mod password;
+mod share;
+mod shortcuts_panel;
+mod sidebar;
+mod vault_panel;
+
+use std::collections::HashSet;
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path as FsPath;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::*;
+use gpui_kit::component::input::{
+    Backspace, Copy as CopyAction, Cut as CutAction, Input, InputState, Search,
+};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use notes_core::{AttachmentId, FolderId, NoteId, SortOrder, Vault, Zeroizing};
+
+use crate::appearance::{Appearance, settings_path};
+use crate::auto_lock;
+use crate::clipboard::{self, Copied};
+use crate::hardening::Hardening;
+use crate::password_strength::{Level, Strength};
+use crate::secure_input::SecureInput;
+use crate::shortcuts::Shortcuts;
+use crate::synthetic_input;
+use crate::system_lock::{self, Clock};
+use crate::vaults::VaultDir;
+
+use self::editor::{Editor, SearchBar};
+use self::import_panel::ImportPanel;
+use self::lock::Locked;
+use self::password::PasswordForm;
+use self::share::SharePanel;
+use self::shortcuts_panel::ShortcutsPanel;
+use self::sidebar::{DraggedNote, DropTarget, Renaming, filter_query, sort_label};
+use self::vault_panel::VaultPanel;
+
+/// Espera tras la última pulsación antes de cifrar y guardar.
+const SAVE_DELAY: Duration = Duration::from_millis(600);
+const MIN_PASSWORD_CHARS: usize = 10;
+/// Lo que lleva más de este tiempo en la papelera se borra del todo al abrir el baúl.
+const TRASH_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+pub struct NotesApp {
+    /// Carpeta de los baúles (ver vaults.rs).
+    vaults: VaultDir,
+    /// Nombre del baúl elegido en la pantalla de bloqueo, o del abierto.
+    current: String,
+    screen: Screen,
+    /// Última tecla o clic; con un reloj que cuenta el tiempo dormido (ver system_lock.rs).
+    last_activity: Clock,
+    /// Avisos de seguridad (protecciones que no se pudieron aplicar).
+    warnings: Vec<SharedString>,
+    /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
+    sidebar_collapsed: bool,
+    /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas).
+    collapsed_folders: HashSet<FolderId>,
+    /// Carpeta seleccionada en la barra lateral: ahí se crean las notas nuevas. Sin
+    /// ninguna, las notas nuevas quedan sueltas.
+    selected_folder: Option<FolderId>,
+    /// Papelera desplegada en la barra lateral.
+    trash_open: bool,
+    /// Modo claro, oscuro o el del sistema.
+    appearance: Appearance,
+    _auto_lock: Task<()>,
+    _system_lock: Task<()>,
+    /// Atajos de teclado (ver shortcuts.rs).
+    shortcuts: Shortcuts,
+    _shortcut_interceptor: Subscription,
+    _appearance_changed: Subscription,
+    /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
+    secure_input: SecureInput,
+    _activation_changed: Subscription,
+    /// Lo último copiado desde la app y la tarea que lo borrará (ver clipboard.rs).
+    copied: Option<Copied>,
+    _clipboard_clear: Option<Task<()>>,
+    _on_app_quit: Subscription,
+}
+
+enum Screen {
+    Locked(Box<Locked>),
+    Unlocked(Box<Unlocked>),
+    /// La app está cerrándose: el baúl ya se ha guardado y borrado de memoria.
+    Closing,
+}
+struct Unlocked {
+    vault: Vault,
+    editor: Option<Editor>,
+    status: SharedString,
+    pending_save: Option<Task<()>>,
+    /// Si está abierto, el formulario ocupa el panel principal en lugar del editor.
+    password_form: Option<PasswordForm>,
+    /// Búsqueda dentro de la nota abierta, si está activa.
+    search: Option<SearchBar>,
+    /// Carpeta a la que se le está cambiando el nombre.
+    renaming: Option<Renaming>,
+    /// Panel de atajos de teclado (Ajustes); ocupa el panel principal como el formulario.
+    shortcuts_panel: Option<ShortcutsPanel>,
+    /// Panel del baúl (Ajustes): cambiarle el nombre o eliminarlo.
+    vault_panel: Option<VaultPanel>,
+    /// Resultado de importar notas (ver import.rs).
+    import_panel: Option<ImportPanel>,
+    /// Compartir la nota abierta (ver share.rs).
+    share_panel: Option<SharePanel>,
+    /// Imagen adjunta vista en grande (nota y adjunto).
+    viewer: Option<(NoteId, AttachmentId)>,
+    /// Buscar en todas las notas: con texto, la barra lateral enseña los resultados en
+    /// lugar del árbol (ver note_search.rs).
+    filter: Entity<InputState>,
+    _filter_subs: Vec<Subscription>,
+}
+
+impl NotesApp {
+    pub fn new(
+        vaults: VaultDir,
+        hardening: Hardening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut warnings: Vec<SharedString> =
+            hardening.warnings.into_iter().map(Into::into).collect();
+        // Con el baúl abierto, ignorar teclas y clics sintéticos (ver synthetic_input.rs).
+        if let Some(warning) = synthetic_input::install(window) {
+            warnings.push(warning.into());
+        }
+        if let Err(e) = crate::capture::exclude_from_capture(window) {
+            warnings.push(format!("La ventana puede aparecer en capturas: {e}").into());
+        }
+        let secure_input = SecureInput::new(window);
+        if let Some(warning) = secure_input.initial_warning() {
+            warnings.push(warning.into());
+        }
+
+        // Al cerrar la ventana o salir de la app (⌘Q, menú, Dock o cierre de sesión),
+        // guardar lo pendiente, borrar el portapapeles y soltar el baúl de memoria.
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| this.prepare_to_quit(cx));
+            }
+            true
+        });
+        let on_app_quit = cx.on_app_quit(|this, cx| {
+            this.prepare_to_quit(cx);
+            async {}
+        });
+
+        // Bloquear en cuanto el equipo se suspende, se bloquea la pantalla o se cambia de
+        // usuario (ver system_lock.rs).
+        let events = system_lock::watch();
+        let system_lock = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(reason) = events.recv().await {
+                let alive =
+                    this.update_in(cx, |this, window, cx| this.lock_because(reason, window, cx));
+                // El baúl ya está guardado y cerrado: en Linux, esto deja suspender.
+                system_lock::lock_handled();
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Los atajos se atienden antes que los campos de texto, para que funcionen también
+        // mientras se escribe (ver shortcuts.rs).
+        let shortcuts = Shortcuts::load(&Shortcuts::path(vaults.dir()));
+        let this = cx.entity().downgrade();
+        let shortcut_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = this.upgrade().is_some_and(|this| {
+                this.update(cx, |this, cx| {
+                    this.handle_keystroke(&event.keystroke, window, cx)
+                })
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+
+        let auto_lock = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    // Avisar si otro programa ha intentado teclear o pulsar en la app.
+                    let ignored = synthetic_input::take_ignored();
+                    if ignored > 0
+                        && let Screen::Unlocked(u) = &mut this.screen
+                    {
+                        u.status = format!(
+                            "Se han ignorado {ignored} pulsaciones o clics que no venían de tu \
+                             teclado o tu ratón"
+                        )
+                        .into();
+                        cx.notify();
+                    }
+                    // El tiempo lo guarda cada baúl (ver auto_lock.rs).
+                    if let Screen::Unlocked(u) = &this.screen
+                        && auto_lock::after(u.vault.auto_lock_secs())
+                            .is_some_and(|limit| this.last_activity.elapsed() >= limit)
+                    {
+                        this.lock(window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let appearance = Appearance::load(&settings_path(vaults.dir()));
+        appearance.apply(window, cx);
+        // Con "Sistema", seguir al sistema también si cambia con la app abierta.
+        let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.appearance == Appearance::System {
+                Appearance::System.apply(window, cx);
+            }
+        });
+
+        // Entrada segura solo mientras la ventana está delante: en segundo plano estropearía
+        // las apps que escuchan el teclado en todo el sistema.
+        let activation_changed = cx.observe_window_activation(window, |this, window, cx| {
+            this.update_secure_input(window, cx);
+        });
+        cx.defer_in(window, |this, window, cx| {
+            this.update_secure_input(window, cx)
+        });
+
+        let current = vaults.initial();
+        let current_path = vaults.path(&current);
+        let creating = !current_path.exists();
+        let screen = Screen::Locked(Self::locked_screen(
+            creating,
+            vaults.list(),
+            (!creating).then_some(current_path.as_path()),
+            None,
+            window,
+            cx,
+        ));
+        Self {
+            vaults,
+            current,
+            screen,
+            last_activity: Clock::now(),
+            warnings,
+            sidebar_collapsed: false,
+            collapsed_folders: HashSet::new(),
+            selected_folder: None,
+            trash_open: false,
+            appearance,
+            _auto_lock: auto_lock,
+            _system_lock: system_lock,
+            shortcuts,
+            _shortcut_interceptor: shortcut_interceptor,
+            _appearance_changed: appearance_changed,
+            secure_input,
+            _activation_changed: activation_changed,
+            copied: None,
+            _clipboard_clear: None,
+            _on_app_quit: on_app_quit,
+        }
+    }
+
+    /// Guarda lo pendiente, borra el portapapeles si sigue intacto, desactiva la entrada
+    /// segura y borra el baúl de memoria antes de cerrar el proceso. Idempotente: puede
+    /// ejecutarse al cerrar la ventana y de nuevo en `on_app_quit`.
+    fn prepare_to_quit(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx);
+        self.clear_clipboard();
+        let _ = self.secure_input.set(false);
+        synthetic_input::set_vault_open(false);
+        self.screen = Screen::Closing;
+    }
+    fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance = appearance;
+        appearance.apply(window, cx);
+        if let Err(e) = appearance.save(&settings_path(self.vaults.dir()))
+            && let Screen::Unlocked(u) = &mut self.screen
+        {
+            u.status = format!("No se pudo guardar la apariencia: {e}").into();
+        }
+        cx.notify();
+    }
+
+    /// Cambia el tiempo de autobloqueo de este baúl y lo guarda dentro, cifrado.
+    fn set_auto_lock(&mut self, secs: Option<u32>, cx: &mut Context<Self>) {
+        self.last_activity = Clock::now();
+        let done = format!("Autobloqueo: {}", auto_lock::label(secs).to_lowercase());
+        self.change_vault(
+            done,
+            |vault| {
+                vault.set_auto_lock_secs(secs);
+                Ok(())
+            },
+            cx,
+        );
+    }
+    /// Carpeta donde se propone guardar lo que se comparte o exporta: Documentos, o la de inicio.
+    fn export_dir() -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            resolve_linux_export_dir(
+                std::env::var_os("XDG_DOCUMENTS_DIR").as_deref(),
+                std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let documents = home.join("Documents");
+            if documents.is_dir() { documents } else { home }
+        }
+    }
+    // ---------- Portapapeles ----------
+
+    /// Copia (o corta) lo seleccionado en el campo con el foco con las protecciones de
+    /// `clipboard.rs`, en lugar de dejar que el campo lo escriba en el portapapeles sin más.
+    fn copy_selection(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Siempre se intercepta: nada de la app llega al portapapeles por otro camino.
+        cx.stop_propagation();
+        let Some(text) = self.focused_selection(window, cx) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let Some(copied) = clipboard::copy(&text) else {
+            u.status = "No se pudo copiar".into();
+            cx.notify();
+            return;
+        };
+        u.status = format!(
+            "Copiado. Se borrará del portapapeles en {} segundos",
+            clipboard::CLEAR_AFTER.as_secs()
+        )
+        .into();
+        self.copied = Some(copied);
+        // Reemplazar la tarea anterior la cancela: cuenta desde la última copia.
+        self._clipboard_clear = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(clipboard::CLEAR_AFTER).await;
+            this.update(cx, |this, _| this.clear_clipboard()).ok();
+        }));
+        if cut {
+            // Borrar la selección como lo haría el propio campo.
+            window.dispatch_action(Box::new(Backspace), cx);
+        }
+        cx.notify();
+    }
+
+    /// Texto seleccionado en el campo con el foco, si es uno de los de la nota.
+    fn focused_selection(&self, window: &Window, cx: &App) -> Option<Zeroizing<String>> {
+        let Screen::Unlocked(u) = &self.screen else {
+            return None;
+        };
+        let inputs = [
+            u.editor.as_ref().map(|e| &e.title),
+            u.search.as_ref().map(|s| &s.input),
+            u.renaming.as_ref().map(|r| &r.input),
+            Some(&u.filter),
+            u.vault_panel.as_ref().map(|p| &p.name),
+            u.vault_panel.as_ref().map(|p| &p.confirm),
+        ];
+        for input in inputs.into_iter().flatten() {
+            let state = input.read(cx);
+            if state.focus_handle(cx).is_focused(window) {
+                return Some(Zeroizing::new(state.selected_text().to_string()));
+            }
+        }
+        let body = &u.editor.as_ref()?.body;
+        let state = body.read(cx);
+        state
+            .focus_handle(cx)
+            .is_focused(window)
+            .then(|| Zeroizing::new(state.selected_text().to_string()))
+    }
+
+    /// Borra el portapapeles si sigue teniendo lo que se copió desde la app.
+    fn clear_clipboard(&mut self) {
+        self._clipboard_clear = None;
+        if let Some(copied) = self.copied.take() {
+            clipboard::clear_if_unchanged(copied);
+        }
+    }
+
+    fn update_secure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(warning) = self.secure_input.set(window.is_window_active()) {
+            let warning: SharedString = warning.into();
+            if !self.warnings.contains(&warning) {
+                self.warnings.push(warning);
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+    fn render_unlocked(&self, u: &Unlocked, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let list = match filter_query(u, cx) {
+            Some(query) => self.render_results(u, &query, cx),
+            None => self.render_tree(u, cx),
+        };
+
+        let sidebar = div()
+            .v_flex()
+            .w(px(250.))
+            .h_full()
+            .flex_none()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div()
+                    .h_flex()
+                    .justify_between()
+                    .items_center()
+                    .p_3()
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                icon_button(
+                                    "collapse",
+                                    IconName::PanelLeftClose,
+                                    "Ocultar barra lateral",
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                            )
+                            // El nombre del baúl abierto, para saber siempre en cuál estás.
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(self.current.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .child(
+                                icon_button("new-folder", IconName::FolderPlus, "Nueva carpeta")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.new_folder(window, cx)
+                                    })),
+                            )
+                            .child(
+                                icon_button("new", IconName::SquarePen, "Nueva nota").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.new_note(this.current_folder(), window, cx)
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .pb_2()
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "escape" {
+                            this.clear_filter(window, cx);
+                            if let Screen::Unlocked(u) = &this.screen
+                                && let Some(editor) = &u.editor
+                            {
+                                editor.body.update(cx, |s, cx| s.focus(window, cx));
+                            }
+                        }
+                    }))
+                    .child(
+                        Input::new(&u.filter)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("note-list")
+                    .v_flex()
+                    .flex_1()
+                    .gap_1()
+                    .px_2()
+                    .overflow_y_scroll()
+                    // Soltar una nota en el hueco de la lista la deja sin carpeta (lo que
+                    // cae sobre una fila lo atiende esa fila).
+                    .on_drop(cx.listener(|this, dragged: &DraggedNote, window, cx| {
+                        this.drop_note(dragged.id, DropTarget::Loose, window, cx)
+                    }))
+                    .children(list),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_1()
+                    .p_3()
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("password")
+                                    .tab_stop(false)
+                                    .ghost()
+                                    .small()
+                                    .flex_1()
+                                    .label("Cambiar contraseña")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if !this.password_change_running() {
+                                            this.open_password_form(None, window, cx)
+                                        }
+                                    })),
+                            )
+                            .child(self.render_settings_menu(
+                                u.vault.auto_lock_secs(),
+                                u.vault.sort_order(),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        Button::new("lock")
+                            .tab_stop(false)
+                            .outline()
+                            .small()
+                            .w_full()
+                            .label("Bloquear")
+                            .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+                    ),
+            );
+
+        let content = if let Some(form) = &u.password_form {
+            self.render_password_form(form, cx)
+        } else if let Some(panel) = &u.shortcuts_panel {
+            self.render_shortcuts_panel(panel, cx)
+        } else if let Some(panel) = &u.vault_panel {
+            self.render_vault_panel(panel, cx)
+        } else if let Some(panel) = &u.import_panel {
+            self.render_import_panel(panel, cx)
+        } else if let Some(panel) = &u.share_panel {
+            self.render_share_panel(panel, cx)
+        } else if let Some((note, id)) = u.viewer {
+            self.render_viewer(u, note, id, cx)
+        } else {
+            self.render_editor(u, cx)
+        };
+        let show_note_menu = u.password_form.is_none()
+            && u.shortcuts_panel.is_none()
+            && u.vault_panel.is_none()
+            && u.import_panel.is_none()
+            && u.share_panel.is_none()
+            && u.viewer.is_none()
+            && u.editor.is_some();
+        let toolbar = div()
+            .h_flex()
+            .justify_between()
+            .items_center()
+            .h(px(44.))
+            .flex_none()
+            .px_3()
+            .child(
+                // Con la barra plegada, lo imprescindible sigue a mano: desplegarla,
+                // crear una nota y bloquear.
+                div().h_flex().gap_1().when(self.sidebar_collapsed, |d| {
+                    d.child(
+                        icon_button("expand", IconName::PanelLeftOpen, "Mostrar barra lateral")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
+                    .child(
+                        icon_button("new-collapsed", IconName::SquarePen, "Nueva nota").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.new_note(this.current_folder(), window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button("lock-collapsed", IconName::Lock, "Bloquear")
+                            .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+                    )
+                }),
+            )
+            .when(show_note_menu, |d| {
+                d.child(
+                    div()
+                        .h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(match &u.search {
+                            Some(search) => self.render_search_bar(u, search, cx),
+                            None => icon_button("search", IconName::Search, "Buscar en la nota")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.open_search(window, cx)),
+                                )
+                                .into_any_element(),
+                        })
+                        .child(self.render_note_actions(u, cx)),
+                )
+            });
+        let main = div()
+            .v_flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            // Cmd+F: los campos de texto no tienen búsqueda propia y dejan subir la acción.
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.open_search(window, cx)))
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().v_flex().child(content));
+        let status_bar = div()
+            .h_flex()
+            .justify_between()
+            .px_4()
+            .py_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_t_1()
+            .border_color(theme.border)
+            .child(u.status.clone())
+            .child(self.render_auto_lock_status(u.vault.auto_lock_secs(), cx));
+
+        div()
+            .v_flex()
+            .size_full()
+            .child(
+                div()
+                    .h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.sidebar_collapsed, |d| d.child(sidebar))
+                    .child(main),
+            )
+            .child(status_bar)
+            .into_any_element()
+    }
+
+    /// Engranaje con los ajustes: apariencia y autobloqueo.
+    fn render_settings_menu(
+        &self,
+        auto_lock: Option<u32>,
+        sort_order: SortOrder,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.appearance;
+        let appearance_icon = match current {
+            Appearance::System => IconName::Monitor,
+            Appearance::Light => IconName::Sun,
+            Appearance::Dark => IconName::Moon,
+        };
+        let this = cx.entity().downgrade();
+        icon_button("settings", IconName::Settings, "Ajustes")
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
+                let for_appearance = this.clone();
+                let for_lock = this.clone();
+                let for_shortcuts = this.clone();
+                let for_vault = this.clone();
+                let for_import = this.clone();
+                let for_sort = this.clone();
+                menu.submenu_with_icon(
+                    Some(Icon::new(appearance_icon)),
+                    "Apariencia",
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for appearance in Appearance::ALL {
+                            let this = for_appearance.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(appearance.label())
+                                    .checked(appearance == current)
+                                    .on_click(move |_, window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.set_appearance(appearance, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        sub
+                    },
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(IconName::Lock)),
+                    "Bloqueo automático",
+                    window,
+                    cx,
+                    move |sub, _, _| auto_lock_items(sub, &for_lock, auto_lock),
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(IconName::ArrowUpDown)),
+                    "Ordenar notas",
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for sort in SortOrder::ALL {
+                            let this = for_sort.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(sort_label(sort))
+                                    .checked(sort == sort_order)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.set_sort_order(sort, cx))
+                                            .ok();
+                                    }),
+                            );
+                        }
+                        sub
+                    },
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Importar notas…")
+                        .icon(Icon::new(IconName::FolderOpen))
+                        .on_click(move |_, window, cx| {
+                            for_import
+                                .update(cx, |this, cx| this.import_notes(window, cx))
+                                .ok();
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Baúl…")
+                        .icon(Icon::new(IconName::Inbox))
+                        .on_click(move |_, window, cx| {
+                            for_vault
+                                .update(cx, |this, cx| this.open_vault_panel(window, cx))
+                                .ok();
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Atajos de teclado…")
+                        .icon(Icon::new(IconName::Keyboard))
+                        .on_click(move |_, window, cx| {
+                            for_shortcuts
+                                .update(cx, |this, cx| this.open_shortcuts_panel(window, cx))
+                                .ok();
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// El texto de la barra de estado con el autobloqueo; al pulsarlo, se puede cambiar.
+    fn render_auto_lock_status(&self, current: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        Button::new("auto-lock-status")
+            .tab_stop(false)
+            .ghost()
+            .xsmall()
+            .dropdown_caret(true)
+            .label(auto_lock::status(current))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                auto_lock_items(menu, &this, current)
+            })
+            .into_any_element()
+    }
+}
+
+/// Panel centrado en el hueco del editor (formularios y ajustes). Si no cabe, se
+/// desplaza en vez de salirse por arriba (pasa con las franjas de aviso o una ventana
+/// baja).
+fn centered_panel(id: &'static str, card: impl IntoElement) -> Div {
+    div().flex_1().h_full().min_h_0().child(
+        div().id(id).size_full().overflow_y_scroll().child(
+            div()
+                .min_h_full()
+                .v_flex()
+                .items_center()
+                .justify_center()
+                .py_6()
+                .px_4()
+                .child(card),
+        ),
+    )
+}
+impl Drop for NotesApp {
+    fn drop(&mut self) {
+        self.clear_clipboard();
+    }
+}
+
+impl Render for NotesApp {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let body = match &self.screen {
+            Screen::Locked(l) => self.render_locked(l, cx),
+            Screen::Unlocked(u) => self.render_unlocked(u, cx),
+            Screen::Closing => div().size_full().bg(theme.muted).into_any_element(),
+        };
+
+        div()
+            .v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            // Copiar y cortar pasan por clipboard.rs antes de que los campos los atiendan.
+            .capture_action(cx.listener(|this, _: &CopyAction, window, cx| {
+                this.copy_selection(false, window, cx)
+            }))
+            .capture_action(
+                cx.listener(|this, _: &CutAction, window, cx| {
+                    this.copy_selection(true, window, cx)
+                }),
+            )
+            // Cualquier tecla o clic cuenta como actividad para el autobloqueo.
+            .capture_key_down(cx.listener(|this, _, _, _| this.last_activity = Clock::now()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.last_activity = Clock::now()))
+            .children(self.warnings.iter().map(|w| {
+                div()
+                    .px_4()
+                    .py_1()
+                    .text_xs()
+                    .bg(theme.warning)
+                    // Negro sobre amarillo: se lee igual en modo claro y oscuro (el color de texto
+                    // de aviso del tema oscuro es amarillo y apenas se distingue).
+                    .text_color(gpui_kit::black())
+                    .child(w.clone())
+            }))
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
+/// La fecha de hoy (UTC) como `2026-12-05`, para el nombre de las copias.
+fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = crate::dates::utc_date(secs);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+fn password_input(
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<NotesApp>,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .masked(true)
+            .placeholder(placeholder)
+    })
+}
+
+/// Botón de solo icono, sin borde. El texto sale al pasar el ratón y es lo que lee
+/// VoiceOver. Fuera del orden de tabulación, como el resto de botones de la vista.
+/// Barra de 4 tramos con el nivel y, si es floja, qué falla. Nada si el campo está vacío.
+fn strength_meter(strength: Option<&Strength>, theme: &Theme) -> Option<AnyElement> {
+    let strength = strength?;
+    let color = match strength.level {
+        Level::VeryWeak | Level::Weak => theme.danger,
+        Level::Fair => theme.warning,
+        Level::Good | Level::Strong => theme.success,
+    };
+    let filled = strength.level.bars();
+    let bars = div().h_flex().gap_1().children((0..4).map(|i| {
+        div()
+            .flex_1()
+            .h(px(4.))
+            .rounded_full()
+            .bg(if i < filled { color } else { theme.border })
+    }));
+    let text = match &strength.hint {
+        Some(hint) => format!("{} · {hint}", strength.level.label()),
+        None => strength.level.label().to_string(),
+    };
+    Some(
+        div()
+            .v_flex()
+            .gap_1()
+            .child(bars)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Las opciones de autobloqueo, con la actual marcada.
+fn auto_lock_items(
+    mut menu: PopupMenu,
+    this: &WeakEntity<NotesApp>,
+    current: Option<u32>,
+) -> PopupMenu {
+    for secs in auto_lock::CHOICES {
+        let this = this.clone();
+        menu = menu.item(
+            PopupMenuItem::new(auto_lock::label(secs))
+                .checked(secs == current)
+                .on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.set_auto_lock(secs, cx))
+                        .ok();
+                }),
+        );
+    }
+    menu
+}
+
+fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .tab_stop(false)
+        .ghost()
+        .small()
+        .icon(Icon::new(icon))
+        .tooltip(label)
+        .accessibility_label(label)
+}
+
+/// Resuelve la carpeta de documentos en Linux: `XDG_DOCUMENTS_DIR`, `user-dirs.dirs`,
+/// `~/Documentos`, `~/Documents` y, por último, `$HOME`.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_linux_export_dir(
+    xdg_documents_dir: Option<&std::ffi::OsStr>,
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(dir) = xdg_documents_dir
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+    {
+        return dir;
+    }
+    let home = home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let config_dir = xdg_config_home
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    if let Ok(contents) = std::fs::read_to_string(config_dir.join("user-dirs.dirs"))
+        && let Some(dir) = parse_xdg_documents_dir(&contents, &home).filter(|p| p.is_dir())
+    {
+        return dir;
+    }
+    for name in ["Documentos", "Documents"] {
+        let dir = home.join(name);
+        if dir.is_dir() {
+            return dir;
+        }
+    }
+    home
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_xdg_documents_dir(contents: &str, home: &FsPath) -> Option<PathBuf> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(raw) = line.strip_prefix("XDG_DOCUMENTS_DIR=") else {
+            continue;
+        };
+        let raw = raw.trim();
+        let value = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw);
+        let unescape = |s: &str| {
+            let mut out = String::with_capacity(s.len());
+            let mut chars = s.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        if value == "$HOME" {
+            return Some(home.to_path_buf());
+        }
+        if let Some(rest) = value.strip_prefix("$HOME/") {
+            return Some(home.join(unescape(rest)));
+        }
+        let path = PathBuf::from(unescape(value));
+        if path.is_absolute() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::resolve_linux_export_dir;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("notes-app-{label}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn linux_export_dir_prefers_xdg_then_documentos_then_documents_then_home() {
+        let root = temp_dir("export-dir");
+        let home = root.join("home");
+        let xdg_env = root.join("custom-env");
+        let xdg_cfg = root.join("config");
+        let xdg_file_docs = home.join("Mis documentos");
+        let docs_es = home.join("Documentos");
+        let docs_en = home.join("Documents");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&xdg_env).unwrap();
+        fs::create_dir_all(&xdg_cfg).unwrap();
+
+        // 1. Variable de entorno XDG_DOCUMENTS_DIR.
+        assert_eq!(
+            resolve_linux_export_dir(
+                Some(xdg_env.as_os_str()),
+                Some(xdg_cfg.as_os_str()),
+                Some(home.as_os_str()),
+            ),
+            xdg_env
+        );
+
+        // 2. user-dirs.dirs cuando existe la carpeta declarada.
+        fs::create_dir_all(&xdg_file_docs).unwrap();
+        fs::write(
+            xdg_cfg.join("user-dirs.dirs"),
+            "# Comentario\nXDG_DOCUMENTS_DIR=\"$HOME/Mis documentos\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(None, Some(xdg_cfg.as_os_str()), Some(home.as_os_str())),
+            xdg_file_docs
+        );
+
+        // 3. ~/Documentos antes que ~/Documents si user-dirs.dirs no aplica.
+        fs::remove_dir_all(&xdg_file_docs).unwrap();
+        fs::create_dir_all(&docs_es).unwrap();
+        fs::create_dir_all(&docs_en).unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(
+                Some(OsStr::new("")),
+                Some(xdg_cfg.as_os_str()),
+                Some(home.as_os_str()),
+            ),
+            docs_es
+        );
+
+        // 4. ~/Documents si no existe ~/Documentos.
+        fs::remove_dir_all(&docs_es).unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(None, None, Some(home.as_os_str())),
+            docs_en
+        );
+
+        // 5. Fallback a $HOME.
+        fs::remove_dir_all(&docs_en).unwrap();
+        assert_eq!(
+            resolve_linux_export_dir(None, None, Some(home.as_os_str())),
+            home
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+}
