@@ -24,6 +24,7 @@ use std::time::Duration;
 
 /// Por qué se bloquea el baúl sin que lo pida el usuario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
 pub enum Reason {
     Sleep,
     ScreenLocked,

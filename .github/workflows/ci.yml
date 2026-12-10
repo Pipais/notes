@@ -1,0 +1,180 @@
+# Comprueba formato, clippy, tests y licencias en cada PR y al entrar en main.
+#
+# Incluye compilación y tests en Linux y Windows para no romper esas plataformas aunque el
+# desarrollo activo sea en macOS (ver AGENTS.md y TODO.md).
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: macos-15
+    steps:
+      # Acciones fijadas por commit: una etiqueta se puede mover, un commit no.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          echo "commit=$(rustc -vV | awk '/^commit-hash:/ {print $2}')" >> "$GITHUB_OUTPUT"
+          rustc --version
+
+      - name: Caché de Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-ci-${{ steps.rust.outputs.commit }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ci-${{ steps.rust.outputs.commit }}-
+
+      - name: Formato
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Librerías de sistema para GPUI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev
+
+      - name: Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          echo "commit=$(rustc -vV | awk '/^commit-hash:/ {print $2}')" >> "$GITHUB_OUTPUT"
+          rustc --version
+
+      - name: Caché de Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-ci-${{ steps.rust.outputs.commit }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ci-${{ steps.rust.outputs.commit }}-
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust
+        id: rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          echo "commit=$(rustc -vV | awk '/^commit-hash:/ {print $2}')" >> "$GITHUB_OUTPUT"
+          rustc --version
+
+      - name: Caché de Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-ci-${{ steps.rust.outputs.commit }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-ci-${{ steps.rust.outputs.commit }}-
+
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        shell: bash
+        run: cargo test --workspace --locked
+
+  licencias:
+    name: Licencias
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust y versión de cargo-about
+        id: meta
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "commit=$(rustc -vV | awk '/^commit-hash:/ {print $2}')" >> "$GITHUB_OUTPUT"
+          echo "cargo_about=$(sed -n 's/^CARGO_ABOUT=//p' scripts/empaquetar-macos.sh)" >> "$GITHUB_OUTPUT"
+          rustc --version
+
+      - name: Caché de cargo-about
+        id: cache-about
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-tools/bin/cargo-about
+          key: ${{ runner.os }}-cargo-about-${{ steps.meta.outputs.cargo_about }}-${{ steps.meta.outputs.commit }}
+
+      - name: Instalar cargo-about
+        if: steps.cache-about.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --root "$HOME/.ci-tools" \
+            cargo-about --version "${{ steps.meta.outputs.cargo_about }}" --features cli
+
+      - name: Comprobar licencias de dependencias
+        run: |
+          export PATH="$HOME/.ci-tools/bin:$PATH"
+          cargo fetch --locked
+          cargo about generate --offline --locked \
+            crates/notes-app/macos/licencias-terceros.hbs -o licencias.txt
+          grep -q 'Lucide Icons and Contributors' licencias.txt

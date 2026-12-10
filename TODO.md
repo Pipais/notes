@@ -5,6 +5,41 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **De momento solo trabajamos en la versión de macOS**, para simplificar. Lo de Windows
 y Linux queda al final, en "Más adelante" (hay estudios de viabilidad para ambos).
 
+## Seguridad y fiabilidad
+
+- **Evitar abrir el mismo baúl en dos instancias a la vez.** Usar un bloqueo de archivo
+  (`flock` en Unix) sobre el `.vault` o un archivo de bloqueo junto a él, para que dos
+  instancias de `notes` no puedan abrir el mismo baúl y pisarse los cambios en silencio.
+- **Recuperación guiada desde `.bak`.** Si un baúl aparece dañado al abrirlo pero existe
+  `<baúl>.bak` con cabecera válida, ofrecer probar o restaurar la copia desde la pantalla
+  de bloqueo, en lugar de obligar a renombrar archivos a mano en el Finder.
+- **Asegurar guardado y borrado de portapapeles al salir (`on_app_quit`).** Hoy `flush` y
+  `clear_clipboard` solo corren en `window.on_window_should_close`: comprobar y cubrir
+  también el cierre con ⌘Q o desde el Dock (`cx.on_app_quit`), para no perder un
+  autoguardado pendiente ni dejar texto copiado.
+
+## Uso diario
+
+- **Pegar imágenes desde el portapapeles como adjunto (⌘V).** Leer los bytes de imagen del
+  portapapeles directamente en memoria y cifrarlos como adjunto de la nota abierta, sin
+  tocar el disco. Además de cómodo, evita guardar capturas en claro en el Escritorio solo
+  para adjuntarlas y borrarlas después.
+- **Buscar también en los nombres de los adjuntos.** Hoy `note_search.rs` solo busca en el
+  título y el cuerpo; incluir los nombres de archivo de los adjuntos (sigue ocurriendo
+  todo en memoria, sin índice en el disco).
+- **Abrir archivos `.vault` con doble clic en el Finder.** Registrar
+  `CFBundleDocumentTypes` en `crates/notes-app/macos/Info.plist` para abrir o importar
+  copias cifradas y notas compartidas directamente desde el Finder.
+- **Mostrar la versión instalada y las licencias dentro de la app.** Enseñar la versión
+  (`CARGO_PKG_VERSION`) y el acceso a los avisos de licencia (p. ej. en el pie de Ajustes
+  o en un panel «Acerca de notes»).
+
+## Mantenimiento
+
+- **Trocear `crates/notes-app/src/app.rs`.** Ya ronda las 4.800 líneas; dividirlo en
+  módulos más pequeños (pantalla de bloqueo, barra lateral, editor, paneles de ajustes,
+  baúl, compartir y atajos) antes de añadir subcarpetas o más vistas.
+
 ## A largo plazo
 
 - **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae
@@ -27,7 +62,14 @@ y Linux queda al final, en "Más adelante" (hay estudios de viabilidad para ambo
   mantener. Pista: el `Textarea` de gpui-kit sí admite decoraciones de texto (negrita,
   colores) aunque no tamaños distintos.
 
-## A muy largo plazo: abrir sin escribir la contraseña
+## A muy largo plazo
+
+- **Probar en macOS anteriores (12–15) e Intel.** `Info.plist` declara macOS 12 como
+  mínimo y la release se compila universal, pero de momento solo se ha probado en macOS 27
+  con Apple Silicon. Comprobar que la interfaz y las protecciones funcionan en versiones
+  anteriores de macOS y en un Mac con Intel (o subir el mínimo declarado si algo falla).
+
+### Abrir sin escribir la contraseña
 
 La condición es que la llave no quede en ningún archivo: lo que la app pudiera leer sin
 ti, también lo leería un agente. La contraseña sigue siendo siempre la llave de
@@ -66,11 +108,10 @@ y hace falta un Windows real (PC o máquina virtual) para probar cada protecció
 atacándola, como se ha hecho en Mac.
 
 - **Estado:** la interfaz (GPUI) ya funciona en Windows (es la de Zed) y el núcleo es Rust
-  sin nada de plataforma. Del código propio de Windows solo están la exclusión de
+  sin nada de plataforma; `.github/workflows/ci.yml` ya compila y pasa `clippy` y tests en
+  `windows-latest` en cada PR. Del código propio de Windows solo están la exclusión de
   capturas (`capture.rs`) y la ruta del baúl (`paths.rs`). No se puede compilar para
   Windows desde un Mac: GPUI necesita el compilador de recursos de Windows (`llvm-rc`).
-- **Fase 1, compilar en GitHub Actions** con `windows-latest` (`cargo check` y tests) para
-  ver qué falla. En repositorio privado, los minutos de Windows cuentan el doble.
 - **Fase 2, versión básica:** atajos con Ctrl en vez de ⌘ (y mostrarlos como "Ctrl+N";
   fn⌃↑ es Ctrl+RePág), textos que nombran el Mac ("Papelera del Mac", "Finder",
   "suspender el Mac"), comprobar `%APPDATA%\notes` y los permisos de los archivos (hoy
@@ -129,13 +170,11 @@ Mac.
     antiguas: para que un `.deb` sirva en Debian y Ubuntu a la vez hay que compilar sobre
     una base con `glibc` antigua o usar Flatpak.
 - **Estado:** la interfaz (GPUI) ya funciona en Linux (requiere Vulkan, por hardware o
-  `lavapipe`) y el núcleo es Rust sin nada de plataforma con archivos `0600`. Ya existen
-  `hardening.rs` (`RLIMIT_CORE=0` y `PR_SET_DUMPABLE=0`), `paths.rs`
+  `lavapipe`) y el núcleo es Rust sin nada de plataforma con archivos `0600`;
+  `.github/workflows/ci.yml` ya compila y pasa `clippy` y tests en `ubuntu-latest` en cada
+  PR. Ya existen `hardening.rs` (`RLIMIT_CORE=0` y `PR_SET_DUMPABLE=0`), `paths.rs`
   (`$XDG_DATA_HOME/notes` con `0700`), el reloj `CLOCK_BOOTTIME` en `system_lock.rs` y la
   detección de Wayland/X11 en `capture.rs`.
-- **Fase 1, compilar en GitHub Actions** con `ubuntu-latest` (`cargo check`, tests y
-  `clippy`), instalando las librerías de sistema que pide GPUI (`libxkbcommon-dev`,
-  `libwayland-dev`, `libvulkan-dev`, etc.).
 - **Fase 2, versión básica:** atajos con Ctrl en vez de ⌘ y textos neutros sin nombrar el
   Mac (compartido con Windows), mandar baúles a la papelera de FreeDesktop
   (`~/.local/share/Trash` o portal `org.freedesktop.portal.Trash`), usar siempre Wayland
