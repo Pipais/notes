@@ -35,13 +35,12 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 
 - **Subcarpetas.** El formato ya guarda la carpeta madre (siempre vacía de momento),
   así que no hace falta otra versión del formato para añadirlas.
-- **Editor propio.** Hoy el título y el cuerpo son dos campos pegados que parecen una
-  sola hoja, porque el editor de gpui-kit usa la misma altura para todas las líneas y
-  no permite un título más grande dentro del mismo campo. Con un editor propio sobre
-  GPUI, la nota sería un único texto con estilos por línea (títulos, negrita, listas)
-  y se podría seleccionar todo de una vez. Es mucho trabajo: días, y código que
-  mantener. Pista: el `Textarea` de gpui-kit sí admite decoraciones de texto (negrita,
-  colores) aunque no tamaños distintos.
+- **Editor propio (fase 2).** El motor propio en GPUI (`markdown_editor/`) ya cubre la
+  hoja única con buffer `Zeroizing`, Live Preview de títulos, negrita/cursiva/tachado/código
+  en línea, listas, casillas clicables, citas, separadores y atajos de formato. Queda para
+  la segunda fase: bloques de código cercados (```` ``` ````), enlaces `[texto](url)`
+  abribles solo con `⌘+clic` / `Ctrl+clic`, barra de formato plegable en la cabecera y
+  opción «Ver Markdown sin formato» en el menú `⋯`.
 
 ## A muy largo plazo
 

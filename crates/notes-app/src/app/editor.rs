@@ -5,15 +5,14 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
-use gpui_kit::component::input::{
-    Input, InputEvent, InputState, Position, Textarea, TextareaState,
-};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{AttachmentId, Error as VaultError, FolderId, NoteId, SortOrder, Vault};
 
+use crate::markdown_editor::{MarkdownEditor, MarkdownEditorEvent};
 use crate::system_lock::Clock;
 
 use super::attachments::load_images;
@@ -26,14 +25,13 @@ pub(super) struct SearchBar {
     pub(super) input: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
-/// Campos de edición de una nota. Se crean de nuevo al cambiar de nota o al bloquear,
-/// para que el historial de deshacer nunca conserve texto de otra nota.
+/// Hoja de edición de una nota. Se crea de nuevo al cambiar de nota o al bloquear,
+/// para que el historial de deshacer y el buffer (`Zeroizing`) se borren de memoria.
 pub(super) struct Editor {
     pub(super) id: NoteId,
     /// La nota está en la papelera: se puede leer, pero no editar.
     pub(super) trashed: bool,
-    pub(super) title: Entity<InputState>,
-    pub(super) body: Entity<TextareaState>,
+    pub(super) doc: Entity<MarkdownEditor>,
     pub(super) dirty: bool,
     /// Imágenes adjuntas ya descifradas, para pintarlas (solo en memoria).
     pub(super) images: HashMap<AttachmentId, Arc<Image>>,
@@ -61,43 +59,14 @@ impl NotesApp {
         let (title_text, body_text) = (note.title().to_string(), note.body().to_string());
         let trashed = note.in_trash();
 
-        let title = cx.new(|cx| {
-            let mut s = InputState::new(window, cx)
-                .placeholder("Título")
-                .default_value(title_text);
-            s.set_readonly(trashed, cx);
-            s
-        });
-        let body = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx)
-                .placeholder("Escribe aquí…")
-                .default_value(body_text);
-            s.set_readonly(trashed, cx);
-            s
-        });
-        let body_for_enter = body.clone();
-        let subs = vec![
-            cx.subscribe_in(
-                &title,
-                window,
-                move |this, _, ev: &InputEvent, window, cx| {
-                    match ev {
-                        InputEvent::Change => this.on_edit(window, cx),
-                        // Enter en el título baja al principio del cuerpo, como en una
-                        // sola hoja.
-                        InputEvent::PressEnter { .. } => body_for_enter.update(cx, |s, cx| {
-                            s.set_cursor_position(Position::new(0, 0), window, cx)
-                        }),
-                        _ => {}
-                    }
-                },
-            ),
-            cx.subscribe_in(&body, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.on_edit(window, cx);
-                }
-            }),
-        ];
+        let doc = cx.new(|cx| MarkdownEditor::new(&title_text, &body_text, trashed, cx));
+        let subs = vec![cx.subscribe_in(
+            &doc,
+            window,
+            |this, _, ev: &MarkdownEditorEvent, window, cx| match ev {
+                MarkdownEditorEvent::Changed => this.on_edit(window, cx),
+            },
+        )];
 
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
@@ -106,8 +75,7 @@ impl NotesApp {
         u.editor = Some(Editor {
             id,
             trashed,
-            title,
-            body,
+            doc,
             dirty: false,
             images,
             _subs: subs,
@@ -155,12 +123,11 @@ impl NotesApp {
             return;
         };
         let query = search.input.read(cx).value().to_string();
-        editor.body.update(cx, |s, cx| {
+        editor.doc.update(cx, |d, cx| {
             if query.is_empty() {
-                s.close_search(cx);
+                d.close_search(cx);
             } else {
-                // Sin distinguir mayúsculas y minúsculas.
-                s.set_search_query(query, true, cx);
+                d.set_search_query(query, cx);
             }
         });
         cx.notify();
@@ -173,11 +140,11 @@ impl NotesApp {
         let (Some(_), Some(editor)) = (&u.search, &u.editor) else {
             return;
         };
-        editor.body.update(cx, |s, cx| {
+        editor.doc.update(cx, |d, cx| {
             if forward {
-                s.next_search_match(cx);
+                d.next_search_match(cx);
             } else {
-                s.previous_search_match(cx);
+                d.previous_search_match(cx);
             }
         });
         cx.notify();
@@ -191,9 +158,9 @@ impl NotesApp {
             return;
         }
         if let Some(editor) = &u.editor {
-            editor.body.update(cx, |s, cx| {
-                s.close_search(cx);
-                s.focus(window, cx);
+            editor.doc.update(cx, |d, cx| {
+                d.close_search(cx);
+                d.focus(window, cx);
             });
         }
         cx.notify();
@@ -246,8 +213,7 @@ impl NotesApp {
         if !editor.dirty || editor.trashed {
             return;
         }
-        let title = editor.title.read(cx).value().to_string();
-        let body = editor.body.read(cx).value().to_string();
+        let (title, body) = editor.doc.read(cx).split_note();
         editor.dirty = false;
 
         let result = u
@@ -290,39 +256,13 @@ impl NotesApp {
                 if let Screen::Unlocked(u) = &self.screen
                     && let Some(editor) = &u.editor
                 {
-                    editor.title.update(cx, |s, cx| s.focus(window, cx));
+                    editor.doc.update(cx, |d, cx| d.focus(window, cx));
                 }
             }
             Err(e) => {
                 u.status = format!("Error al crear la nota: {e}").into();
                 cx.notify();
             }
-        }
-    }
-
-    /// Retroceso al principio del cuerpo, o flecha arriba en su primera línea, sube al
-    /// final del título: título y cuerpo se comportan como una sola hoja.
-    fn on_body_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Unlocked(u) = &self.screen else {
-            return;
-        };
-        let Some(editor) = &u.editor else {
-            return;
-        };
-        let key = ev.keystroke.key.as_str();
-        if !matches!(key, "backspace" | "up") || ev.keystroke.modifiers.modified() {
-            return;
-        }
-        let body = editor.body.read(cx);
-        let at_start = body.selected_range().is_empty() && body.cursor() == 0;
-        let first_line = body.selected_range().is_empty() && body.cursor_position().line == 0;
-        if (key == "backspace" && at_start) || (key == "up" && first_line) {
-            let title = editor.title.clone();
-            let end = title.read(cx).value().chars().count() as u32;
-            title.update(cx, |s, cx| {
-                s.set_cursor_position(Position::new(0, end), window, cx)
-            });
-            cx.stop_propagation();
         }
     }
 
@@ -469,15 +409,14 @@ impl NotesApp {
         let (current, total) = u
             .editor
             .as_ref()
-            .map(|e| {
-                let matcher = &e.body.read(cx).search_session().matcher;
-                (matcher.current(), matcher.len())
-            })
-            .unwrap_or((None, 0));
-        let label = match current {
-            _ if query_empty => String::new(),
-            Some(ix) => format!("{} de {}", ix + 1, total),
-            None => "Sin resultados".to_string(),
+            .map(|e| e.doc.read(cx).search_progress())
+            .unwrap_or((0, 0));
+        let label = if query_empty {
+            String::new()
+        } else if total > 0 {
+            format!("{current} de {total}")
+        } else {
+            "Sin resultados".to_string()
         };
         div()
             .h_flex()
@@ -622,16 +561,11 @@ impl NotesApp {
     pub(super) fn render_editor(&self, u: &Unlocked, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         match &u.editor {
-            // Título y cuerpo son dos campos sin bordes, uno pegado al otro, para que se
-            // vean como una sola hoja: la primera línea, grande y en negrita, es el título.
-            // (gpui-kit no permite líneas de distinto tamaño en un mismo campo.)
             Some(editor) => div().v_flex().flex_1().h_full().child(
                 div()
                     .v_flex()
                     .flex_1()
                     .min_h_0()
-                    .px_8()
-                    .pb_4()
                     .when(editor.trashed, |d| {
                         let deleted = u.vault.get(editor.id).and_then(|n| n.deleted_at());
                         d.child(
@@ -640,6 +574,7 @@ impl NotesApp {
                                 .justify_between()
                                 .items_center()
                                 .gap_3()
+                                .mx_8()
                                 .mb_3()
                                 .px_3()
                                 .py_2()
@@ -662,25 +597,16 @@ impl NotesApp {
                         )
                     })
                     .child(
-                        Input::new(&editor.title)
-                            .appearance(false)
-                            .h(px(48.))
-                            .line_height(px(36.))
-                            .text_2xl()
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .child(
                         div()
+                            .v_flex()
                             .flex_1()
                             .min_h_0()
-                            .capture_key_down(cx.listener(Self::on_body_key_down))
-                            .child(
-                                Textarea::new(&editor.body)
-                                    .appearance(false)
-                                    .h(relative(1.)),
-                            ),
+                            .w_full()
+                            .child(editor.doc.clone()),
                     )
-                    .children(self.render_attachments(u, editor, cx))
+                    .when_some(self.render_attachments(u, editor, cx), |d, att| {
+                        d.child(div().px_8().pb_4().child(att))
+                    })
                     // Archivos arrastrados desde el Finder: se adjuntan.
                     .drag_over::<ExternalPaths>(|s, _, _, cx| s.bg(cx.theme().muted))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {

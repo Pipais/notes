@@ -12,6 +12,7 @@ mod dates;
 mod glass;
 mod hardening;
 mod import;
+mod markdown_editor;
 mod note_search;
 mod password_strength;
 mod paths;

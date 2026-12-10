@@ -144,7 +144,11 @@ Debian 13: [docs/debian.md](docs/debian.md).
 
 ## Qué hace
 
-- Notas con título y texto, que se guardan cifradas mientras escribes.
+- Editor Markdown propio en una sola hoja con vista previa en vivo (la primera línea es el
+  título grande; soporta encabezados `#`/`##`/`###`, **negrita** `⌘B`, *cursiva* `⌘I`,
+  `código` `⌘E`, ~~tachado~~ `⇧⌘X`, listas con continuación automática, casillas `- [ ]`
+  clicables, citas y separadores, con columna de lectura centrada y buffer/deshacer en
+  `Zeroizing`), que se guarda cifrado mientras escribes.
 - Varios baúles, cada uno con su contraseña: se elige cuál abrir en la pantalla de
   bloqueo, y sale el último que abriste. Con el baúl abierto, en Ajustes → Baúl… se le
   cambia el nombre o se elimina (zona "Peligro": hay que escribir su nombre, y va a la

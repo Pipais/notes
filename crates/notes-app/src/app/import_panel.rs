@@ -127,7 +127,7 @@ impl NotesApp {
         u.share_panel = None;
         u.viewer = None;
         if let Some(editor) = &u.editor {
-            editor.body.update(cx, |s, cx| s.focus(window, cx));
+            editor.doc.update(cx, |d, cx| d.focus(window, cx));
         }
         cx.notify();
     }
