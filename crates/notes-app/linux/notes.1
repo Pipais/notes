@@ -1,0 +1,31 @@
+.TH NOTES 1 "Diciembre 2026" "notes @VERSION@" "Manual de usuario"
+.SH NOMBRE
+notes \- notas cifradas que otros programas no pueden leer
+.SH SINOPSIS
+.B notes
+.SH DESCRIPCIÓN
+.B notes
+es una aplicación de escritorio de notas cifradas pensada para que un programa
+con acceso a la máquina del usuario (como un agente de IA) no pueda leer las
+notas, ni siquiera mientras están abiertas.
+.PP
+En Debian 13 con Wayland, el compositor aísla la pantalla, la entrada de
+teclado y los eventos sintéticos, mientras que la aplicación protege su memoria
+(\fBPR_SET_DUMPABLE=0\fR y \fBRLIMIT_CORE=0\fR), borra automáticamente el
+portapapeles tras un minuto y bloquea el baúl al suspender o bloquear la sesión.
+En sesiones X11 esas protecciones de pantalla y teclado no existen y la
+aplicación muestra un aviso.
+.SH ENTORNO
+.TP
+.B NOTES_VAULT
+Ruta a un archivo \fI.vault\fR concreto. Su carpeta se usa como carpeta de
+baúles y ese archivo queda seleccionado al abrir la aplicación.
+.SH ARCHIVOS
+.TP
+.I $XDG_DATA_HOME/notes/
+Carpeta de baúles (por defecto \fI~/.local/share/notes/\fR, con permisos 0700).
+.TP
+.I /usr/share/doc/notes/copyright
+Licencia MIT de \fBnotes\fR y avisos de licencia de las librerías de terceros.
+.SH VER TAMBIÉN
+https://github.com/Pipais/notes

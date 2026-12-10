@@ -1,13 +1,15 @@
-`notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel). De momento solo se ha
-probado en macOS 27 con Apple Silicon.
+`notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel) y Debian 13 (Trixie,
+`amd64` y `arm64`).
 
-## Instalar
+## macOS
+
+De momento solo se ha probado en macOS 27 con Apple Silicon.
 
 1. Descarga `@ZIP@`.
 2. Comprueba que es el que publicó este proyecto:
    ```sh
    shasum -a 256 @ZIP@
-   # debe dar: @SHA256@
+   # debe dar: @SHA256_MACOS@
    gh attestation verify @ZIP@ --repo Pipais/notes
    ```
 3. Descomprímelo y arrastra `notes.app` a Aplicaciones.
@@ -15,5 +17,30 @@ probado en macOS 27 con Apple Silicon.
    (ad hoc, con el runtime endurecido), sin cuenta de desarrollador de Apple. Ábrela una
    vez, ve a Ajustes del Sistema → Privacidad y seguridad y pulsa «Abrir igualmente».
    Hazlo solo si el paso 2 ha salido bien.
+
+## Debian 13 (Trixie)
+
+Requiere una sesión Wayland (GNOME o KDE Plasma) para las protecciones de pantalla y
+teclado; en X11 funciona con aviso y sin esas protecciones.
+
+1. Descarga el paquete de tu arquitectura:
+   - `amd64` (x86_64): `@DEB_AMD64@`
+   - `arm64` (aarch64): `@DEB_ARM64@`
+2. Comprueba que es el que publicó este proyecto:
+   ```sh
+   # amd64:
+   sha256sum @DEB_AMD64@
+   # debe dar: @SHA256_AMD64@
+   gh attestation verify @DEB_AMD64@ --repo Pipais/notes
+
+   # arm64:
+   sha256sum @DEB_ARM64@
+   # debe dar: @SHA256_ARM64@
+   gh attestation verify @DEB_ARM64@ --repo Pipais/notes
+   ```
+3. Instálalo con `apt` (resuelve automáticamente las librerías necesarias):
+   ```sh
+   sudo apt install ./@DEB_AMD64@   # o ./@DEB_ARM64@
+   ```
 
 Más detalles en el README: «Instalar».
