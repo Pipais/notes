@@ -1,0 +1,62 @@
+# Audita Cargo.lock frente a la base de vulnerabilidades de RustSec (cargo-audit).
+#
+# Corre en cada PR, al entrar en main y todas las semanas, para avisar de vulnerabilidades
+# nuevas aunque no haya cambios recientes. Falla ante vulnerabilidades, avisos de falta de
+# seguridad de memoria (unsound) y versiones retiradas (yanked); los avisos de crates sin
+# mantenimiento (unmaintained) se muestran en el registro sin bloquear.
+name: Auditoría de dependencias
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Lunes a las 08:00 UTC.
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'schedule' }}
+
+jobs:
+  auditoria:
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    env:
+      CARGO_AUDIT: "0.23.0"
+    steps:
+      # Acciones fijadas por commit: una etiqueta se puede mover, un commit no.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "commit=$(rustc -vV | awk '/^commit-hash:/ {print $2}')" >> "$GITHUB_OUTPUT"
+          rustc --version
+
+      - name: Caché de cargo-audit
+        id: cache-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-tools/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-${{ env.CARGO_AUDIT }}-${{ steps.rust.outputs.commit }}
+
+      - name: Instalar cargo-audit
+        if: steps.cache-audit.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --root "$HOME/.ci-tools" \
+            cargo-audit --version "$CARGO_AUDIT"
+
+      - name: Auditar Cargo.lock
+        run: |
+          export PATH="$HOME/.ci-tools/bin:$PATH"
+          cargo audit --deny unsound --deny yanked

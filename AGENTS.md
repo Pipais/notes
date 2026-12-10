@@ -82,6 +82,10 @@ docs/
                        no cubre) y la criptografía.
   captura.png          Captura del README: baúl de prueba con notas inventadas.
 .github/
+  workflows/ci.yml     En cada PR y en `main`: formato, clippy, tests (macOS, Linux y
+                       Windows) y comprobación de licencias (`cargo-about`).
+  workflows/audit.yml  En cada PR, en `main` y cada semana: auditoría de `Cargo.lock` con
+                       `cargo-audit` (vulnerabilidades, `unsound` y `yanked`).
   workflows/release.yml  Al subir una etiqueta `vX.Y.Z`, compila en GitHub, firma,
                        publica el .zip con su SHA-256 y la atestación de procedencia.
   release-notes.md     Plantilla de las notas de cada release.
