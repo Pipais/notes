@@ -132,7 +132,8 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    pub type Mark = ();
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Mark;
 
     pub fn write(_text: &str) -> Option<Mark> {
         // Aún sin implementar fuera de macOS: no se copia nada.
