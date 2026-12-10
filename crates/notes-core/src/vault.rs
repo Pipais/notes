@@ -1046,6 +1046,12 @@ mod tests {
         let mut v = Vault::create_with_params(&path, b"vieja", fast()).unwrap();
 
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        // Root (p. ej. en un contenedor) escribe aunque la carpeta sea de solo lectura: ahí
+        // la prueba no puede provocar el fallo de escritura que comprueba.
+        if fs::write(dir.path().join("sonda"), b"").is_ok() {
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
         let result = v.change_password(b"vieja", b"nueva");
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(result, Err(Error::Io(_))));

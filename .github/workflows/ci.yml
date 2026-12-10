@@ -1,7 +1,6 @@
 # Comprueba formato, clippy, tests y licencias en cada PR y al entrar en main.
 #
-# Incluye compilación y tests en Linux y Windows para no romper esas plataformas aunque el
-# desarrollo activo sea en macOS (ver AGENTS.md y TODO.md).
+# Incluye macOS, Linux y Windows para mantener todas las plataformas al día.
 name: CI
 
 on:
@@ -76,7 +75,12 @@ jobs:
             libxcb1-dev \
             libfontconfig1-dev \
             libfreetype-dev \
-            libvulkan-dev
+            libvulkan-dev \
+            dbus-daemon \
+            desktop-file-utils
+
+      - name: Validar lanzador .desktop
+        run: desktop-file-validate crates/notes-app/linux/io.github.pipais.notes.desktop
 
       - name: Rust
         id: rust
@@ -171,10 +175,15 @@ jobs:
           cargo install --locked --root "$HOME/.ci-tools" \
             cargo-about --version "${{ steps.meta.outputs.cargo_about }}" --features cli
 
-      - name: Comprobar licencias de dependencias
+      - name: Comprobar licencias de dependencias (macOS y Linux)
         run: |
           export PATH="$HOME/.ci-tools/bin:$PATH"
           cargo fetch --locked
           cargo about generate --offline --locked \
-            crates/notes-app/macos/licencias-terceros.hbs -o licencias.txt
-          grep -q 'Lucide Icons and Contributors' licencias.txt
+            crates/notes-app/macos/licencias-terceros.hbs -o licencias-macos.txt
+          grep -q 'Lucide Icons and Contributors' licencias-macos.txt
+          cargo about generate --offline --locked \
+            --target x86_64-unknown-linux-gnu \
+            --target aarch64-unknown-linux-gnu \
+            crates/notes-app/linux/licencias-terceros.hbs -o licencias-linux.txt
+          grep -q 'Lucide Icons and Contributors' licencias-linux.txt

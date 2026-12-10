@@ -1,0 +1,24 @@
+Licencias de terceros de notes
+==============================
+
+notes se distribuye con la licencia MIT (incluida arriba). Incluye estas librerías de
+terceros, cada una con su propia licencia: abajo va el texto completo de cada licencia y
+qué librerías la usan. El código fuente de cada librería está en su repositorio o en
+https://crates.io/crates/<nombre>.
+
+Resumen:
+{{#each overview}}
+  {{{name}}} ({{{id}}}): {{count}}
+{{/each}}
+{{#each licenses}}
+
+------------------------------------------------------------------------------------------
+{{{name}}} ({{{id}}})
+
+Usada por:
+{{#each used_by}}
+  - {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}}  {{{crate.repository}}}{{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

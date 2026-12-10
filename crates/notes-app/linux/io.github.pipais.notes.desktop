@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=notes
+GenericName=Notas cifradas
+Comment=Notas cifradas que otros programas no pueden leer
+Exec=/usr/bin/notes
+Icon=io.github.pipais.notes
+Terminal=false
+Categories=Utility;Office;
+Keywords=notas;cifrado;privado;baul;seguridad;
+StartupNotify=true
+StartupWMClass=io.github.pipais.notes

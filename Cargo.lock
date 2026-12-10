@@ -4415,7 +4415,7 @@ dependencies = [
 
 [[package]]
 name = "notes-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -4424,7 +4424,13 @@ dependencies = [
  "notes-core",
  "objc2 0.6.5",
  "raw-window-handle",
+ "smol",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows-sys 0.61.2",
+ "x11rb",
+ "zbus 5.19.0",
  "zxcvbn",
 ]
 

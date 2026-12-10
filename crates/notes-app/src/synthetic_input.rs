@@ -1,29 +1,16 @@
 //! Ignorar las teclas y los clics que no vienen del teclado y el ratón reales mientras
 //! el baúl está abierto.
 //!
-//! Un programa con permiso de Accesibilidad puede mandar eventos de teclado y ratón a la
-//! ventana aunque no esté delante y sin que se note. Así podría, por ejemplo, pulsar en
-//! una nota, hacer Cmd+A y Cmd+C y leer luego el portapapeles, o eliminar notas. Se ha
-//! comprobado que funciona aunque la app no tenga accesibilidad (ver `accessibility.rs`).
-//!
-//! macOS marca cada evento con el proceso que lo generó: el teclado y el ratón reales
-//! llegan con el proceso 0; los sintéticos, con el del programa que los mandó. Un monitor
-//! local de eventos descarta estos últimos antes de que lleguen a la app.
-//!
-//! Solo con el baúl abierto. En la pantalla de bloqueo se permiten, para que un gestor de
-//! contraseñas pueda escribir la contraseña. Ahí no dan ventaja a un atacante: el archivo
-//! cifrado ya está en el disco y, con la contraseña, podría descifrarlo sin la app.
-//!
-//! Solo se filtran pulsaciones de teclas y botones del ratón, que es lo que puede copiar,
-//! escribir o borrar. Mover el ratón, la rueda y los gestos no pueden hacer nada de eso, y
-//! el sistema genera algunos por su cuenta (la inercia de la rueda), así que se dejan pasar.
-//!
-//! Coste: con el baúl abierto no funciona nada que teclee o pulse por ti (gestores de
-//! contraseñas que escriben solos, expansores de texto, Keyboard Maestro, Control
-//! Universal, compartir pantalla o control remoto).
-//!
-//! No cubre: un teclado o ratón virtual instalado como extensión del sistema (llega como
-//! hardware). Instalarlo exige que el usuario lo apruebe.
+//! - macOS: un monitor local de eventos descarta las pulsaciones y clics cuyo
+//!   `kCGEventSourceUnixProcessID` no sea 0 (hardware) ni el propio proceso, solo mientras
+//!   el baúl está abierto (en la pantalla de bloqueo se permiten para los gestores de
+//!   contraseñas).
+//! - Linux en Wayland: los clientes Wayland no pueden inyectar eventos, pero GNOME 48 y KDE
+//!   Plasma 6.3 dejan a cualquier programa de la sesión hacerlo por D-Bus sin pedir permiso
+//!   (`org.gnome.Mutter.RemoteDesktop`, `org.kde.KWin.EIS.RemoteDesktop`), y la ventana no
+//!   puede distinguir esos eventos de los reales. El aviso de Linux lo da `secure_input.rs`.
+//! - Linux en X11 o XWayland: cualquier cliente puede inyectar teclas y clics; la app
+//!   muestra un aviso recomendando Wayland.
 //!
 //! En builds de depuración, `NOTES_ALLOW_SYNTHETIC_INPUT=1` desactiva el filtro, para
 //! poder probar la interfaz con herramientas que la manejan así.
@@ -40,9 +27,9 @@ pub fn allowed() -> bool {
     cfg!(debug_assertions) && std::env::var_os("NOTES_ALLOW_SYNTHETIC_INPUT").is_some()
 }
 
-/// Instala el filtro. Llamar una vez, en el hilo principal, con la app ya en marcha.
-/// Devuelve un aviso si no se pudo proteger.
-pub fn install() -> Option<String> {
+/// Instala o comprueba el filtro de entrada sintética. Llamar una vez en el hilo principal
+/// al abrir la ventana. Devuelve un aviso si no se pudo proteger.
+pub fn install(window: &gpui_kit::Window) -> Option<String> {
     if allowed() {
         return Some(
             "Entrada sintética permitida (NOTES_ALLOW_SYNTHETIC_INPUT, solo desarrollo): otros \
@@ -50,7 +37,7 @@ pub fn install() -> Option<String> {
                 .into(),
         );
     }
-    platform::install()
+    platform::install(window)
 }
 
 pub fn set_vault_open(open: bool) {
@@ -60,6 +47,26 @@ pub fn set_vault_open(open: bool) {
 /// Cuántos eventos se han descartado desde la última llamada.
 pub fn take_ignored() -> usize {
     IGNORED.swap(0, Ordering::Relaxed)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<&'static str> {
+    use crate::capture::LinuxDisplay;
+    match display {
+        // Sin aviso propio: el de `secure_input::linux_warning` ya dice que pueden manejarla.
+        LinuxDisplay::Wayland => None,
+        LinuxDisplay::X11 => {
+            Some("En X11 otros programas pueden pulsar y teclear en la app; usa Wayland")
+        }
+        LinuxDisplay::XWayland => Some(
+            "En XWayland (X11) otros programas pueden pulsar y teclear en la app; ejecuta notes \
+             en Wayland nativo",
+        ),
+        LinuxDisplay::Unknown => Some(
+            "No se pudo comprobar el servidor gráfico: otros programas podrían pulsar y teclear \
+             en la app",
+        ),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -102,7 +109,7 @@ mod platform {
         matches!(event_type, 1..=4 | 6 | 7 | 10..=12 | 25..=27)
     }
 
-    pub fn install() -> Option<String> {
+    pub fn install(_window: &gpui_kit::Window) -> Option<String> {
         let own_pid = i64::from(std::process::id());
         let block = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
             if event.is_null() || !VAULT_OPEN.load(Ordering::Relaxed) {
@@ -145,9 +152,39 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod platform {
-    pub fn install() -> Option<String> {
+    pub fn install(window: &gpui_kit::Window) -> Option<String> {
+        super::linux_warning(crate::capture::linux_display(window)).map(str::to_string)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod platform {
+    pub fn install(_window: &gpui_kit::Window) -> Option<String> {
         Some("El filtro de entrada sintética aún no existe en este sistema".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::capture::LinuxDisplay;
+
+    use super::linux_warning;
+
+    #[test]
+    fn linux_synthetic_input_warnings_match_backend() {
+        assert!(linux_warning(LinuxDisplay::Wayland).is_none());
+        assert!(
+            linux_warning(LinuxDisplay::X11)
+                .unwrap()
+                .contains("Wayland")
+        );
+        assert!(
+            linux_warning(LinuxDisplay::XWayland)
+                .unwrap()
+                .contains("XWayland")
+        );
+        assert!(linux_warning(LinuxDisplay::Unknown).is_some());
     }
 }

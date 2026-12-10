@@ -14,13 +14,14 @@ Contenido:
 - [5. Solo el teclado y el ratón reales, con el baúl abierto](#5-solo-el-teclado-y-el-ratón-reales-con-el-baúl-abierto)
 - [6. Entrada segura: nadie más ve lo que tecleas](#6-entrada-segura-nadie-más-ve-lo-que-tecleas)
 - [7. Lo que copias no se queda en el portapapeles](#7-lo-que-copias-no-se-queda-en-el-portapapeles)
-- [8. Bloqueo automático, también al suspender el Mac](#8-bloqueo-automático-también-al-suspender-el-mac)
+- [8. Bloqueo automático, también al suspender el equipo](#8-bloqueo-automático-también-al-suspender-el-equipo)
 - [9. Cambiar la contraseña invalida la anterior de verdad](#9-cambiar-la-contraseña-invalida-la-anterior-de-verdad)
 - [10. Contraseñas fuertes: el medidor avisa de las débiles](#10-contraseñas-fuertes-el-medidor-avisa-de-las-débiles)
 - [11. El texto en claro nunca toca el disco](#11-el-texto-en-claro-nunca-toca-el-disco)
 - [12. Los nombres de los baúles se ven](#12-los-nombres-de-los-baúles-se-ven)
 - [13. La app, firmada con el runtime endurecido](#13-la-app-firmada-con-el-runtime-endurecido)
 - [14. Adjuntos cifrados aparte, cada uno con su clave](#14-adjuntos-cifrados-aparte-cada-uno-con-su-clave)
+- [15. Límites específicos de Linux (Debian 13)](#15-límites-específicos-de-linux-debian-13)
 - [Excepciones para desarrollo](#excepciones-para-desarrollo)
 - [Criptografía](#criptografía)
 
@@ -42,87 +43,139 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **Qué protege:** las notas descifradas mientras el baúl está abierto, que viven en la
   memoria de la app.
 - **Cómo:** la app impide que se le adjunte un depurador y que el sistema guarde
-  volcados de su memoria. Así otro programa del mismo usuario no puede leerla.
-- **Coste:** ninguno en el uso normal. No detiene a root/administrador; nada puede.
+  volcados de su memoria (`RLIMIT_CORE = 0`). Así otro programa del mismo usuario no
+  puede leerla:
+  - En **macOS**, con `PT_DENY_ATTACH`.
+  - En **Linux (Debian 13)**, con `prctl(PR_SET_DUMPABLE, 0)`: hace que `/proc/<pid>/mem`
+    y `/proc/<pid>/maps` pasen a pertenecer a `root` y que `ptrace` (`gdb`, `strace`) del
+    mismo usuario falle incluso con `yama/ptrace_scope = 0`. Comprobado en Debian 13.8.
+- **Coste:** ninguno en el uso normal.
+- **No cubre:** root/administrador (nada puede). En Linux, tampoco impide que el kernel
+  pagine memoria del proceso a una partición **swap sin cifrar**; si el equipo tiene
+  swap, conviene que esté cifrado.
 
 ## 3. Fuera de las capturas de pantalla
 
 - **Qué protege:** lo que se ve en la ventana. Los agentes que controlan el ordenador
   "miran" la pantalla haciendo capturas continuas.
-- **Cómo:** la ventana se excluye de capturas y grabaciones; en ellas sale vacía.
-- **Coste:** tampoco puedes capturar ni compartir la ventana tú.
+- **Cómo:**
+  - En **macOS**, la ventana se excluye de capturas y grabaciones
+    (`NSWindow.sharingType = .none`); en ellas sale vacía.
+  - En **Linux sobre Wayland** no hay forma de excluir una ventana. Los clientes Wayland
+    no pueden capturar la pantalla, y las apps aisladas (Flatpak) pasan por el diálogo del
+    portal (`xdg-desktop-portal`), pero **GNOME 48 deja grabar la pantalla a cualquier
+    programa de la sesión** por `org.gnome.Mutter.ScreenCast`, sin diálogo: solo aparece
+    el indicador naranja. En KDE Plasma no se pudo comprobar (ver el apartado 15). Si
+    existe `WAYLAND_DISPLAY`, `notes` rechaza caer a XWayland en silencio.
+  - En **Linux sobre X11 o XWayland**, no existe un mecanismo para impedir capturas: la
+    app lo avisa con una franja amarilla y recomienda usar Wayland.
+- **Coste:** en macOS tampoco puedes capturar ni compartir la ventana tú.
+- **No cubre:** nada en Linux: en GNOME, cualquier programa de tu sesión puede grabar la
+  pantalla; en KDE, está sin comprobar; en X11/XWayland, cualquier programa puede
+  capturarla.
 
 ## 4. Sin accesibilidad
 
 - **Qué protege:** el texto de la ventana. Las APIs de accesibilidad del sistema dejan a
   otro programa leer y escribir los campos de texto aunque la ventana no salga en las
   capturas. Es justo el permiso que piden los agentes que controlan el ordenador. Se
-  comprobó: con la accesibilidad activa, se podía leer y modificar la nota abierta.
-- **Cómo:** la app se crea sin accesibilidad. Por esa vía solo se ve el marco de la
-  ventana (título y botones de cerrar, minimizar y ampliar).
-- **Coste:** VoiceOver y los demás lectores de pantalla no pueden usar la app.
+  comprobó: con la accesibilidad activa, se podía leer y modificar la nota abierta en
+  macOS y ver los campos en AT-SPI2 en Linux.
+- **Cómo:** la app se crea sin accesibilidad (`Application::new_inaccessible`). En macOS
+  solo queda visible el marco de la ventana (título y botones de cerrar, minimizar y
+  ampliar); en Linux no se registra ningún árbol en AT-SPI2 (`accesskit_unix::Adapter`
+  queda desactivado, comprobado en Debian 13 con `Atspi`).
+- **Coste:** VoiceOver, Orca y los demás lectores de pantalla no pueden usar la app.
 
 ## 5. Solo el teclado y el ratón reales, con el baúl abierto
 
-- **Qué protege:** que otro programa use la app por ti. Con el mismo permiso de
-  accesibilidad, un programa puede mandar teclas y clics a la ventana sin que se note:
-  pulsar en una nota, hacer Cmd+A y Cmd+C y leer el portapapeles, o eliminar notas. Se
-  comprobó que funcionaba aunque la app no tuviera accesibilidad.
-- **Cómo:** el sistema marca cada evento con el programa que lo generó; los del teclado y
-  el ratón reales vienen del hardware. Con el baúl abierto, la app ignora las teclas y los
-  clics que no vienen del hardware y lo avisa en la barra de estado.
-- **Por qué no en la pantalla de bloqueo:** ahí se permiten, para que un gestor de
-  contraseñas pueda escribir la tuya. No dan ventaja a un atacante: el archivo cifrado ya
-  está en el disco y, con la contraseña, podría descifrarlo sin la app.
-- **Coste:** con el baúl abierto no funciona nada que teclee o pulse por ti: gestores de
-  contraseñas que escriben solos, expansores de texto, Keyboard Maestro, Control
-  Universal, compartir pantalla o control remoto. Karabiner y los teclados y ratones
-  físicos sí funcionan.
-- **No cubre:** un teclado o ratón virtual instalado como extensión del sistema, que
-  llega como hardware. Instalarlo exige tu aprobación.
+- **Qué protege:** que otro programa use la app por ti. Un programa con permisos para
+  inyectar eventos puede mandar teclas y clics a la ventana sin que se note: pulsar en
+  una nota, hacer Cmd+A / Ctrl+A y copiar, y leer el portapapeles, o eliminar notas. En
+  macOS se comprobó que funcionaba aunque la app no tuviera accesibilidad.
+- **Cómo:**
+  - En **macOS**, el sistema marca cada evento con el proceso que lo generó; los del
+    teclado y el ratón reales vienen del hardware. Con el baúl abierto, la app ignora las
+    teclas y los clics que no vienen del hardware y lo avisa en la barra de estado. En la
+    pantalla de bloqueo se permiten, para que un gestor de contraseñas pueda escribir la
+    tuya (no dan ventaja a un atacante: el archivo cifrado ya está en el disco y, con la
+    contraseña, podría descifrarlo sin la app).
+  - En **Linux sobre Wayland** no hay forma de protegerlo. Los clientes Wayland no pueden
+    inyectar eventos, pero **GNOME 48 y KDE Plasma 6.3 dejan hacerlo a cualquier
+    programa de la sesión** por D-Bus, sin pedir permiso (`org.gnome.Mutter.RemoteDesktop`
+    y `org.kde.KWin.EIS.RemoteDesktop`), y a la ventana le llegan igual que los reales:
+    no hay marca que permita ignorarlos. La app lo avisa en la franja amarilla.
+  - En **Linux sobre X11 o XWayland**, cualquier programa de la sesión puede enviar
+    teclas y clics a la ventana: la app lo avisa en la franja amarilla.
+- **Coste:** en macOS, con el baúl abierto no funciona nada que teclee o pulse por ti:
+  gestores de contraseñas que escriben solos, expansores de texto, Keyboard Maestro,
+  Control Universal, compartir pantalla o control remoto. Karabiner y los teclados y
+  ratones físicos sí funcionan.
+- **No cubre:** en macOS, un teclado o ratón virtual instalado como extensión del
+  sistema, que llega como hardware (instalarlo exige tu aprobación). En Linux, nada: ni
+  GNOME ni KDE, ni X11/XWayland.
 
 ## 6. Entrada segura: nadie más ve lo que tecleas
 
-- **Qué protege:** lo que escribes, empezando por la contraseña. Un programa con permiso
-  de Monitorización de entrada puede escuchar todas las teclas del sistema (un
-  registrador de teclas) y vería tanto la contraseña al abrir el baúl como todo lo que
-  escribes en las notas, sin necesidad de leer la ventana.
-- **Cómo:** mientras la ventana de `notes` está delante, la app activa la entrada segura
-  de macOS: las teclas solo llegan a `notes` y los programas que escuchan no reciben
-  nada. Es lo mismo que hacen los campos de contraseña del sistema y la "Entrada de
-  teclado segura" de Terminal. Se desactiva al cambiar a otra app, porque dejarla puesta
-  estropearía en todo el sistema las apps que escuchan el teclado.
-- **Coste:** mientras `notes` está delante, las apps que escuchan el teclado no ven lo
-  que tecleas: no funcionan las abreviaturas de TextExpander ni los atajos de Keyboard
-  Maestro o BetterTouchTool que dependen de ello.
-- **No cubre:** un registrador instalado como controlador o extensión del sistema, ni
-  root.
+- **Qué protege:** lo que escribes, empezando por la contraseña. Un registrador de teclas
+  vería tanto la contraseña al abrir el baúl como todo lo que escribes en las notas, sin
+  necesidad de leer la ventana.
+- **Cómo:**
+  - En **macOS**, mientras la ventana de `notes` está delante, la app activa la entrada
+    segura (`EnableSecureEventInput`): las teclas solo llegan a `notes` y los programas
+    con permiso de Monitorización de entrada no reciben nada. Es lo mismo que hacen los
+    campos de contraseña del sistema y la «Entrada de teclado segura» de Terminal. Se
+    desactiva al cambiar a otra app.
+  - En **Linux sobre Wayland** no hay forma de protegerlo. Los clientes Wayland solo
+    reciben las teclas cuando tienen el foco, pero **GNOME 48 y KDE Plasma 6.3 entregan
+    todas las teclas** por `org.freedesktop.a11y.KeyboardMonitor` (la interfaz de los
+    lectores de pantalla) a quien tenga el nombre de D-Bus `org.gnome.Orca.KeyboardMonitor`.
+    Cualquier programa de la sesión puede quedárselo si Orca no está en marcha, pedir las
+    teclas y soltarlo: las sigue recibiendo, contraseña incluida, sin que se vea nada.
+    Que `notes` se quedara el nombre no lo evitaría, porque quien ya lo pidió antes sigue
+    escuchando. La app lo avisa en la franja amarilla.
+  - En **Linux sobre X11 o XWayland**, cualquier programa puede escuchar todo el teclado
+    de la sesión: la app lo avisa en la franja amarilla.
+- **Coste:** en macOS, mientras `notes` está delante, las apps que escuchan el teclado no
+  ven lo que tecleas: no funcionan las abreviaturas de TextExpander ni los atajos de
+  Keyboard Maestro o BetterTouchTool que dependen de ello.
+- **No cubre:** root ni un registrador instalado como controlador o extensión del sistema
+  en macOS. En Linux, nada: ni GNOME ni KDE, ni X11/XWayland, ni un usuario en el grupo
+  `input`.
 
 ## 7. Lo que copias no se queda en el portapapeles
 
 - **Qué protege:** lo que copias de una nota. El portapapeles es común a todo el sistema:
-  cualquier programa puede leerlo sin pedir ningún permiso. Sin más, el texto copiado se
+  cualquier programa puede leerlo sin pedir ningún permiso (en Wayland, al menos cuando
+  tiene el foco o mediante protocolos de control de datos). Sin más, el texto copiado se
   quedaría ahí indefinidamente, se guardaría en los gestores de historial del
-  portapapeles y, con el portapapeles universal, viajaría a tu iPhone o tu iPad.
-- **Cómo:** la app hace la copia ella misma, en lugar de dejársela a los campos de texto:
-  - la marca como solo de este Mac, para que no salga hacia tus otros dispositivos;
-  - la marca como confidencial y temporal (el convenio de nspasteboard.org), para que
-    los gestores de historial que lo respetan (Raycast, Alfred, Maccy, Paste…) no la
-    guarden;
-  - la borra al cabo de un minuto, al bloquear y al cerrar la app, pero solo si el
-    portapapeles sigue teniendo lo que copiaste de `notes`: si has copiado otra cosa
-    después, no se toca.
-- **Coste:** tienes un minuto para pegar; después hay que volver a copiar. Lo copiado no
-  llega a tus otros dispositivos.
+  portapapeles y, en macOS con el portapapeles universal, viajaría a tu iPhone o tu iPad.
+- **Cómo:** la app hace la copia ella misma en lugar de dejársela a los campos de texto,
+  sin escribir archivos temporales ni usar programas externos:
+  - En **macOS**, la marca como solo de este Mac (no viaja a tus otros dispositivos) y
+    como confidencial y temporal (el convenio de nspasteboard.org, para que Raycast,
+    Alfred, Maccy, Paste… no la guarden).
+  - En **Linux (Wayland y X11)**, escribe únicamente en `CLIPBOARD` y **nunca en
+    `PRIMARY`** (tampoco GPUI ni `gpui-kit` vuelcan lo seleccionado a `PRIMARY`). Ofrece
+    el tipo MIME `x-kde-passwordManagerHint` con valor `secret` para que Klipper y los
+    gestores de historial compatibles no la guarden, guarda el texto en memoria
+    borrable (`Zeroizing`) y nunca lo transfiere a `CLIPBOARD_MANAGER` al cerrar. Usa el
+    protocolo nativo disponible en cascada (`ext_data_control_manager_v1`,
+    `zwlr_data_control_manager_v1`, `wl_data_device` en GNOME/Mutter y X11 `x11rb`).
+  - En ambos sistemas, borra la copia al cabo de un minuto, al bloquear y al cerrar la
+    app, pero solo si el portapapeles sigue teniendo lo que copiaste de `notes`: si has
+    copiado otra cosa después, no se toca.
+- **Coste:** tienes un minuto para pegar; después hay que volver a copiar. En macOS, lo
+  copiado no llega a tus otros dispositivos.
 - **No cubre:** un programa que lea el portapapeles durante ese minuto, ni un gestor de
-  historial que no respete el convenio.
+  historial que no respete la marca confidencial.
 
-## 8. Bloqueo automático, también al suspender el Mac
+## 8. Bloqueo automático, también al suspender el equipo
 
 - **Qué protege:** el baúl abierto y olvidado. Mientras está abierto, las notas están en
   memoria y root podría leerlas; cuanto menos tiempo esté abierto, menos ocasiones hay.
-  También el Mac que se queda dormido con el baúl abierto: al despertarlo, tú o quien lo
-  tenga delante vería las notas, y mientras duerme su memoria puede acabar en la imagen
+  También el equipo que se queda dormido con el baúl abierto: al despertarlo, tú o quien
+  lo tenga delante vería las notas, y mientras duerme su memoria puede acabar en la imagen
   de hibernación del disco.
 - **Cómo:**
   - Se bloquea tras un tiempo sin actividad que eliges en Ajustes → Bloqueo automático
@@ -132,14 +185,24 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
     archivo de ajustes sin cifrar lo podría editar cualquier programa para alargar el
     tiempo y que el baúl siguiera abierto más rato sin que lo notaras; dentro del baúl,
     nadie puede cambiarlo sin la contraseña. Por eso cada baúl tiene el suyo.
-  - Se bloquea en el acto cuando macOS avisa de que el Mac se suspende, de que se
-    bloquea la pantalla o de que se cambia a otro usuario. La pantalla de bloqueo dice
-    por qué. Comprobado: al cerrar la tapa, el baúl se bloqueó 4,5 segundos antes de que
-    el Mac se durmiera.
-  - El tiempo sin actividad se mide con un reloj que sigue contando mientras el Mac
-    duerme, por si se pierde el aviso. Antes se medía con el reloj habitual de Rust
-    (`Instant`), que en macOS se para al dormir: con la tapa cerrada, el baúl seguía
-    abierto al despertar aunque hubieran pasado días.
+  - Se bloquea en el acto al suspenderse el equipo, bloquearse la pantalla o cambiar a
+    otro usuario, y la pantalla de bloqueo dice por qué:
+    - En **macOS**, mediante las notificaciones del sistema. Comprobado: al cerrar la
+      tapa, el baúl se bloqueó 4,5 segundos antes de que el Mac se durmiera.
+    - En **Linux (Debian 13)**, mediante D-Bus contra `systemd-logind`
+      (`org.freedesktop.login1`, con un inhibidor `delay` que da un margen de 500 ms en
+      `PrepareForSleep` para guardar y bloquear antes de suspender, además de
+      `Session.Lock`, `Active` y `LockedHint`) y contra `org.gnome.ScreenSaver` /
+      `org.freedesktop.ScreenSaver` en el bus de sesión. Para evitar que un programa
+      local falsifique `PrepareForSleep` en el bus del sistema y nos haga soltar el
+      inhibidor, `notes` comprueba que las señales de `login1` provengan realmente del
+      dueño de `org.freedesktop.login1` (comprobado en Debian 13 frente a señales
+      falsificadas *broadcast* y *unicast*). Si D-Bus no está disponible, el autobloqueo
+      por inactividad sigue funcionando.
+  - El tiempo sin actividad se mide con un reloj que sigue contando mientras el equipo
+    duerme (`CLOCK_BOOTTIME` en Linux; reloj continuo en macOS), por si se pierde el
+    aviso. Antes se medía con `Instant`, que en macOS se para al dormir: con la tapa
+    cerrada, el baúl seguía abierto al despertar aunque hubieran pasado días.
   - Al bloquear, el baúl y sus claves se borran de la memoria. (Los campos de texto de
     la interfaz guardan copias que no se pueden borrar; por eso importa que nadie más
     pueda leer esa memoria, punto 2.)
@@ -147,12 +210,13 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   suspensión o del bloqueo de pantalla. Cuanto más largo el tiempo que elijas, más rato
   está el baúl abierto (ver la tabla [«Qué protege y qué no»](../README.md#qué-protege-y-qué-no): con el baúl
   abierto, root puede leerlo).
-  "Solo al suspender o bloquear la pantalla" deja el baúl abierto mientras el Mac esté
+  "Solo al suspender o bloquear la pantalla" deja el baúl abierto mientras el equipo esté
   encendido y en uso.
-- **No cubre:** un Mac que no se suspende ni se bloquea (la tapa cerrada con una pantalla
-  externa conectada, o sin contraseña para desbloquear la pantalla); ahí solo queda el
-  bloqueo por inactividad. Cualquier programa puede mandar el aviso de "pantalla
-  bloqueada" y bloquear el baúl: es una molestia, pero no le da acceso a nada.
+- **No cubre:** un equipo que no se suspende ni se bloquea (la tapa cerrada con una
+  pantalla externa conectada, o sin contraseña para desbloquear la pantalla); ahí solo
+  queda el bloqueo por inactividad. En el bus de sesión (Linux) o en macOS, otro programa
+  del usuario puede enviar un aviso falso de pantalla bloqueada y bloquear el baúl: es
+  una molestia, pero no le da acceso a nada.
 
 ## 9. Cambiar la contraseña invalida la anterior de verdad
 
@@ -239,6 +303,10 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **No cubre:** root, ni un programa que sustituya `notes.app` por otra (la carpeta
   Aplicaciones la puede escribir un usuario administrador). Comprueba la firma si
   sospechas: `codesign -dv /Applications/notes.app` debe decir `flags=0x10002(adhoc,runtime)`.
+- **En Linux (Debian 13):** no existe un equivalente al runtime endurecido de macOS para
+  binarios sin privilegios. Instalar el paquete `.deb` como `root` deja el ejecutable en
+  `/usr/bin/notes`, impidiendo que un proceso de tu usuario modifique el binario, pero no
+  detiene a un programa que controle tu `$HOME` antes de arrancar `notes` (punto 15).
 
 ## 14. Adjuntos cifrados aparte, cada uno con su clave
 
@@ -262,6 +330,62 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 - **No cubre:** quien liste la carpeta ve cuántos adjuntos hay y su tamaño aproximado.
   El archivo de un adjunto quitado se borra al guardar: si restauras a mano la copia
   `.bak` anterior, ese adjunto ya no estará.
+
+## 15. Límites específicos de Linux (Debian 13)
+
+En Linux, `notes` es una **versión preliminar**: cierra la lectura del disco (cifrado),
+de la memoria (`PR_SET_DUMPABLE=0`), de la accesibilidad (sin AT-SPI2) y protege el
+portapapeles y el bloqueo al suspender, pero con el baúl abierto no puede proteger la
+pantalla ni el teclado. No es un fallo de `notes`: los escritorios de Debian 13 abren
+esas vías a cualquier programa de la sesión. Se comprobó en diciembre de 2026 con
+GNOME 48 y KDE Plasma 6.3 sin pantalla (`docs/debian.md`, apartado 6), desde un programa
+cualquiera sin permisos especiales, como lo haría un agente de IA:
+
+- **Registrar las teclas, contraseña incluida (GNOME y KDE):** se hizo pasar por el
+  lector de pantalla quedándose el nombre de D-Bus `org.gnome.Orca.KeyboardMonitor`,
+  pidió las teclas a `org.freedesktop.a11y.KeyboardMonitor` (`WatchKeyboard`) y soltó el
+  nombre. Siguió recibiendo cada tecla, sin ningún indicador. Sin ese nombre, GNOME y KDE
+  se lo niegan («Only screen readers are allowed…»): el control existe, pero cualquiera
+  puede tomar el nombre si Orca no está en marcha.
+- **Teclear y pulsar en la app (GNOME y KDE):** en GNOME, `org.gnome.Mutter.RemoteDesktop`
+  crea un teclado y un ratón virtuales sin diálogo (solo el indicador naranja). En KDE,
+  `org.kde.KWin.EIS.RemoteDesktop.connectToEIS` da un descriptor de libei a cualquiera,
+  sin diálogo: con él, el programa tecleó la contraseña, creó una nota, la copió y leyó
+  el portapapeles (`wl-paste`, por `zwlr_data_control_manager_v1`).
+- **Grabar la pantalla (GNOME):** `org.gnome.Mutter.ScreenCast` empezó una grabación sin
+  diálogo (solo el indicador naranja). En KDE no se pudo comprobar: KWin no ofrece
+  `org.kde.KWin.ScreenShot2` sin aceleración gráfica, que la máquina de prueba no tenía.
+- **Qué podría hacer `notes`:** nada fiable desde dentro. Wayland no marca los eventos
+  inyectados, no hay API para saber quién escucha el teclado, y quedarse el nombre de
+  Orca no echa a quien ya escucha. La defensa está fuera de la app: no tener en marcha
+  programas en los que no confíes, o ejecutarlos aislados (p. ej. con Flatpak o
+  `bubblewrap` sin acceso al bus de sesión ni a Wayland). La app lo avisa siempre con
+  una franja amarilla.
+
+Además:
+
+- **Entorno de arranque en `$HOME` (`LD_PRELOAD`, `.desktop`, `WAYLAND_DISPLAY`):** Linux
+  no tiene un runtime endurecido para binarios sin privilegios. Aunque instalar el `.deb`
+  como `root` impide modificar `/usr/bin/notes`, un programa con escritura en tu `$HOME`
+  puede intentar inyectar una librería con `LD_PRELOAD` (p. ej. en `~/.profile`,
+  `~/.bashrc` o el entorno de `systemd --user`), colocar un lanzador propio en
+  `~/.local/share/applications/io.github.pipais.notes.desktop` que tape al de
+  `/usr/share/applications/`, o interponer un proxy en `WAYLAND_DISPLAY` para ver lo que
+  dibujas y tecleas antes de que llegue al compositor real.
+- **Swap sin cifrar:** `PR_SET_DUMPABLE=0` y `RLIMIT_CORE=0` evitan volcados tras un
+  fallo, pero no impiden que el kernel pagine memoria de `notes` a una partición o
+  archivo swap sin cifrar.
+- **Grupo `input`:** si tu usuario pertenece al grupo `input` (o tiene acceso a
+  `/dev/input/*` o `/dev/uinput`), cualquier programa que corra como tú puede leer el
+  teclado físico o inyectar eventos directamente.
+- **Sesiones X11 o XWayland:** en X11 no hay aislamiento de pantalla, teclado ni entrada
+  sintética; usa siempre Wayland nativo.
+- **Papelera de FreeDesktop:** eliminar un baúl lo mueve (cifrado, con su `.bak` y su
+  carpeta `.adjuntos`) a `$XDG_DATA_HOME/Trash` con `.trashinfo` en permisos `0600`, de
+  donde se puede recuperar igual que en macOS.
+
+Detalles técnicos completos, guía de pruebas en Debian 13 y resultados de los ataques
+ejecutados: [docs/debian.md](debian.md).
 
 ## Excepciones para desarrollo
 
