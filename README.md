@@ -160,8 +160,9 @@ Debian 13: [docs/debian.md](docs/debian.md).
   quieras (un USB, la nube…), que se abre con la contraseña que tenía el baúl al
   exportarla. Para recuperarla, o para llevar tus notas a otro equipo: en la pantalla de
   bloqueo, desplegable de baúles → Abrir una copia…
-- Adjuntar archivos a una nota (⋯ → Adjuntar archivo…, o arrastrándolos desde el gestor
-  de archivos), de hasta 50 MB cada uno. Se guardan cifrados; las imágenes se ven dentro
+- Adjuntar archivos a una nota (⋯ → Adjuntar archivo…, arrastrándolos desde el gestor
+  de archivos o pegando una imagen desde el portapapeles con ⌘V / Ctrl+V directamente en
+  memoria), de hasta 50 MB cada uno. Se guardan cifrados; las imágenes se ven dentro
   de la app y de los demás se puede guardar una copia (sin cifrar, con aviso).
 - Compartir una nota (⋯ → Compartir…): como baúl cifrado con una contraseña nueva, que
   quien lo reciba abre en `notes` con "Abrir una copia…", o como Markdown sin cifrar,

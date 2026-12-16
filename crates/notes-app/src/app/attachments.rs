@@ -9,7 +9,9 @@ use gpui_kit::component::button::*;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use notes_core::{AttachmentId, NoteId, Vault};
+use notes_core::{AttachmentId, MAX_ATTACHMENT_BYTES, NoteId, Vault, Zeroizing};
+
+use crate::attachments::PastePayload;
 
 use super::editor::Editor;
 use super::{NotesApp, Screen, Unlocked, icon_button};
@@ -31,6 +33,159 @@ impl NotesApp {
                 .ok();
         })
         .detach();
+    }
+
+    /// Atiende `⌘V` / `Ctrl+V` sobre la nota abierta: si el portapapeles contiene una imagen
+    /// (en memoria o como archivo de imagen copiado del gestor), la adjunta cifrada sin
+    /// escribir temporales en disco; si contiene texto y el editor tiene el foco, lo pega
+    /// directamente para leer el portapapeles una sola vez.
+    ///
+    /// Devuelve `true` si la pulsación ya quedó atendida.
+    pub(super) fn try_paste_into_note(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.password_change_running() {
+            return false;
+        }
+        let Screen::Unlocked(u) = &self.screen else {
+            return false;
+        };
+        let busy = u.password_form.is_some()
+            || u.shortcuts_panel.is_some()
+            || u.vault_panel.is_some()
+            || u.import_panel.is_some()
+            || u.share_panel.is_some()
+            || u.viewer.is_some();
+        if busy {
+            return false;
+        }
+        let Some(editor) = &u.editor else {
+            return false;
+        };
+        let aux_focused = [
+            u.search.as_ref().map(|s| &s.input),
+            u.renaming.as_ref().map(|r| &r.input),
+            Some(&u.filter),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        if aux_focused {
+            return false;
+        }
+        let doc = editor.doc.clone();
+        let trashed = editor.trashed;
+        let doc_focused = doc.read(cx).focus_handle(cx).is_focused(window);
+
+        let payload = cx
+            .read_from_clipboard()
+            .map(crate::attachments::classify_clipboard)
+            .unwrap_or(PastePayload::Empty);
+
+        #[cfg(target_os = "macos")]
+        let payload = match payload {
+            PastePayload::Empty => match crate::clipboard::read_image() {
+                crate::clipboard::ReadImage::Found { format, bytes } => {
+                    PastePayload::Image { format, bytes }
+                }
+                crate::clipboard::ReadImage::None => PastePayload::Empty,
+                crate::clipboard::ReadImage::TooLarge(len) => {
+                    if let Screen::Unlocked(u) = &mut self.screen {
+                        u.status = if trashed {
+                            "Restaura la nota para adjuntarle imágenes".into()
+                        } else {
+                            image_too_large_message(len).into()
+                        };
+                        cx.notify();
+                    }
+                    return true;
+                }
+            },
+            other => other,
+        };
+
+        match payload {
+            PastePayload::ImagePaths(paths) => {
+                self.attach_files(paths, window, cx);
+                true
+            }
+            PastePayload::Image { format, bytes } => {
+                self.attach_pasted_image(format, bytes, cx);
+                true
+            }
+            PastePayload::UnsupportedImage => {
+                if !trashed && let Screen::Unlocked(u) = &mut self.screen {
+                    u.status = "Formato de imagen del portapapeles no compatible".into();
+                    cx.notify();
+                }
+                true
+            }
+            PastePayload::Text(text) => {
+                if doc_focused {
+                    doc.update(cx, |d, cx| d.paste_text(&text, window, cx));
+                    true
+                } else {
+                    false
+                }
+            }
+            PastePayload::Empty => false,
+        }
+    }
+
+    /// Cifra y adjunta a la nota abierta una imagen leída del portapapeles directamente en
+    /// memoria (`Zeroizing`), sin escribir ningún archivo sin cifrar en el disco.
+    fn attach_pasted_image(
+        &mut self,
+        format: ImageFormat,
+        bytes: Zeroizing<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.password_change_running() || bytes.is_empty() {
+            return;
+        }
+        self.flush(cx);
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        let Some(editor) = &u.editor else {
+            return;
+        };
+        if editor.trashed {
+            u.status = "Restaura la nota para adjuntarle imágenes".into();
+            cx.notify();
+            return;
+        }
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            u.status = image_too_large_message(bytes.len()).into();
+            cx.notify();
+            return;
+        }
+        let note = editor.id;
+        let existing: Vec<String> = u
+            .vault
+            .get(note)
+            .map(|n| {
+                n.attachments()
+                    .iter()
+                    .map(|a| a.name().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let existing_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
+        let name = crate::attachments::pasted_image_name(format, &existing_refs);
+        let result = u
+            .vault
+            .add_attachment(note, name, &bytes)
+            .and_then(|_| u.vault.save());
+        drop(bytes);
+        u.status = match result {
+            Ok(()) => "Imagen pegada y cifrada".into(),
+            Err(e) => format!("Error al adjuntar la imagen: {e}").into(),
+        };
+        self.reload_images();
+        cx.notify();
     }
 
     /// Adjunta archivos a la nota abierta (desde el diálogo o arrastrados del Finder).
@@ -403,6 +558,14 @@ impl NotesApp {
                     ),
             )
     }
+}
+
+fn image_too_large_message(len: usize) -> String {
+    format!(
+        "La imagen pasa de {} (tiene {})",
+        crate::attachments::human_size(MAX_ATTACHMENT_BYTES as u64),
+        crate::attachments::human_size(len as u64),
+    )
 }
 
 /// Descifra en memoria las imágenes adjuntas de una nota, para pintarlas.

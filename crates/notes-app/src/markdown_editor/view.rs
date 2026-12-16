@@ -339,6 +339,20 @@ impl MarkdownEditor {
         self.apply_format(window, cx, Buffer::insert_link);
     }
 
+    /// Inserta texto pegado sustituyendo la composición IME o la selección actual.
+    pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.readonly {
+            return;
+        }
+        let range = self
+            .buffer
+            .marked_range()
+            .unwrap_or_else(|| self.buffer.selection());
+        if self.buffer.replace_range(range, text) {
+            self.mark_edited(window, cx);
+        }
+    }
+
     fn clear_hovered_link(&mut self, cx: &mut Context<Self>) {
         if self.hovered_link.take().is_some() {
             cx.emit(MarkdownEditorEvent::HoverLink(None));
@@ -610,18 +624,14 @@ impl MarkdownEditor {
             return;
         }
 
-        // Pegar (⌘V / Ctrl+V).
+        // Pegar (⌘V / Ctrl+V). `NotesApp::try_paste_into_note` atiende antes las imágenes y
+        // delega el texto aquí para no leer el portapapeles dos veces; este respaldo queda por
+        // si el evento llega directamente al editor.
         if primary && !m.shift && key == "v" {
             if let Some(item) = cx.read_from_clipboard()
                 && let Some(text) = item.text()
             {
-                let range = self
-                    .buffer
-                    .marked_range()
-                    .unwrap_or_else(|| self.buffer.selection());
-                if self.buffer.replace_range(range, &text) {
-                    self.mark_edited(window, cx);
-                }
+                self.paste_text(&text, window, cx);
             }
             cx.stop_propagation();
             return;

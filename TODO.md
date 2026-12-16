@@ -7,10 +7,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 
 ## Uso diario
 
-- **Pegar imágenes desde el portapapeles como adjunto (⌘V).** Leer los bytes de imagen del
-  portapapeles directamente en memoria y cifrarlos como adjunto de la nota abierta, sin
-  tocar el disco. Además de cómodo, evita guardar capturas en claro en el Escritorio solo
-  para adjuntarlas y borrarlas después.
 - **Buscar también en los nombres de los adjuntos.** Hoy `note_search.rs` solo busca en el
   título y el cuerpo; incluir los nombres de archivo de los adjuntos (sigue ocurriendo
   todo en memoria, sin índice en el disco).
