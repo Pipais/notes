@@ -330,8 +330,12 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   - Ir aparte evita que cada autoguardado vuelva a cifrar todos los adjuntos. Y como sus
     claves van dentro del baúl, cambiar la contraseña no obliga a tocarlos: el baúl se
     vuelve a cifrar con la clave maestra nueva y con él, sus claves.
-  - Las imágenes se descifran solo en memoria para verlas en la app. Nunca se escribe
-    un adjunto en claro en el disco salvo que pidas "Guardar una copia sin cifrar…".
+  - Las imágenes se descifran solo en memoria para verlas en la app. También puedes pegar
+    una imagen directamente con `⌘V` (macOS) o `Ctrl+V` (Linux/Windows): sus bytes se leen
+    en memoria (`Zeroizing`) y se cifran como adjunto sin escribir ningún archivo temporal
+    en el disco (así evitas guardar capturas en claro solo para adjuntarlas). Nunca se
+    escribe un adjunto en claro en el disco salvo que pidas "Guardar una copia sin
+    cifrar…".
   - Las copias del baúl y las notas compartidas llevan sus adjuntos dentro del mismo
     archivo; al abrirlas se vuelven a separar en su carpeta.
 - **Coste:** hasta 50 MB por adjunto (se cifra y descifra entero en memoria). Las
@@ -339,7 +343,9 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   (punto 2). Los demás archivos (PDF, etc.) no se pueden ver dentro de `notes`.
 - **No cubre:** quien liste la carpeta ve cuántos adjuntos hay y su tamaño aproximado.
   El archivo de un adjunto quitado se borra al guardar: si restauras a mano la copia
-  `.bak` anterior, ese adjunto ya no estará.
+  `.bak` anterior, ese adjunto ya no estará. Al pegar una imagen desde fuera, la copia
+  original sigue en el portapapeles del sistema hasta que copies otra cosa (como ocurre
+  con cualquier app, `notes` solo borra lo que copias *desde* ella).
 
 ## 15. Límites específicos de Linux (Debian 13)
 

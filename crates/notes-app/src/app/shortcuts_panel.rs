@@ -79,6 +79,14 @@ impl NotesApp {
             return true;
         }
         let Some(command) = self.shortcuts.find(k) else {
+            let primary = if cfg!(target_os = "macos") {
+                k.modifiers.platform && !k.modifiers.control && !k.modifiers.alt
+            } else {
+                k.modifiers.control && !k.modifiers.platform && !k.modifiers.alt
+            };
+            if primary && !k.modifiers.shift && k.key == "v" {
+                return self.try_paste_into_note(window, cx);
+            }
             return false;
         };
         self.run_command(command, window, cx)

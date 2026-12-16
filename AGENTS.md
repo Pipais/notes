@@ -61,8 +61,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
     share.rs             Panel para compartir una nota como baúl cifrado o Markdown.
     import_panel.rs      Importar notas desde archivos/carpetas y resumen.
     shortcuts_panel.rs   Atajos de teclado globales y panel de configuración.
-  src/attachments.rs   Adjuntos en la interfaz: leer archivos, imágenes, tamaños y
-                       guardar una copia sin cifrar.
+  src/attachments.rs   Adjuntos en la interfaz: leer archivos, clasificar/pegar imágenes
+                       del portapapeles, nombres sin colisiones, tamaños y guardar una
+                       copia sin cifrar.
   src/appearance.rs    Modo claro, oscuro o del sistema (`apariencia`) y temas visuales
                        (`tema`: Clásico, Liquid Glass y Papel).
   src/auto_lock.rs     Tiempos de autobloqueo que se pueden elegir (el elegido va dentro
