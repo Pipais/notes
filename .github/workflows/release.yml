@@ -54,6 +54,13 @@ jobs:
             exit 1
           fi
 
+      # Las notas de la release llevan la sección de esta versión de CHANGELOG.md: si
+      # falta, mejor fallar aquí que al publicar (también al lanzar el flujo a mano).
+      - name: Novedades de esta versión en CHANGELOG.md
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/notes-app/Cargo.toml | head -n 1)
+          ./scripts/novedades.sh "$VERSION"
+
       - name: Tests
         run: cargo test --workspace --locked
 
@@ -273,7 +280,16 @@ jobs:
             -e "s/@SHA256_AMD64@/$SHA_AMD64/g" \
             -e "s/@DEB_ARM64@/$DEB_ARM64/g" \
             -e "s/@SHA256_ARM64@/$SHA_ARM64/g" \
-            .github/release-notes.md > notas.md
+            .github/release-notes.md > plantilla.md
+          # La línea @NOVEDADES@ de la plantilla se cambia por la sección de CHANGELOG.md.
+          ./scripts/novedades.sh "$VERSION" > novedades.md
+          awk 'FNR == NR { texto = texto $0 "\n"; next }
+               $0 == "@NOVEDADES@" { printf "%s", texto; next }
+               { print }' novedades.md plantilla.md > notas.md
+          if grep -qE '@[A-Z0-9_]+@' notas.md; then
+            echo "Quedan marcas sin sustituir en las notas de la release" >&2
+            exit 1
+          fi
 
           gh release create "$GITHUB_REF_NAME" \
             "dist/$ZIP" "dist/$ZIP.sha256" \

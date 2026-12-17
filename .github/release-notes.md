@@ -1,6 +1,10 @@
 `notes` @VERSION@ para macOS 12 o posterior (Apple Silicon e Intel) y, como versión
 preliminar, Debian 13 (Trixie, `amd64` y `arm64`).
 
+## Novedades
+
+@NOVEDADES@
+
 ## macOS
 
 De momento solo se ha probado en macOS 27 con Apple Silicon.
