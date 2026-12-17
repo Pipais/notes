@@ -3,7 +3,8 @@
 Notas cifradas para macOS que un agente de IA no puede leer, ni siquiera mientras las
 tienes abiertas delante.
 
-> Estado: en desarrollo ([última versión](https://github.com/Pipais/notes/releases/latest)).
+> Estado: en desarrollo ([última versión](https://github.com/Pipais/notes/releases/latest);
+> qué trae cada una: [CHANGELOG.md](CHANGELOG.md)).
 > Disponible para **macOS** (12+, Apple Silicon e Intel) y, como **versión preliminar**,
 > para **Debian 13 (Trixie)** (`amd64` y `arm64`): en Linux, el escritorio deja que otros
 > programas registren lo que tecleas y manejen la app, y `notes` no puede impedirlo (ver

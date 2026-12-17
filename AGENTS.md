@@ -135,6 +135,9 @@ scripts/
   empaquetar-debian.sh Crea `notes_<VERSION>_<ARCH>.deb` (`amd64`/`arm64`) para Debian 13
                        con iconos, `.desktop`, página de manual, `copyright` y
                        dependencias (`dpkg-shlibdeps` + librerías `dlopen`).
+  novedades.sh         Saca de `CHANGELOG.md` la sección de una versión (falla si no
+                       está); el flujo de releases la pone en las notas de la release.
+CHANGELOG.md         Novedades de cada versión, para usuarios y en español.
 LICENSE              Licencia MIT.
 about.toml           Licencias aceptadas en las dependencias (cargo-about).
 SECURITY.md          Cómo avisar de un fallo de seguridad (en privado) y qué cuenta.
@@ -176,7 +179,10 @@ o impidan distribuirla).
 
 ### Publicar una release
 
-1. Sube la versión en `crates/notes-app/Cargo.toml` (y `Cargo.lock`) con un PR.
+1. Sube la versión en `crates/notes-app/Cargo.toml` (y `Cargo.lock`) con un PR, y en
+   el mismo PR añade a `CHANGELOG.md` la sección `## X.Y.Z` con lo nuevo: el flujo la
+   copia en las notas de la release y falla si no está (las releases son inmutables, así
+   que las notas tienen que salir bien a la primera).
 2. Ya en `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. El flujo
    `.github/workflows/release.yml` comprueba que la etiqueta coincide con la versión,
    pasa los tests, crea `notes.app` universal en macOS y los paquetes `.deb` de Debian 13
