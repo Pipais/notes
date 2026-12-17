@@ -3,20 +3,43 @@
 //! Todo ocurre en memoria, sobre el baúl abierto: no hay índice en el disco ni nada que
 //! sobreviva al bloqueo.
 //!
-//! No distingue mayúsculas ni tildes ("dia" encuentra "Día"). Si se escriben varias
-//! palabras, tienen que aparecer todas, en el título, en el texto o en el nombre de algún
-//! adjunto, en cualquier orden.
+//! No distingue mayúsculas ni tildes ("dia" encuentra "Día"). Por defecto divide en
+//! palabras y todas deben aparecer (en el título, en el texto o en el nombre de algún
+//! adjunto, en cualquier orden). Lo escrito entre comillas (`"factura de luz"`) se busca
+//! como frase exacta seguida dentro del mismo campo (título, cuerpo o un adjunto),
+//! ignorando saltos de línea y espacios repetidos; una comilla abierta al final cuenta
+//! como frase mientras se sigue escribiendo.
 
-/// Caracteres que se enseñan antes y después de la palabra encontrada.
+use std::cmp::Reverse;
+
+/// Caracteres que se enseñan antes y después de la coincidencia encontrada.
 const BEFORE: usize = 20;
 const AFTER: usize = 60;
 
 /// Lo que se busca, ya preparado para comparar.
 pub struct Query {
-    words: Vec<Vec<char>>,
+    terms: Vec<Term>,
+    /// Cuando el usuario escribe varias palabras sin comillas, la frase completa (espacios
+    /// colapsados) para priorizar resultados, resaltarla entera y pasarla a `⌘F` si sale
+    /// seguida.
+    full_phrase: Option<Term>,
 }
 
-/// Trozo del texto con la palabra encontrada aparte, para resaltarla.
+struct Term {
+    raw: String,
+    folded: Vec<char>,
+    is_phrase: bool,
+}
+
+/// Prioridad de una coincidencia: frase completa > frase entre comillas > palabra suelta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum HitRank {
+    FullPhrase = 0,
+    QuotedPhrase = 1,
+    Word = 2,
+}
+
+/// Trozo del texto con la parte encontrada aparte, para resaltarla.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub before: String,
@@ -25,10 +48,22 @@ pub struct Snippet {
 }
 
 impl Query {
-    /// `None` si no hay nada que buscar (vacío o solo espacios).
+    /// `None` si no hay nada que buscar (vacío, solo espacios o comillas vacías).
     pub fn new(text: &str) -> Option<Self> {
-        let words: Vec<Vec<char>> = text.split_whitespace().map(fold).collect();
-        (!words.is_empty()).then_some(Self { words })
+        let (terms, had_quotes) = parse_terms(text);
+        if terms.is_empty() {
+            return None;
+        }
+        let full_phrase = (!had_quotes && terms.len() > 1).then(|| {
+            let raw = collapse_whitespace(text);
+            let folded = fold(&raw);
+            Term {
+                raw,
+                folded,
+                is_phrase: true,
+            }
+        });
+        Some(Self { terms, full_phrase })
     }
 
     pub fn matches<'a>(
@@ -40,45 +75,176 @@ impl Query {
         let title = fold(title);
         let body = fold(body);
         let attachments: Vec<Vec<char>> = attachments.into_iter().map(fold).collect();
-        self.words.iter().all(|w| {
-            find(&title, w).is_some()
-                || find(&body, w).is_some()
-                || attachments.iter().any(|name| find(name, w).is_some())
+        self.terms.iter().all(|t| {
+            find_span(&title, &t.folded).is_some()
+                || find_span(&body, &t.folded).is_some()
+                || attachments
+                    .iter()
+                    .any(|name| find_span(name, &t.folded).is_some())
         })
     }
 
-    /// El trozo del texto alrededor de la primera palabra buscada que aparezca en él. Si
-    /// solo aparece en el título o en un adjunto, el principio del texto, sin resaltar.
-    /// `None` si el texto está vacío.
+    /// `true` si la consulta tiene varias palabras sin comillas y aparece entera seguida
+    /// en el título, el cuerpo o algún adjunto (para mostrar esos resultados primero).
+    pub fn matches_full_phrase<'a>(
+        &self,
+        title: &str,
+        body: &str,
+        attachments: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let Some(phrase) = &self.full_phrase else {
+            return false;
+        };
+        find_span(&fold(title), &phrase.folded).is_some()
+            || find_span(&fold(body), &phrase.folded).is_some()
+            || attachments
+                .into_iter()
+                .any(|name| find_span(&fold(name), &phrase.folded).is_some())
+    }
+
+    /// El texto más útil para prellenar la búsqueda interna (`⌘F`) de una nota ya
+    /// abierta: la frase completa (si aparece seguida), si no la primera frase entre
+    /// comillas que coincida, y si no la primera palabra que coincida. `None` si la
+    /// búsqueda solo coincidió en los adjuntos.
+    pub fn in_note_term(&self, title: &str, body: &str) -> Option<&str> {
+        let title = fold(title);
+        let body = fold(body);
+        let in_note = |t: &Term| {
+            find_span(&title, &t.folded).is_some() || find_span(&body, &t.folded).is_some()
+        };
+        if let Some(phrase) = &self.full_phrase
+            && in_note(phrase)
+        {
+            return Some(&phrase.raw);
+        }
+        self.terms
+            .iter()
+            .filter(|t| t.is_phrase)
+            .chain(self.terms.iter().filter(|t| !t.is_phrase))
+            .find(|t| in_note(t))
+            .map(|t| t.raw.as_str())
+    }
+
+    /// El trozo del texto alrededor de la mejor coincidencia (priorizando la frase entera
+    /// si aparece seguida). Si solo aparece en el título o en un adjunto, el principio
+    /// del texto, sin resaltar. `None` si el texto está vacío.
     pub fn snippet(&self, body: &str) -> Option<Snippet> {
         if body.chars().all(char::is_whitespace) {
             return None;
         }
         let folded = fold(body);
-        Some(build_snippet(body, self.first_hit(&folded)))
+        Some(build_snippet(
+            body,
+            self.best_hit(&folded).map(|(_, span)| span),
+        ))
     }
 
-    /// El primer nombre de adjunto que contiene alguna palabra buscada, con la primera
-    /// coincidencia aparte para resaltarla. `None` si ninguno coincide.
+    /// El adjunto que mejor coincide con la búsqueda (priorizando el que contenga la
+    /// frase entera seguida), con la coincidencia aparte para resaltarla. `None` si
+    /// ninguno coincide.
     pub fn matching_attachment<'a>(
         &self,
         attachments: impl IntoIterator<Item = &'a str>,
     ) -> Option<Snippet> {
-        for name in attachments {
+        let mut best: Option<(HitRank, usize, &str, (usize, usize))> = None;
+        for (ix, name) in attachments.into_iter().enumerate() {
             let folded = fold(name);
-            if let Some(hit) = self.first_hit(&folded) {
-                return Some(build_snippet(name, Some(hit)));
+            let Some((rank, span)) = self.best_hit(&folded) else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .is_none_or(|&(best_rank, best_ix, _, _)| (rank, ix) < (best_rank, best_ix))
+            {
+                best = Some((rank, ix, name, span));
             }
         }
-        None
+        best.map(|(_, _, name, span)| build_snippet(name, Some(span)))
     }
 
-    fn first_hit(&self, folded: &[char]) -> Option<(usize, usize)> {
-        self.words
-            .iter()
-            .filter_map(|w| find(folded, w).map(|at| (at, w.len())))
-            .min()
+    fn best_hit(&self, folded: &[char]) -> Option<(HitRank, (usize, usize))> {
+        if let Some(phrase) = &self.full_phrase
+            && let Some(span) = find_span(folded, &phrase.folded)
+        {
+            return Some((HitRank::FullPhrase, span));
+        }
+        if let Some(span) = earliest_hit(self.terms.iter().filter(|t| t.is_phrase), folded) {
+            return Some((HitRank::QuotedPhrase, span));
+        }
+        earliest_hit(self.terms.iter().filter(|t| !t.is_phrase), folded)
+            .map(|span| (HitRank::Word, span))
     }
+}
+
+fn earliest_hit<'a>(
+    terms: impl Iterator<Item = &'a Term>,
+    folded: &[char],
+) -> Option<(usize, usize)> {
+    terms
+        .filter_map(|t| find_span(folded, &t.folded))
+        .min_by_key(|&(at, len)| (at, Reverse(len)))
+}
+
+fn parse_terms(text: &str) -> (Vec<Term>, bool) {
+    let mut terms = Vec::new();
+    let mut had_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if c == '"' {
+            had_quotes = true;
+            chars.next();
+            let mut inside = String::new();
+            for ch in chars.by_ref() {
+                if ch == '"' {
+                    break;
+                }
+                inside.push(ch);
+            }
+            let raw = collapse_whitespace(&inside);
+            if !raw.is_empty() {
+                let folded = fold(&raw);
+                let is_phrase = raw.contains(' ');
+                terms.push(Term {
+                    raw,
+                    folded,
+                    is_phrase,
+                });
+            }
+        } else {
+            let mut word = String::new();
+            while let Some(&ch) = chars.peek() {
+                if ch.is_whitespace() || ch == '"' {
+                    break;
+                }
+                word.push(ch);
+                chars.next();
+            }
+            if !word.is_empty() {
+                let folded = fold(&word);
+                terms.push(Term {
+                    raw: word,
+                    folded,
+                    is_phrase: false,
+                });
+            }
+        }
+    }
+    (terms, had_quotes)
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    let mut out = String::new();
+    for word in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 fn build_snippet(text: &str, hit: Option<(usize, usize)>) -> Snippet {
@@ -113,11 +279,15 @@ fn build_snippet(text: &str, hit: Option<(usize, usize)>) -> Snippet {
     }
 }
 
-/// Minúsculas y sin tildes, carácter a carácter (la misma longitud que el original, para
+/// Minúsculas, sin tildes y cualquier espacio (incluido salto de línea o espacio fino)
+/// convertido en `' '`, carácter a carácter (la misma longitud que el original, para
 /// poder recortar el texto original en las mismas posiciones).
 fn fold(s: &str) -> Vec<char> {
     s.chars()
         .map(|c| {
+            if c.is_whitespace() {
+                return ' ';
+            }
             let c = c.to_lowercase().next().unwrap_or(c);
             match c {
                 'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
@@ -132,11 +302,44 @@ fn fold(s: &str) -> Vec<char> {
         .collect()
 }
 
-fn find(haystack: &[char], needle: &[char]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
+/// Busca `needle` (ya plegado y con espacios simples) dentro de `haystack`, devolviendo
+/// `(inicio, longitud)` en caracteres del texto original. Cada `' '` de `needle` casa con
+/// uno o más espacios seguidos de `haystack`.
+fn find_span(haystack: &[char], needle: &[char]) -> Option<(usize, usize)> {
+    let &first = needle.first()?;
+    if needle.len() > haystack.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    for start in 0..=haystack.len() - needle.len() {
+        if haystack[start] != first {
+            continue;
+        }
+        let mut h = start;
+        let mut n = 0;
+        let mut matched = true;
+        while n < needle.len() {
+            if needle[n] == ' ' {
+                if h >= haystack.len() || haystack[h] != ' ' {
+                    matched = false;
+                    break;
+                }
+                while h < haystack.len() && haystack[h] == ' ' {
+                    h += 1;
+                }
+            } else {
+                if h >= haystack.len() || haystack[h] != needle[n] {
+                    matched = false;
+                    break;
+                }
+                h += 1;
+            }
+            n += 1;
+        }
+        if matched {
+            return Some((start, h - start));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -157,6 +360,9 @@ mod tests {
         assert!(q.matches("Billetes", "Tren a Lisboa", []));
         assert!(!q.matches("Billetes", "Avión a Lisboa", []));
         assert!(Query::new("   ").is_none());
+        assert!(Query::new("\"\"").is_none());
+        assert!(Query::new("\"   \"").is_none());
+        assert!(Query::new("\"").is_none());
     }
 
     #[test]
@@ -178,6 +384,77 @@ mod tests {
                 .unwrap()
                 .matching_attachment(["foto.png"]),
             None
+        );
+    }
+
+    #[test]
+    fn quoted_phrases_require_contiguous_match() {
+        let q = Query::new("\"factura de luz\"").unwrap();
+        assert!(q.matches("Factura de luz", "", []));
+        assert!(q.matches("", "Ver Factura\nde  luz", []));
+        assert!(q.matches("", "", ["Mi factura\u{202F}de luz enero.pdf"]));
+        // No cruza campos ni admite palabras separadas o al revés.
+        assert!(!q.matches("Factura", "de luz", []));
+        assert!(!q.matches("", "Factura azul de luz", []));
+        assert!(!q.matches("", "Luz de factura", []));
+        assert!(!q.matches("", "", ["factura.pdf", "de luz.pdf"]));
+
+        // Frase entre comillas combinada con palabra suelta.
+        let mixed = Query::new("\"factura de luz\" enero").unwrap();
+        assert!(mixed.matches("Enero", "", ["factura de luz.pdf"]));
+        assert!(!mixed.matches("Febrero", "", ["factura de luz.pdf"]));
+
+        // Comilla sin cerrar mientras se escribe.
+        let typing = Query::new("\"captura de").unwrap();
+        assert!(typing.matches("", "", ["Captura de pantalla.png"]));
+        assert!(!typing.matches("", "", ["Captura pantalla de ayer.png"]));
+    }
+
+    #[test]
+    fn highlights_and_prefers_full_phrase() {
+        let q = Query::new("captura de pantalla").unwrap();
+        assert!(q.matches_full_phrase("", "", ["Captura de pantalla 2026.png"]));
+        assert!(!q.matches_full_phrase("Captura", "de la pantalla", []));
+
+        let att = q
+            .matching_attachment(["captura-vieja.png", "Captura de pantalla 2026.png"])
+            .unwrap();
+        assert_eq!(att.before, "");
+        assert_eq!(att.matched, "Captura de pantalla");
+        assert_eq!(att.after, " 2026.png");
+
+        let body = q.snippet("Mira la Captura de pantalla nueva").unwrap();
+        assert_eq!(body.before, "Mira la ");
+        assert_eq!(body.matched, "Captura de pantalla");
+        assert_eq!(body.after, " nueva");
+
+        // En comillas + palabra suelta, prioriza resaltar la frase entre comillas.
+        let mixed = Query::new("enero \"factura de luz\"").unwrap();
+        let s = mixed.snippet("En enero llegó la Factura de luz").unwrap();
+        assert_eq!(s.matched, "Factura de luz");
+    }
+
+    #[test]
+    fn picks_best_in_note_term() {
+        let phrase = Query::new("\"factura de luz\"").unwrap();
+        assert_eq!(
+            phrase.in_note_term("Factura de luz", ""),
+            Some("factura de luz")
+        );
+        assert_eq!(phrase.in_note_term("Sin texto", ""), None);
+
+        let unquoted = Query::new("factura de luz").unwrap();
+        assert_eq!(
+            unquoted.in_note_term("", "Llegó la factura de luz"),
+            Some("factura de luz")
+        );
+        assert_eq!(unquoted.in_note_term("Factura", "Luz"), Some("factura"));
+        assert_eq!(unquoted.in_note_term("Otros", "Nada"), None);
+
+        let mixed = Query::new("enero \"factura de luz\"").unwrap();
+        assert_eq!(
+            mixed.in_note_term("Enero", "Ver factura de luz"),
+            Some("factura de luz")
         );
     }
 
