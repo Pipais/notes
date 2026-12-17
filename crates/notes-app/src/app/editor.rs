@@ -241,7 +241,7 @@ impl NotesApp {
         self.clear_filter(window, cx);
         self.flush(cx);
         if let Some(f) = folder {
-            self.collapsed_folders.remove(&f);
+            self.expand_folder(f, cx);
             self.selected_folder = Some(f);
         }
         let Screen::Unlocked(u) = &mut self.screen else {
@@ -431,7 +431,7 @@ impl NotesApp {
         if self.change_vault(done, |v| v.move_note(id, folder), cx)
             && let Some(f) = folder
         {
-            self.collapsed_folders.remove(&f);
+            self.expand_folder(f, cx);
         }
     }
     pub(super) fn render_search_bar(

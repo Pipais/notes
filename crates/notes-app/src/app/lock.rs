@@ -350,6 +350,9 @@ impl NotesApp {
     pub(super) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush(cx);
         self.clear_clipboard();
+        self.folder_anims.clear();
+        self.trash_anim = None;
+        self._sidebar_anim = None;
         synthetic_input::set_vault_open(false);
         self.show_lock_screen(false, window, cx);
     }
