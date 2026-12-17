@@ -10,7 +10,7 @@ mod shortcuts_panel;
 mod sidebar;
 mod vault_panel;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path as FsPath;
 use std::path::PathBuf;
@@ -46,7 +46,7 @@ use self::lock::Locked;
 use self::password::PasswordForm;
 use self::share::SharePanel;
 use self::shortcuts_panel::ShortcutsPanel;
-use self::sidebar::{DraggedNote, DropTarget, Renaming, filter_query, sort_label};
+use self::sidebar::{DraggedNote, DropTarget, Renaming, ToggleAnim, filter_query, sort_label};
 use self::vault_panel::VaultPanel;
 
 /// Espera tras la última pulsación antes de cifrar y guardar.
@@ -81,6 +81,10 @@ pub struct NotesApp {
     selected_folder: Option<FolderId>,
     /// Papelera desplegada en la barra lateral.
     trash_open: bool,
+    /// Animaciones activas de despliegue/plegado de carpetas y papelera (vacías en reposo).
+    folder_anims: HashMap<FolderId, ToggleAnim>,
+    trash_anim: Option<ToggleAnim>,
+    _sidebar_anim: Option<Task<()>>,
     /// Modo claro, oscuro o el del sistema.
     appearance: Appearance,
     /// Tema visual (Clásico, Liquid Glass, Papel).
@@ -303,6 +307,9 @@ impl NotesApp {
             collapsed_folders: HashSet::new(),
             selected_folder: None,
             trash_open: false,
+            folder_anims: HashMap::new(),
+            trash_anim: None,
+            _sidebar_anim: None,
             appearance,
             app_theme,
             glass: WindowGlass::new(),

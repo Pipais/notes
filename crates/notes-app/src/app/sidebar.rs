@@ -1,5 +1,8 @@
 //! Barra lateral: árbol de carpetas, notas, papelera, filtro y arrastrar.
 
+use std::f32::consts::FRAC_PI_2;
+use std::time::{Duration, Instant};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -11,6 +14,45 @@ use notes_core::{Folder, FolderId, Note, NoteId, SortOrder, Vault};
 use crate::note_search::{Query, Snippet};
 
 use super::{NotesApp, Screen, Unlocked, icon_button};
+
+const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(160);
+const FOLDER_ANIM_TICK: Duration = Duration::from_millis(16);
+/// Altura fija de una fila de nota en la barra lateral para que la animación de despliegue
+/// y plegado coincida exactamente con el tamaño real sin saltos al terminar.
+const NOTE_ROW_HEIGHT: f32 = 48.0;
+const NOTE_ROW_GAP: f32 = 4.0;
+const EMPTY_ROW_HEIGHT: f32 = 28.0;
+
+/// Transición interrumpible `0.0` (plegado) ↔ `1.0` (desplegado) para carpetas y papelera.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ToggleAnim {
+    from: f32,
+    to: f32,
+    started: Instant,
+}
+
+impl ToggleAnim {
+    fn new(from: f32, to: f32, now: Instant) -> Self {
+        Self {
+            from,
+            to,
+            started: now,
+        }
+    }
+
+    fn progress(self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32()
+            / FOLDER_ANIM_DURATION.as_secs_f32())
+        .clamp(0.0, 1.0);
+        // Ease-out cúbica: respuesta inmediata al clic y frenado suave sin rebote.
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.from + (self.to - self.from) * eased
+    }
+
+    fn finished(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= FOLDER_ANIM_DURATION
+    }
+}
 
 /// Lo que se lleva al arrastrar una nota por la barra lateral.
 #[derive(Clone)]
@@ -106,7 +148,7 @@ impl NotesApp {
                 } else {
                     format!("Nota movida a «{name}»")
                 };
-                self.collapsed_folders.remove(&f);
+                self.expand_folder(f, cx);
                 self.change_vault(
                     done,
                     |v| {
@@ -148,37 +190,107 @@ impl NotesApp {
     }
     // ---------- Carpetas ----------
 
+    /// Despliega una carpeta (si estaba plegada) animando su apertura.
+    pub(super) fn expand_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
+        if self.collapsed_folders.remove(&id) {
+            self.start_folder_anim(id, false, true, cx);
+        }
+    }
+
+    /// Abre o cierra una carpeta con un solo clic (igual que la papelera). Al abrirla la
+    /// marca como carpeta activa para `⌘N`; al cerrarla limpia esa selección si era suya.
     fn toggle_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
         if let Screen::Unlocked(u) = &self.screen
             && u.renaming.as_ref().is_some_and(|r| r.folder == id)
         {
             return;
         }
-        if !self.collapsed_folders.remove(&id) {
+        let was_open = !self.collapsed_folders.contains(&id);
+        let now_open = if was_open {
             self.collapsed_folders.insert(id);
-        }
-        cx.notify();
-    }
-
-    /// Selecciona una carpeta (y la despliega), o quita la selección si ya lo estaba.
-    fn select_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
-        if let Screen::Unlocked(u) = &self.screen
-            && u.renaming.as_ref().is_some_and(|r| r.folder == id)
-        {
-            return;
-        }
-        if self.selected_folder == Some(id) {
-            self.selected_folder = None;
+            if self.selected_folder == Some(id) {
+                self.selected_folder = None;
+            }
+            false
         } else {
-            self.selected_folder = Some(id);
             self.collapsed_folders.remove(&id);
-        }
+            self.selected_folder = Some(id);
+            true
+        };
+        self.start_folder_anim(id, was_open, now_open, cx);
         cx.notify();
     }
 
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
-        self.trash_open = !self.trash_open;
+        let was_open = self.trash_open;
+        let now = Instant::now();
+        let current = self.trash_progress(was_open, now);
+        self.trash_open = !was_open;
+        let target = if self.trash_open { 1.0 } else { 0.0 };
+        self.trash_anim = Some(ToggleAnim::new(current, target, now));
+        self.ensure_sidebar_anim_task(cx);
         cx.notify();
+    }
+
+    fn start_folder_anim(
+        &mut self,
+        id: FolderId,
+        was_open: bool,
+        now_open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        let current = self.folder_progress(id, was_open, now);
+        let target = if now_open { 1.0 } else { 0.0 };
+        self.folder_anims
+            .insert(id, ToggleAnim::new(current, target, now));
+        self.ensure_sidebar_anim_task(cx);
+    }
+
+    fn folder_progress(&self, id: FolderId, open: bool, now: Instant) -> f32 {
+        match self.folder_anims.get(&id) {
+            Some(anim) => anim.progress(now),
+            None if open => 1.0,
+            None => 0.0,
+        }
+    }
+
+    fn trash_progress(&self, open: bool, now: Instant) -> f32 {
+        match self.trash_anim {
+            Some(anim) => anim.progress(now),
+            None if open => 1.0,
+            None => 0.0,
+        }
+    }
+
+    fn ensure_sidebar_anim_task(&mut self, cx: &mut Context<Self>) {
+        if self._sidebar_anim.is_some() {
+            return;
+        }
+        self._sidebar_anim = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FOLDER_ANIM_TICK).await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        let now = Instant::now();
+                        this.folder_anims.retain(|_, a| !a.finished(now));
+                        if this.trash_anim.is_some_and(|a| a.finished(now)) {
+                            this.trash_anim = None;
+                        }
+                        cx.notify();
+                        if this.folder_anims.is_empty() && this.trash_anim.is_none() {
+                            this._sidebar_anim = None;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Crea una carpeta y deja su nombre listo para escribir.
@@ -270,6 +382,7 @@ impl NotesApp {
         };
         if self.change_vault(done, |v| v.delete_folder(id), cx) {
             self.collapsed_folders.remove(&id);
+            self.folder_anims.remove(&id);
             if self.selected_folder == Some(id) {
                 self.selected_folder = None;
             }
@@ -384,34 +497,128 @@ impl NotesApp {
     /// Carpetas (desplegables) con sus notas, luego las notas sueltas y al final la
     /// papelera.
     pub(super) fn render_tree(&self, u: &Unlocked, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = Instant::now();
         let mut rows = Vec::new();
-        let mut ix = 0;
         for (fix, folder) in sorted_folders(&u.vault).into_iter().enumerate() {
             let id = folder.id();
             let notes = sorted_notes(&u.vault, |n| !n.in_trash() && n.folder() == Some(id));
             let open = !self.collapsed_folders.contains(&id);
-            rows.push(self.render_folder_row(u, folder, fix, notes.len(), open, cx));
-            if open {
-                for note in notes {
-                    rows.push(self.render_note_row(u, note, ix, true, cx));
-                    ix += 1;
-                }
+            let progress = self.folder_progress(id, open, now);
+            rows.push(self.render_folder_row(u, folder, fix, notes.len(), open, progress, cx));
+            if open || progress > 0.0 {
+                let count = notes.len();
+                let children: Vec<AnyElement> = notes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(nix, note)| {
+                        self.render_note_row(
+                            u,
+                            note,
+                            ElementId::from(("folder-note", fix * 100_000 + nix)),
+                            true,
+                            cx,
+                        )
+                    })
+                    .collect();
+                rows.push(self.render_collapsible_group(
+                    children,
+                    count,
+                    progress,
+                    "Sin notas",
+                    Some(DropTarget::Folder(id)),
+                    cx,
+                ));
             }
         }
-        for note in sorted_notes(&u.vault, |n| !n.in_trash() && n.folder().is_none()) {
-            rows.push(self.render_note_row(u, note, ix, false, cx));
-            ix += 1;
+        for (nix, note) in sorted_notes(&u.vault, |n| !n.in_trash() && n.folder().is_none())
+            .into_iter()
+            .enumerate()
+        {
+            rows.push(self.render_note_row(
+                u,
+                note,
+                ElementId::from(("loose-note", nix)),
+                false,
+                cx,
+            ));
         }
         let mut trashed = sorted_notes(&u.vault, |n| n.in_trash());
         trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
-        rows.push(self.render_trash_row(trashed.len(), cx));
-        if self.trash_open {
-            for note in trashed {
-                rows.push(self.render_note_row(u, note, ix, true, cx));
-                ix += 1;
-            }
+        let trash_progress = self.trash_progress(self.trash_open, now);
+        rows.push(self.render_trash_row(trashed.len(), trash_progress, cx));
+        if self.trash_open || trash_progress > 0.0 {
+            let count = trashed.len();
+            let children: Vec<AnyElement> = trashed
+                .into_iter()
+                .enumerate()
+                .map(|(nix, note)| {
+                    self.render_note_row(u, note, ElementId::from(("trash-note", nix)), true, cx)
+                })
+                .collect();
+            rows.push(self.render_collapsible_group(
+                children,
+                count,
+                trash_progress,
+                "Papelera vacía",
+                Some(DropTarget::Trash),
+                cx,
+            ));
         }
         rows
+    }
+
+    /// Contenedor animado con línea guía vertical para las notas dentro de una carpeta o
+    /// de la papelera. En reposo (`progress >= 1.0`) deja la altura en automático.
+    fn render_collapsible_group(
+        &self,
+        children: Vec<AnyElement>,
+        count: usize,
+        progress: f32,
+        empty_label: &'static str,
+        drop_target: Option<DropTarget>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let full_h = folder_body_height(count);
+        let p = progress.clamp(0.0, 1.0);
+        let inner = div()
+            .v_flex()
+            .gap(px(NOTE_ROW_GAP))
+            .ml(px(15.))
+            .pl(px(10.))
+            .border_l_1()
+            .border_color(theme.border.opacity(0.85))
+            .when(count == 0, |d| {
+                d.child(
+                    div()
+                        .h(px(EMPTY_ROW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .pl_2()
+                        .rounded_md()
+                        .text_xs()
+                        .italic()
+                        .text_color(theme.muted_foreground.opacity(0.8))
+                        .when_some(drop_target, |d, target| {
+                            let accent = theme.sidebar_accent.opacity(0.55);
+                            d.drag_over::<DraggedNote>(move |s, _, _, _| s.bg(accent))
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DraggedNote, window, cx| {
+                                        this.drop_note(dragged.id, target, window, cx)
+                                    },
+                                ))
+                        })
+                        .child(empty_label),
+                )
+            })
+            .children(children);
+
+        div()
+            .when(p < 1.0, |d| {
+                d.h(px(full_h * p)).overflow_hidden().opacity(p)
+            })
+            .child(inner)
+            .into_any_element()
     }
 
     /// Resultados de buscar en todas las notas: las que coinciden y, aparte, las de la
@@ -538,13 +745,14 @@ impl NotesApp {
         &self,
         u: &Unlocked,
         note: &Note,
-        ix: usize,
-        indent: bool,
+        row_id: ElementId,
+        nested: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = note.id();
         let editor = u.editor.as_ref().filter(|e| e.id == id);
+        let active = editor.is_some();
         // El título en edición puede ir por delante de lo guardado.
         let title = match editor {
             Some(e) => e.doc.read(cx).title(),
@@ -558,6 +766,7 @@ impl NotesApp {
             (title, theme.sidebar_foreground)
         };
         let accent = theme.sidebar_accent;
+        let hover_bg = if active { accent } else { accent.opacity(0.55) };
         let place = if note.in_trash() {
             DropTarget::Trash
         } else {
@@ -567,18 +776,19 @@ impl NotesApp {
             }
         };
         div()
-            .id(("note", ix))
+            .id(row_id)
             .v_flex()
-            .py_1p5()
+            .justify_center()
+            .h(px(NOTE_ROW_HEIGHT))
             .pr_3()
-            .when(indent, |d| d.pl(px(38.)))
-            .when(!indent, |d| d.pl_3())
+            .when(nested, |d| d.pl_2p5())
+            .when(!nested, |d| d.pl_3())
             .rounded_md()
             .text_sm()
             .text_color(color)
             .min_w_0()
-            .when(editor.is_some(), |d| d.bg(theme.sidebar_accent))
-            .hover(|s| s.bg(theme.sidebar_accent))
+            .when(active, |d| d.bg(accent))
+            .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected_folder = None;
@@ -624,6 +834,7 @@ impl NotesApp {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_folder_row(
         &self,
         u: &Unlocked,
@@ -631,6 +842,7 @@ impl NotesApp {
         fix: usize,
         count: usize,
         open: bool,
+        progress: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -638,7 +850,7 @@ impl NotesApp {
         let id = folder.id();
         let group: SharedString = format!("folder-{fix}").into();
         let renaming = u.renaming.as_ref().filter(|r| r.folder == id);
-        let selected = self.selected_folder == Some(id);
+        let selected = self.selected_folder == Some(id) && open;
         let name = match renaming {
             Some(r) => div()
                 .flex_1()
@@ -648,6 +860,7 @@ impl NotesApp {
                 .flex_1()
                 .min_w_0()
                 .truncate()
+                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                 .child(folder.name().to_string())
                 .into_any_element(),
         };
@@ -682,6 +895,12 @@ impl NotesApp {
         });
 
         let accent = theme.sidebar_accent;
+        let hover_bg = if selected {
+            accent
+        } else {
+            accent.opacity(0.55)
+        };
+        let angle = radians(progress.clamp(0.0, 1.0) * FRAC_PI_2);
         div()
             .id(("folder", fix))
             .group(group.clone())
@@ -694,10 +913,10 @@ impl NotesApp {
             .rounded_md()
             .text_sm()
             .text_color(theme.sidebar_foreground)
-            .hover(|s| s.bg(theme.sidebar_accent))
+            .when(selected, |d| d.bg(accent))
+            .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
-            .when(selected, |d| d.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_folder(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(id, cx)))
             .drag_over::<DraggedNote>(move |s, _, _, _| s.bg(accent))
             .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
                 this.drop_note(dragged.id, DropTarget::Folder(id), window, cx)
@@ -710,23 +929,22 @@ impl NotesApp {
                 }))
             })
             .child(
-                // La flecha solo pliega y despliega; no cambia la selección.
                 div()
-                    .id(("folder-chevron", fix))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(id, cx)))
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .small()
-                        .text_color(theme.muted_foreground),
+                        Icon::new(IconName::ChevronRight)
+                            .small()
+                            .rotate(angle)
+                            .text_color(theme.muted_foreground),
                     ),
             )
             .child(
-                Icon::new(if selected {
+                Icon::new(if open {
                     IconName::FolderOpen
                 } else {
                     IconName::Folder
@@ -752,16 +970,18 @@ impl NotesApp {
                     // así se puede pulsar también con el teclado o VoiceOver. Su clic no
                     // pliega la carpeta.
                     div()
+                        .id(("folder-menu-wrap", fix))
                         .opacity(0.)
                         .group_hover(group, |s| s.opacity(1.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(menu),
                 )
             })
             .into_any_element()
     }
 
-    fn render_trash_row(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_trash_row(&self, count: usize, progress: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let danger = theme.danger;
         let this = cx.entity().downgrade();
@@ -779,6 +999,8 @@ impl NotesApp {
                 )
             });
         let accent = theme.sidebar_accent;
+        let hover_bg = accent.opacity(0.55);
+        let angle = radians(progress.clamp(0.0, 1.0) * FRAC_PI_2);
         div()
             .id("trash-row")
             .group("trash-row")
@@ -796,17 +1018,23 @@ impl NotesApp {
             .rounded_md()
             .text_sm()
             .text_color(theme.sidebar_foreground)
-            .hover(|s| s.bg(theme.sidebar_accent))
+            .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_trash(cx)))
             .child(
-                Icon::new(if self.trash_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .small()
-                .text_color(theme.muted_foreground),
+                div()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .small()
+                            .rotate(angle)
+                            .text_color(theme.muted_foreground),
+                    ),
             )
             .child(
                 Icon::new(IconName::Trash)
@@ -824,13 +1052,24 @@ impl NotesApp {
                 )
                 .child(
                     div()
+                        .id("trash-menu-wrap")
                         .opacity(0.)
                         .group_hover("trash-row", |s| s.opacity(1.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(menu),
                 )
             })
             .into_any_element()
+    }
+}
+
+fn folder_body_height(note_count: usize) -> f32 {
+    if note_count == 0 {
+        EMPTY_ROW_HEIGHT
+    } else {
+        let n = note_count as f32;
+        n * NOTE_ROW_HEIGHT + (n - 1.0) * NOTE_ROW_GAP
     }
 }
 
@@ -891,4 +1130,43 @@ pub(super) fn first_note(vault: &Vault) -> Option<NoteId> {
     sorted_notes(vault, |n| !n.in_trash())
         .first()
         .map(|n| n.id())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{
+        EMPTY_ROW_HEIGHT, FOLDER_ANIM_DURATION, NOTE_ROW_GAP, NOTE_ROW_HEIGHT, ToggleAnim,
+        folder_body_height,
+    };
+
+    #[test]
+    fn toggle_anim_eases_out_and_reverses_without_jumping() {
+        let t0 = Instant::now();
+        let opening = ToggleAnim::new(0.0, 1.0, t0);
+        assert_eq!(opening.progress(t0), 0.0);
+        assert!(!opening.finished(t0));
+
+        let mid_t = t0 + FOLDER_ANIM_DURATION / 2;
+        let mid = opening.progress(mid_t);
+        // Ease-out cúbica a mitad de tiempo: 1 - 0.5^3 = 0.875.
+        assert!((mid - 0.875).abs() < 1e-4);
+
+        // Invertir a mitad de camino arranca desde `mid` y llega a `0.0`.
+        let closing = ToggleAnim::new(mid, 0.0, mid_t);
+        assert!((closing.progress(mid_t) - mid).abs() < 1e-4);
+        assert_eq!(closing.progress(mid_t + FOLDER_ANIM_DURATION), 0.0);
+        assert!(closing.finished(mid_t + FOLDER_ANIM_DURATION + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn folder_body_height_matches_empty_and_multiple_notes() {
+        assert_eq!(folder_body_height(0), EMPTY_ROW_HEIGHT);
+        assert_eq!(folder_body_height(1), NOTE_ROW_HEIGHT);
+        assert_eq!(
+            folder_body_height(3),
+            3.0 * NOTE_ROW_HEIGHT + 2.0 * NOTE_ROW_GAP
+        );
+    }
 }
