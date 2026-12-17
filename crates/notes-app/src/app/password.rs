@@ -53,6 +53,7 @@ impl NotesApp {
         ];
         current.update(cx, |s, cx| s.focus(window, cx));
 
+        self.about = None;
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };

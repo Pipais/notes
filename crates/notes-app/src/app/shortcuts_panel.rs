@@ -29,12 +29,18 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let plain =
+            !(k.modifiers.platform || k.modifiers.control || k.modifiers.alt || k.modifiers.shift);
+        // Esc vuelve atrás en «Acerca de notes», también en la pantalla de bloqueo.
+        if plain && k.key == "escape" && self.about.is_some() {
+            self.last_activity = Clock::now();
+            self.about_back(window, cx);
+            return true;
+        }
         let Screen::Unlocked(u) = &mut self.screen else {
             return false;
         };
         self.last_activity = Clock::now();
-        let plain =
-            !(k.modifiers.platform || k.modifiers.control || k.modifiers.alt || k.modifiers.shift);
         if let Some(panel) = &mut u.shortcuts_panel {
             if let Some(command) = panel.recording {
                 panel.message = None;
@@ -104,7 +110,8 @@ impl NotesApp {
             return false;
         };
         // Con un formulario o un panel abierto, solo lo que no cambia de nota.
-        let busy = u.password_form.is_some()
+        let busy = self.about.is_some()
+            || u.password_form.is_some()
             || u.shortcuts_panel.is_some()
             || u.vault_panel.is_some()
             || u.import_panel.is_some()
@@ -131,6 +138,7 @@ impl NotesApp {
             return;
         }
         self.flush(cx);
+        self.about = None;
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };

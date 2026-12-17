@@ -52,7 +52,8 @@ impl NotesApp {
         let Screen::Unlocked(u) = &self.screen else {
             return false;
         };
-        let busy = u.password_form.is_some()
+        let busy = self.about.is_some()
+            || u.password_form.is_some()
             || u.shortcuts_panel.is_some()
             || u.vault_panel.is_some()
             || u.import_panel.is_some()
@@ -324,6 +325,7 @@ impl NotesApp {
     }
 
     fn open_viewer(&mut self, note: NoteId, id: AttachmentId, cx: &mut Context<Self>) {
+        self.about = None;
         if let Screen::Unlocked(u) = &mut self.screen {
             u.password_form = None;
             u.shortcuts_panel = None;

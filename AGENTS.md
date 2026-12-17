@@ -48,6 +48,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        de control Debian (`control.in`), plantilla de licencias para
                        `copyright` (`licencias-terceros.hbs`) y página de manual
                        (`notes.1`).
+  src/about.rs         «Acerca de notes»: versión, licencia MIT incrustada y avisos de
+                       terceros leídos del paquete instalado (`notes.app/Contents/Resources`
+                       o `/usr/share/doc/notes/copyright`), cortados a 90 columnas.
   src/accessibility.rs La app se crea sin accesibilidad: otros programas no leen las
                        notas (ni en macOS ni por AT-SPI2 en Linux).
   src/app/             Interfaz principal dividida por áreas:
@@ -65,6 +68,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
     share.rs             Panel para compartir una nota como baúl cifrado o Markdown.
     import_panel.rs      Importar notas desde archivos/carpetas y resumen.
     shortcuts_panel.rs   Atajos de teclado globales y panel de configuración.
+    about_panel.rs       Panel «Acerca de notes» (Ajustes y menú de macOS, también con el
+                         baúl bloqueado); las licencias se pintan con `uniform_list`.
   src/attachments.rs   Adjuntos en la interfaz: leer archivos, clasificar/pegar imágenes
                        del portapapeles, nombres sin colisiones, tamaños y guardar una
                        copia sin cifrar.
