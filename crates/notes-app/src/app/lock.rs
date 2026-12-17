@@ -1,6 +1,7 @@
 //! Pantalla de bloqueo: abrir, crear, recuperar desde `.bak` y elegir baúl.
 
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -13,6 +14,7 @@ use notes_core::{Error as VaultError, Recovery, Vault, Zeroizing};
 
 use crate::glass::WindowGlass;
 use crate::password_strength::Strength;
+use crate::spellcheck::IgnoredWords;
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
 use crate::vaults;
@@ -297,6 +299,7 @@ impl NotesApp {
                     renaming: None,
                     filter,
                     _filter_subs: filter_subs,
+                    ignored_words: Arc::new(IgnoredWords::new()),
                 }));
                 if let Some(id) = first {
                     self.open_note(id, window, cx);

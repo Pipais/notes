@@ -36,6 +36,7 @@ icon_assets!(
         RefreshCw,
         Share2,
         Sparkles,
+        SpellCheck,
         SquareCode,
         SquarePen,
         Strikethrough,
