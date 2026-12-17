@@ -419,24 +419,34 @@ impl NotesApp {
     }
 
     /// Abre una nota; si se está buscando en todas, busca también dentro de ella para
-    /// resaltar dónde aparece (la primera palabra buscada).
+    /// resaltar dónde aparece (la primera palabra que aparezca en el título o el texto; si
+    /// solo coincidió un adjunto, no abre una búsqueda vacía dentro de la nota).
     fn open_result(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_note(id, window, cx);
         let Screen::Unlocked(u) = &self.screen else {
             return;
         };
         let text = u.filter.read(cx).value();
-        let Some(word) = text.split_whitespace().next().map(str::to_string) else {
+        if text.trim().is_empty() {
             return;
-        };
+        }
         let filter = u.filter.clone();
-        self.open_search(window, cx);
-        if let Screen::Unlocked(u) = &self.screen
-            && let Some(search) = &u.search
-        {
-            let input = search.input.clone();
-            input.update(cx, |s, cx| s.set_value(word, window, cx));
-            self.run_search(cx);
+        let word = u.vault.get(id).and_then(|note| {
+            text.split_whitespace()
+                .find(|w| Query::new(w).is_some_and(|q| q.matches(note.title(), note.body(), [])))
+                .map(str::to_string)
+        });
+        if let Some(word) = word {
+            self.open_search(window, cx);
+            if let Screen::Unlocked(u) = &self.screen
+                && let Some(search) = &u.search
+            {
+                let input = search.input.clone();
+                input.update(cx, |s, cx| s.set_value(word, window, cx));
+                self.run_search(cx);
+            }
+        } else {
+            self.close_search(window, cx);
         }
         // El foco vuelve a la búsqueda general, para seguir escribiendo o pasar de nota.
         filter.update(cx, |s, cx| s.focus(window, cx));
@@ -676,23 +686,12 @@ impl NotesApp {
                 .and_then(|f| u.vault.folder(f))
                 .map(|f| f.name().to_string())
         };
-        let snippet = query.snippet(note.body()).map(
-            |Snippet {
-                 before,
-                 matched,
-                 after,
-             }| {
-                let start = before.len();
-                let end = start + matched.len();
-                let highlight = HighlightStyle {
-                    color: Some(theme.foreground),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                };
-                StyledText::new(format!("{before}{matched}{after}"))
-                    .with_highlights((start < end).then_some((start..end, highlight)))
-            },
-        );
+        let snippet = query
+            .snippet(note.body())
+            .map(|s| styled_snippet(s, &theme));
+        let attachment = query
+            .matching_attachment(note.attachments().iter().map(|a| a.name()))
+            .map(|s| styled_snippet(s, &theme));
         div()
             .id(("result", ix))
             .v_flex()
@@ -737,6 +736,21 @@ impl NotesApp {
                     .text_color(theme.muted_foreground)
                     .line_clamp(2)
                     .child(text)
+            }))
+            .children(attachment.map(|text| {
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(Icon::new(IconName::Paperclip).xsmall()),
+                    )
+                    .child(div().min_w_0().truncate().child(text))
             }))
             .into_any_element()
     }
@@ -1108,10 +1122,35 @@ pub(super) fn filter_query(u: &Unlocked, cx: &App) -> Option<Query> {
     Query::new(&u.filter.read(cx).value())
 }
 
+fn styled_snippet(
+    Snippet {
+        before,
+        matched,
+        after,
+    }: Snippet,
+    theme: &Theme,
+) -> StyledText {
+    let start = before.len();
+    let end = start + matched.len();
+    let highlight = HighlightStyle {
+        color: Some(theme.foreground),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    StyledText::new(format!("{before}{matched}{after}"))
+        .with_highlights((start < end).then_some((start..end, highlight)))
+}
+
 /// Notas que coinciden con la búsqueda: las normales (de más reciente a más antigua) y,
 /// aparte, las de la papelera (la última eliminada primero).
 pub(super) fn search_notes<'a>(u: &'a Unlocked, query: &Query) -> (Vec<&'a Note>, Vec<&'a Note>) {
-    let hit = |n: &Note| query.matches(n.title(), n.body());
+    let hit = |n: &Note| {
+        query.matches(
+            n.title(),
+            n.body(),
+            n.attachments().iter().map(|a| a.name()),
+        )
+    };
     let found = sorted_notes(&u.vault, |n| !n.in_trash() && hit(n));
     let mut trashed = sorted_notes(&u.vault, |n| n.in_trash() && hit(n));
     trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));

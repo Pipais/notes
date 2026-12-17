@@ -1,6 +1,6 @@
 //! Pantalla de bloqueo: abrir, crear, recuperar desde `.bak` y elegir baúl.
 
-use std::path::Path as FsPath;
+use std::path::{Path as FsPath, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
@@ -19,7 +19,8 @@ use crate::vaults;
 
 use super::sidebar::first_note;
 use super::{
-    MIN_PASSWORD_CHARS, NotesApp, Screen, TRASH_MAX_AGE, Unlocked, password_input, strength_meter,
+    MIN_PASSWORD_CHARS, NotesApp, PendingVaultOpen, Screen, TRASH_MAX_AGE, Unlocked,
+    password_input, sanitize_display, strength_meter,
 };
 
 pub(super) struct Locked {
@@ -236,6 +237,12 @@ impl NotesApp {
                 // Se recuerda para la próxima vez; si no se puede, no pasa nada.
                 let _ = self.vaults.remember(&name);
                 self.current = name;
+                if matches!(
+                    &self.pending_vault_open,
+                    Some(PendingVaultOpen::Existing(n)) if n.to_lowercase() == self.current.to_lowercase()
+                ) {
+                    self.pending_vault_open = None;
+                }
                 // Con el baúl abierto, solo vale el teclado y el ratón reales.
                 synthetic_input::set_vault_open(true);
                 // Lo que lleva más de 30 días en la papelera se borra del todo.
@@ -394,8 +401,77 @@ impl NotesApp {
     /// Elige otro baúl en la pantalla de bloqueo.
     fn select_vault(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.screen, Screen::Locked(l) if !l.busy) {
+            self.pending_vault_open = None;
             self.current = name;
             self.show_lock_screen(false, window, cx);
+        }
+    }
+
+    /// Atiende un archivo `.vault` abierto desde el sistema (p. ej. doble clic en el Finder).
+    /// Nunca importa ni bloquea un baúl abierto en silencio: si ya está en la carpeta de la
+    /// app y está bloqueada, lo selecciona; si es externo, pide confirmación antes de copiarlo.
+    pub(super) fn open_external_vault(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.screen, Screen::Closing) || !path.is_file() {
+            return;
+        }
+        cx.activate(true);
+        window.activate_window();
+        if let Some(name) = self.vaults.existing_name_for(&path) {
+            match &mut self.screen {
+                Screen::Unlocked(u) if self.current.to_lowercase() == name.to_lowercase() => {
+                    self.pending_vault_open = None;
+                    u.status = format!("«{name}» ya está abierto").into();
+                }
+                Screen::Unlocked(_) => {
+                    self.pending_vault_open = Some(PendingVaultOpen::Existing(name));
+                }
+                Screen::Locked(l) if !l.busy => {
+                    if self.current != name || l.creating {
+                        self.select_vault(name, window, cx);
+                        return;
+                    }
+                    self.pending_vault_open = None;
+                }
+                Screen::Locked(_) => {
+                    self.pending_vault_open = Some(PendingVaultOpen::Existing(name));
+                }
+                Screen::Closing => return,
+            }
+        } else {
+            self.pending_vault_open = Some(PendingVaultOpen::External(path));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_pending_vault_open(&mut self, cx: &mut Context<Self>) {
+        self.pending_vault_open = None;
+        cx.notify();
+    }
+
+    pub(super) fn lock_for_pending_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password_change_running() || !matches!(self.screen, Screen::Unlocked(_)) {
+            return;
+        }
+        self.lock(window, cx);
+        if let Some(PendingVaultOpen::Existing(name)) = &self.pending_vault_open {
+            let name = name.clone();
+            self.select_vault(name, window, cx);
+        }
+    }
+
+    fn apply_pending_vault_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(&self.screen, Screen::Locked(l) if !l.busy) {
+            return;
+        }
+        match self.pending_vault_open.take() {
+            Some(PendingVaultOpen::External(path)) => self.finish_import(&path, window, cx),
+            Some(PendingVaultOpen::Existing(name)) => self.select_vault(name, window, cx),
+            None => {}
         }
     }
     /// Añade a los baúles una copia elegida por el usuario y la deja elegida para abrir.
@@ -424,6 +500,7 @@ impl NotesApp {
         if !matches!(&self.screen, Screen::Locked(l) if !l.busy) {
             return;
         }
+        self.pending_vault_open = None;
         match self.vaults.import(src) {
             Ok(name) => {
                 self.current = name.clone();
@@ -482,6 +559,10 @@ impl NotesApp {
                     .text_color(theme.muted_foreground)
                     .child(heading),
             );
+
+        if let Some(prompt) = self.render_pending_vault_prompt(locked, cx) {
+            card = card.child(prompt);
+        }
 
         if locked.creating {
             card = card.child(Input::new(&locked.name)).child(
@@ -641,6 +722,81 @@ impl NotesApp {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Confirmación cuando el Finder pide abrir un `.vault` externo (o uno existente que
+    /// llegó mientras se desbloqueaba otro).
+    fn render_pending_vault_prompt(
+        &self,
+        locked: &Locked,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pending = self.pending_vault_open.as_ref()?;
+        let theme = cx.theme().clone();
+        let label = pending.label();
+        let (message, detail, action_label) = match pending {
+            PendingVaultOpen::External(path) => (
+                format!(
+                    "¿Añadir una copia cifrada de «{label}» a tus baúles? \
+                     El archivo original no se toca."
+                ),
+                Some(sanitize_display(&path.display().to_string())),
+                "Añadir copia",
+            ),
+            PendingVaultOpen::Existing(_) => (
+                format!("Se ha pedido abrir el baúl «{label}»."),
+                None,
+                "Seleccionar",
+            ),
+        };
+        Some(
+            div()
+                .v_flex()
+                .gap_2()
+                .min_w_0()
+                .overflow_hidden()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .text_xs()
+                .child(div().text_color(theme.foreground).child(message))
+                .children(detail.map(|path| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(path)
+                }))
+                .child(
+                    div()
+                        .h_flex()
+                        .gap_1p5()
+                        .justify_end()
+                        .child(
+                            Button::new("cancel-pending-vault")
+                                .ghost()
+                                .xsmall()
+                                .label("Cancelar")
+                                .disabled(locked.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_pending_vault_open(cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-pending-vault")
+                                .primary()
+                                .xsmall()
+                                .label(action_label)
+                                .disabled(locked.busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.apply_pending_vault_open(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Desplegable para elegir el baúl, con la opción de crear uno nuevo.

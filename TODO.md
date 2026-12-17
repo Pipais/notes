@@ -7,12 +7,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 
 ## Uso diario
 
-- **Buscar también en los nombres de los adjuntos.** Hoy `note_search.rs` solo busca en el
-  título y el cuerpo; incluir los nombres de archivo de los adjuntos (sigue ocurriendo
-  todo en memoria, sin índice en el disco).
-- **Abrir archivos `.vault` con doble clic en el Finder.** Registrar
-  `CFBundleDocumentTypes` en `crates/notes-app/macos/Info.plist` para abrir o importar
-  copias cifradas y notas compartidas directamente desde el Finder.
 - **Mostrar la versión instalada y las licencias dentro de la app.** Enseñar la versión
   (`CARGO_PKG_VERSION`) y el acceso a los avisos de licencia (p. ej. en el pie de Ajustes
   o en un panel «Acerca de notes»).

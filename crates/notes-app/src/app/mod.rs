@@ -97,6 +97,10 @@ pub struct NotesApp {
     available_update: Option<Version>,
     /// Si hay una consulta a GitHub en curso.
     checking_updates: bool,
+    /// Archivo `.vault` recibido desde el sistema (p. ej. doble clic en el Finder), a la
+    /// espera de confirmar o bloquear el baúl abierto.
+    pending_vault_open: Option<PendingVaultOpen>,
+    _open_vaults: Task<()>,
     _auto_lock: Task<()>,
     _system_lock: Task<()>,
     _update_poll: Task<()>,
@@ -111,6 +115,28 @@ pub struct NotesApp {
     copied: Option<Copied>,
     _clipboard_clear: Option<Task<()>>,
     _on_app_quit: Subscription,
+}
+
+/// Petición pendiente de abrir un archivo `.vault` desde el Finder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingVaultOpen {
+    /// Ya está dentro de la carpeta de baúles: se selecciona sin duplicarlo.
+    Existing(String),
+    /// Archivo externo: requiere confirmación explícita antes de copiarlo (cifrado).
+    External(PathBuf),
+}
+
+impl PendingVaultOpen {
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Existing(name) => sanitize_display(name),
+            Self::External(path) => path
+                .file_name()
+                .map(|n| sanitize_display(&n.to_string_lossy()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "baul.vault".into()),
+        }
+    }
 }
 
 enum Screen {
@@ -152,6 +178,7 @@ impl NotesApp {
     pub fn new(
         vaults: VaultDir,
         hardening: Hardening,
+        open_vaults_rx: async_channel::Receiver<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -285,6 +312,18 @@ impl NotesApp {
             this.update_secure_input(window, cx)
         });
 
+        // Archivos `.vault` abiertos desde el sistema (doble clic en el Finder).
+        let open_vaults = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(path) = open_vaults_rx.recv().await {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.open_external_vault(path, window, cx)
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
         let current = vaults.initial();
         let current_path = vaults.path(&current);
         let creating = !current_path.exists();
@@ -316,6 +355,8 @@ impl NotesApp {
             updates,
             available_update,
             checking_updates: false,
+            pending_vault_open: None,
+            _open_vaults: open_vaults,
             _auto_lock: auto_lock,
             _system_lock: system_lock,
             _update_poll: update_poll,
@@ -340,6 +381,7 @@ impl NotesApp {
         self.clear_clipboard();
         let _ = self.secure_input.set(false);
         synthetic_input::set_vault_open(false);
+        self.pending_vault_open = None;
         self.screen = Screen::Closing;
     }
     fn set_appearance(
@@ -689,6 +731,80 @@ impl NotesApp {
         )
     }
 
+    /// Franja discreta cuando el Finder pide abrir un `.vault` mientras hay otro abierto.
+    fn render_pending_vault_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pending = self.pending_vault_open.as_ref()?;
+        let theme = cx.theme().clone();
+        let label = pending.label();
+        let (text, action) = match pending {
+            PendingVaultOpen::Existing(_) => (
+                format!("Se ha pedido abrir «{label}». Bloquea el baúl actual para cambiar."),
+                "Bloquear y cambiar",
+            ),
+            PendingVaultOpen::External(_) => (
+                format!(
+                    "Se ha pedido abrir «{label}». Bloquea el baúl actual para añadir una copia."
+                ),
+                "Bloquear y revisar",
+            ),
+        };
+        let busy = self.password_change_running();
+        Some(
+            div()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_4()
+                .py_1p5()
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(theme.border)
+                .text_xs()
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div().flex_none().child(
+                                Icon::new(IconName::FolderOpen)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            ),
+                        )
+                        .child(div().min_w_0().truncate().child(text)),
+                )
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("lock-for-pending-vault")
+                                .tab_stop(false)
+                                .ghost()
+                                .xsmall()
+                                .disabled(busy)
+                                .label(action)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.lock_for_pending_vault(window, cx)
+                                })),
+                        )
+                        .child(
+                            icon_button("dismiss-pending-vault", IconName::Close, "Cancelar")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dismiss_pending_vault_open(cx)
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_unlocked(&self, u: &Unlocked, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let glass = self.app_theme.is_glass();
@@ -969,6 +1085,7 @@ impl NotesApp {
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_search(window, cx)))
             .children(self.render_warnings(&theme))
             .children(self.render_update_banner(cx))
+            .children(self.render_pending_vault_banner(cx))
             .child(toolbar)
             .child(div().flex_1().min_h_0().v_flex().child(content));
 
@@ -1337,6 +1454,20 @@ fn auto_lock_items(
         );
     }
     menu
+}
+
+/// Sustituye caracteres de control (saltos de línea, marcas invisibles…) por espacios al
+/// enseñar nombres de archivo externos en la interfaz.
+pub(super) fn sanitize_display(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {

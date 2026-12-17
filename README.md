@@ -159,14 +159,16 @@ Debian 13: [docs/debian.md](docs/debian.md).
 - Copias de seguridad: Ajustes → Baúl… → Exportar copia… guarda una copia cifrada donde
   quieras (un USB, la nube…), que se abre con la contraseña que tenía el baúl al
   exportarla. Para recuperarla, o para llevar tus notas a otro equipo: en la pantalla de
-  bloqueo, desplegable de baúles → Abrir una copia…
+  bloqueo, desplegable de baúles → Abrir una copia… (en macOS también puedes hacer doble
+  clic en el archivo `.vault` desde el Finder; la app pide confirmación antes de añadir
+  la copia cifrada).
 - Adjuntar archivos a una nota (⋯ → Adjuntar archivo…, arrastrándolos desde el gestor
   de archivos o pegando una imagen desde el portapapeles con ⌘V / Ctrl+V directamente en
   memoria), de hasta 50 MB cada uno. Se guardan cifrados; las imágenes se ven dentro
   de la app y de los demás se puede guardar una copia (sin cifrar, con aviso).
 - Compartir una nota (⋯ → Compartir…): como baúl cifrado con una contraseña nueva, que
-  quien lo reciba abre en `notes` con "Abrir una copia…", o como Markdown sin cifrar,
-  con aviso.
+  quien lo reciba abre en `notes` con "Abrir una copia…" (o con doble clic en el Finder en
+  macOS), o como Markdown sin cifrar, con aviso.
 - Importar notas de archivos Markdown o de texto (Ajustes → Importar notas…): cada
   archivo es una nota (el título, su primer encabezado `#` o el nombre del archivo) y
   cada carpeta elegida, con sus subcarpetas, una carpeta del baúl. Los originales no se
@@ -178,9 +180,10 @@ Debian 13: [docs/debian.md](docs/debian.md).
 - Cada nota muestra cuándo se cambió ("hace 5 min", "ayer", "3 dic"). Se pueden fijar
   arriba (⋯ → Fijar arriba) y ordenar por última modificación, fecha de creación o
   título (Ajustes → Ordenar notas); el orden se guarda cifrado dentro del baúl.
-- Buscar en todas las notas (⇧⌘F / Ctrl+Mayús+F), sin distinguir mayúsculas ni tildes,
-  también en la papelera; y dentro de la nota abierta (⌘F / Ctrl+F). La búsqueda se hace
-  en memoria, sobre el baúl abierto: no se guarda ningún índice en el disco.
+- Buscar en todas las notas (⇧⌘F / Ctrl+Mayús+F), en título, texto y nombres de adjuntos,
+  sin distinguir mayúsculas ni tildes, también en la papelera; y dentro de la nota abierta
+  (⌘F / Ctrl+F). La búsqueda se hace en memoria, sobre el baúl abierto: no se guarda ningún
+  índice en el disco.
 - Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado (con ⌘ en macOS
   y Ctrl en Linux): buscar en todas (⇧⌘F / Ctrl+Mayús+F), buscar en la nota
   (⌘F / Ctrl+F), nota nueva (⌘N / Ctrl+N), carpeta nueva (⇧⌘N / Ctrl+Mayús+N), nota de

@@ -67,6 +67,17 @@ fn main() {
         }
     };
 
+    // Se registra antes de `app.run` para no perder los archivos `.vault` recibidos al
+    // arrancar la app con doble clic desde el Finder.
+    let (open_tx, open_rx) = async_channel::bounded(16);
+    app.on_open_urls(move |urls| {
+        for url in urls {
+            if let Some(path) = vaults::vault_path_from_url(&url) {
+                let _ = open_tx.try_send(path);
+            }
+        }
+    });
+
     app.run(move |cx| {
         gpui_kit::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -109,7 +120,7 @@ fn main() {
         };
 
         gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| app::NotesApp::new(vaults, hardening, window, cx))
+            cx.new(|cx| app::NotesApp::new(vaults, hardening, open_rx, window, cx))
         })
         .expect("no se pudo abrir la ventana");
         cx.activate(true);
