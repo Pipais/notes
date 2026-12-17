@@ -108,6 +108,7 @@ impl NotesApp {
         if let Some(id) = first {
             self.open_note(id, window, cx);
         }
+        self.about = None;
         if let Screen::Unlocked(u) = &mut self.screen {
             u.import_panel = Some(ImportPanel {
                 imported,

@@ -199,6 +199,9 @@ Debian 13: [docs/debian.md](docs/debian.md).
 - Comprobación opcional de nuevas versiones en Ajustes → Actualizaciones (**apagada por
   defecto**: solo se conecta a GitHub si la activas o pulsas «Comprobar ahora», una vez al
   día, sin enviar datos de tus notas y sin descargar ni instalar nada automáticamente).
+- Ajustes → Acerca de notes… (en macOS también en el menú notes → Acerca de notes): la
+  versión instalada, la licencia de `notes` y los avisos de licencia de las librerías
+  que lleva.
 - Se bloquea a mano, tras un rato sin actividad (5 minutos si no eliges otro tiempo) y
   en cuanto el equipo se suspende o se bloquea la pantalla. Se puede cambiar la
   contraseña.
@@ -237,4 +240,5 @@ nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.
 
 [MIT](LICENSE). Las licencias de las librerías que usa (y de los diccionarios ortográficos
 `es_ES` y `en_US` incrustados) van en `notes.app` (`Contents/Resources/LICENCIAS-TERCEROS.txt`)
-y en el paquete `.deb` (`/usr/share/doc/notes/copyright`).
+y en el paquete `.deb` (`/usr/share/doc/notes/copyright`), y se pueden leer en la propia app
+(Ajustes → Acerca de notes… → Licencias de terceros).

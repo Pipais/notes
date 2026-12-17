@@ -22,7 +22,7 @@ use crate::vaults;
 use super::sidebar::first_note;
 use super::{
     MIN_PASSWORD_CHARS, NotesApp, PendingVaultOpen, Screen, TRASH_MAX_AGE, Unlocked,
-    password_input, sanitize_display, strength_meter,
+    centered_panel, password_input, sanitize_display, strength_meter,
 };
 
 pub(super) struct Locked {
@@ -364,6 +364,7 @@ impl NotesApp {
         self.trash_anim = None;
         self._sidebar_anim = None;
         synthetic_input::set_vault_open(false);
+        self.about = None;
         self.show_lock_screen(false, window, cx);
     }
 
@@ -708,8 +709,21 @@ impl NotesApp {
             })
             .children(self.render_warnings(&theme))
             .children(self.render_update_banner(cx))
-            .child(
-                div()
+            .child(match &self.about {
+                // «Acerca de notes» (menú de macOS) en el sitio de la tarjeta, con los
+                // avisos y el resto de la pantalla de bloqueo intactos.
+                Some(panel) => centered_panel(
+                    "about-locked",
+                    div()
+                        .p_6()
+                        .rounded(if glass { px(16.) } else { px(8.) })
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .when(glass, |d| d.shadow_lg())
+                        .child(self.render_about_card(panel, false, cx)),
+                ),
+                None => div()
                     .v_flex()
                     .flex_1()
                     .min_h_0()
@@ -723,7 +737,7 @@ impl NotesApp {
                             .text_color(theme.muted_foreground)
                             .child(footer),
                     ),
-            )
+            })
             .into_any_element()
     }
 

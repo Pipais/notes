@@ -1,5 +1,6 @@
 //! Vista principal: pantalla de bloqueo y editor de notas.
 
+mod about_panel;
 mod attachments;
 mod editor;
 mod import_panel;
@@ -42,6 +43,7 @@ use crate::system_lock::{self, Clock};
 use crate::updates::{self, CheckOutcome, UpdatePrefs, Version};
 use crate::vaults::VaultDir;
 
+use self::about_panel::AboutPanel;
 use self::editor::{Editor, SearchBar};
 use self::import_panel::ImportPanel;
 use self::lock::Locked;
@@ -101,6 +103,9 @@ pub struct NotesApp {
     available_update: Option<Version>,
     /// Si hay una consulta a GitHub en curso.
     checking_updates: bool,
+    /// Panel «Acerca de notes», abierto desde Ajustes o el menú de la app (ver
+    /// about_panel.rs). Puede estar abierto también en la pantalla de bloqueo.
+    about: Option<AboutPanel>,
     /// Archivo `.vault` recibido desde el sistema (p. ej. doble clic en el Finder), a la
     /// espera de confirmar o bloquear el baúl abierto.
     pending_vault_open: Option<PendingVaultOpen>,
@@ -211,6 +216,22 @@ impl NotesApp {
                 this.update(cx, |this, cx| this.prepare_to_quit(cx));
             }
             true
+        });
+        // `notes → Acerca de notes` en el menú de macOS. Se registra en la app y no en la
+        // vista porque GPUI solo manda las acciones del menú a la ventana activa; y se abre
+        // con `defer` porque la acción puede llegar mientras la ventana está ocupada
+        // repartiéndola, y entonces no se podría actualizar.
+        let this = cx.entity().downgrade();
+        let handle = window.window_handle();
+        App::on_action(cx, move |_: &crate::About, cx| {
+            let this = this.clone();
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.open_about(window, cx)).ok();
+                    })
+                    .ok();
+            });
         });
         let on_app_quit = cx.on_app_quit(|this, cx| {
             this.prepare_to_quit(cx);
@@ -364,6 +385,7 @@ impl NotesApp {
             updates,
             available_update,
             checking_updates: false,
+            about: None,
             pending_vault_open: None,
             _open_vaults: open_vaults,
             _auto_lock: auto_lock,
@@ -986,7 +1008,9 @@ impl NotesApp {
                     ),
             );
 
-        let content = if let Some(form) = &u.password_form {
+        let content = if let Some(panel) = &self.about {
+            self.render_about_panel(panel, cx)
+        } else if let Some(form) = &u.password_form {
             self.render_password_form(form, cx)
         } else if let Some(panel) = &u.shortcuts_panel {
             self.render_shortcuts_panel(panel, cx)
@@ -1001,7 +1025,8 @@ impl NotesApp {
         } else {
             self.render_editor(u, cx)
         };
-        let show_note_menu = u.password_form.is_none()
+        let show_note_menu = self.about.is_none()
+            && u.password_form.is_none()
             && u.shortcuts_panel.is_none()
             && u.vault_panel.is_none()
             && u.import_panel.is_none()
@@ -1177,6 +1202,7 @@ impl NotesApp {
                 let for_sort = this.clone();
                 let for_spell = this.clone();
                 let for_updates = this.clone();
+                let for_about = this.clone();
                 menu.submenu_with_icon(
                     Some(Icon::new(appearance_icon)),
                     "Apariencia",
@@ -1347,6 +1373,15 @@ impl NotesApp {
                         }
                         sub
                     },
+                )
+                .item(
+                    PopupMenuItem::new("Acerca de notes…")
+                        .icon(Icon::new(IconName::Info))
+                        .on_click(move |_, window, cx| {
+                            for_about
+                                .update(cx, |this, cx| this.open_about(window, cx))
+                                .ok();
+                        }),
                 )
             })
             .into_any_element()

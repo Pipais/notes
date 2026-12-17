@@ -44,6 +44,7 @@ impl NotesApp {
             return;
         }
         self.flush(cx);
+        self.about = None;
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };

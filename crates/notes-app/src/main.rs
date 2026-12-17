@@ -1,5 +1,6 @@
 //! `notes`: notas cifradas que ni un agente de IA con acceso a tu máquina puede leer.
 
+mod about;
 mod accessibility;
 mod app;
 mod appearance;
@@ -28,7 +29,7 @@ mod vaults;
 
 use gpui_kit::*;
 
-gpui_kit::actions!(notes, [Quit]);
+gpui_kit::actions!(notes, [Quit, About]);
 
 /// Identificador de aplicación para escritorios Linux (`.desktop` e icono en Wayland/X11).
 const APP_ID: &str = "io.github.pipais.notes";
@@ -87,7 +88,11 @@ fn main() {
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
             cx.set_menus(vec![Menu {
                 name: "notes".into(),
-                items: vec![MenuItem::action("Salir de notes", Quit)],
+                items: vec![
+                    MenuItem::action("Acerca de notes", About),
+                    MenuItem::separator(),
+                    MenuItem::action("Salir de notes", Quit),
+                ],
                 disabled: false,
             }]);
         }

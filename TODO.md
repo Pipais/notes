@@ -5,12 +5,6 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **Las plataformas activas son macOS y Debian 13 (Trixie).** Lo pendiente de Windows y
 del resto de distribuciones Linux queda al final, en "Más adelante".
 
-## Uso diario
-
-- **Mostrar la versión instalada y las licencias dentro de la app.** Enseñar la versión
-  (`CARGO_PKG_VERSION`) y el acceso a los avisos de licencia (p. ej. en el pie de Ajustes
-  o en un panel «Acerca de notes»).
-
 ## A largo plazo
 
 - **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae
