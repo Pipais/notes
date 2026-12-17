@@ -24,6 +24,7 @@ Contenido:
 - [15. Límites específicos de Linux (Debian 13)](#15-límites-específicos-de-linux-debian-13)
 - [16. Comprobación de actualizaciones (apagada por defecto)](#16-comprobación-de-actualizaciones-apagada-por-defecto)
 - [17. Enlaces seguros en el editor y sin imágenes remotas](#17-enlaces-seguros-en-el-editor-y-sin-imágenes-remotas)
+- [18. Abrir archivos `.vault` desde el Finder](#18-abrir-archivos-vault-desde-el-finder)
 - [Excepciones para desarrollo](#excepciones-para-desarrollo)
 - [Criptografía](#criptografía)
 
@@ -336,6 +337,9 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
     en el disco (así evitas guardar capturas en claro solo para adjuntarlas). Nunca se
     escribe un adjunto en claro en el disco salvo que pidas "Guardar una copia sin
     cifrar…".
+  - La búsqueda global incluye también los nombres de archivo de los adjuntos, siempre en
+    memoria sobre los metadatos ya descifrados del baúl abierto (sin índice en el disco ni
+    lectura/descifrado del contenido de los adjuntos).
   - Las copias del baúl y las notas compartidas llevan sus adjuntos dentro del mismo
     archivo; al abrirlas se vuelven a separar en su carpeta.
 - **Coste:** hasta 50 MB por adjunto (se cifra y descifra entero en memoria). Las
@@ -444,6 +448,32 @@ ejecutados: [docs/debian.md](debian.md).
   imágenes referenciadas por URL externa no se previsualizan dentro de la nota.
 - **No cubre:** el destino del sitio web una vez que decides abrir un enlace `https://` o
   `http://` en tu navegador.
+
+## 18. Abrir archivos `.vault` desde el Finder
+
+- **Qué protege:** que un programa local abuse de la asociación de archivos (por ejemplo,
+  lanzando `open /tmp/archivo.vault`) para colar copias en tu carpeta de baúles, pisar un
+  baúl existente, forzar el bloqueo de uno abierto o pasar URLs arbitrarias a la app.
+- **Cómo:**
+  - `Info.plist` declara el tipo `io.github.pipais.notes.vault` (extensión `.vault`) en
+    macOS. La app acepta únicamente URLs locales `file://` (sin host o `localhost`), sin
+    consultas, fragmentos, bytes nulos ni secuencias `%` mal formadas, y solo con extensión
+    `.vault`.
+  - Si el archivo ya está en la carpeta de baúles (comprobando su ruta canónica), no lo
+    duplica: lo selecciona en la pantalla de bloqueo. Si ya está abierto, solo avisa en la
+    barra de estado.
+  - Si es un archivo externo (una copia exportada o una nota compartida), no lo lee ni lo
+    copia al recibir el evento: muestra un aviso con su nombre (sin caracteres de control
+    ni marcas bidireccionales) y su ruta, y solo importa la copia cifrada (`0600`, sin
+    sobrescribir nunca y validando la cabecera del archivo) cuando pulsas «Añadir copia».
+  - Si hay otro baúl abierto, nunca lo bloquea ni lo cambia en silencio: enseña una franja
+    discreta para que decidas si quieres bloquearlo y revisar la petición.
+- **Coste:** al abrir una copia externa con doble clic hace falta pulsar «Añadir copia»
+  (y «Bloquear y revisar» si ya tenías otro baúl abierto).
+- **No cubre:** un programa del mismo usuario que ya tenga permiso de escritura sobre tu
+  carpeta de baúles puede copiar o borrar archivos cifrados directamente (ver la tabla del
+  [README](../README.md#qué-protege-y-qué-no)), aunque nunca puede leerlos sin la
+  contraseña.
 
 ## Excepciones para desarrollo
 

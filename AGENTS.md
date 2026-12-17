@@ -38,8 +38,9 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        `v2.vault` (`prueba-v2`), `v3.vault` (`prueba-v3`) y `v4.vault`
                        (`prueba-v4`). No los regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
-  macos/               `Info.plist`, icono (1024 px) y plantilla de los avisos de
-                       licencia (`licencias-terceros.hbs`) de `notes.app`.
+  macos/               `Info.plist` (con `CFBundleDocumentTypes` para `.vault`), icono
+                       (1024 px) y plantilla de los avisos de licencia
+                       (`licencias-terceros.hbs`) de `notes.app`.
   linux/               Lanzador FreeDesktop (`io.github.pipais.notes.desktop`), plantilla
                        de control Debian (`control.in`), plantilla de licencias para
                        `copyright` (`licencias-terceros.hbs`) y página de manual
@@ -94,8 +95,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
     view.rs              Entidad GPUI, `EntityInputHandler`, columna centrada (~740 px),
                          modo «Ver Markdown sin formato», apertura de enlaces con
                          `⌘+clic`/`Ctrl+clic` y renderizado de líneas de altura variable.
-  src/note_search.rs   Buscar en todas las notas (sin mayúsculas ni tildes) y el
-                       fragmento de texto de cada resultado.
+  src/note_search.rs   Buscar en todas las notas (título, cuerpo y nombres de adjuntos,
+                       sin mayúsculas ni tildes) y el fragmento de texto o adjunto de cada
+                       resultado.
   src/paths.rs         Ubicación del baúl por sistema operativo.
   src/share.rs         Compartir una nota: nombre de archivo y Markdown (el baúl cifrado
                        lo crea `Vault::share_note`).
@@ -114,7 +116,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        (macOS y D-Bus `systemd-logind`/ScreenSaver en Linux); reloj del
                        autobloqueo que cuenta el tiempo dormido.
   src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos, el
-                       último abierto (`ultimo-baul`) y añadir una copia (`import`).
+                       último abierto (`ultimo-baul`), URLs `file://` locales del Finder,
+                       detección de baúles ya existentes y añadir una copia (`import`).
 scripts/
   empaquetar-macos.sh  Crea `notes.app` firmada con el runtime endurecido
                        (`--universal`: Apple Silicon e Intel; `--instalar`).

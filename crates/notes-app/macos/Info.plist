@@ -6,6 +6,23 @@
 	<string>es</string>
 	<key>CFBundleDisplayName</key>
 	<string>notes</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeIconFile</key>
+			<string>notes</string>
+			<key>CFBundleTypeName</key>
+			<string>Baúl de notes</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>io.github.pipais.notes.vault</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>notes</string>
 	<key>CFBundleIconFile</key>
@@ -30,5 +47,27 @@
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Baúl cifrado de notes</string>
+			<key>UTTypeIconFile</key>
+			<string>notes</string>
+			<key>UTTypeIdentifier</key>
+			<string>io.github.pipais.notes.vault</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>vault</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

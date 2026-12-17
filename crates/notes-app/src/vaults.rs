@@ -100,6 +100,19 @@ impl VaultDir {
         std::fs::write(self.dir.join(LAST_USED_FILE), name)
     }
 
+    /// Si `path` apunta a un baúl que ya está en la carpeta de la app, devuelve su nombre
+    /// tal como figura en `list()` (para seleccionarlo sin duplicarlo al abrirlo desde fuera).
+    pub fn existing_name_for(&self, path: &Path) -> Option<String> {
+        let target = std::fs::canonicalize(path).ok()?;
+        let dir = std::fs::canonicalize(&self.dir).ok()?;
+        if target.parent() != Some(dir.as_path()) {
+            return None;
+        }
+        self.list().into_iter().find(|name| {
+            std::fs::canonicalize(self.path(name)).ok().as_deref() == Some(target.as_path())
+        })
+    }
+
     /// Añade a la carpeta una copia de un baúl (exportada antes o traída de otro Mac). Se
     /// copia tal cual, cifrada; el original no se toca. Se llama como el archivo, o con un
     /// número detrás si ese nombre ya está cogido. Devuelve el nombre.
@@ -149,6 +162,70 @@ impl VaultDir {
             return Err("Ya hay un baúl con ese nombre.");
         }
         Ok(name.to_string())
+    }
+}
+
+/// Extrae la ruta local de una URL `file://` que apunte a un archivo `.vault` (como las
+/// que entrega macOS al hacer doble clic en el Finder). Rechaza otros esquemas, hosts
+/// remotos, consultas/fragmentos, secuencias `%` mal formadas, bytes nulos y otras
+/// extensiones.
+pub fn vault_path_from_url(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let slash = rest.find('/')?;
+    let host = &rest[..slash];
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let decoded = percent_decode(&rest[slash..])?;
+    #[cfg(windows)]
+    let decoded = strip_windows_drive_slash(decoded);
+    let path = PathBuf::from(decoded);
+    let ext = path.extension()?.to_str()?;
+    ext.eq_ignore_ascii_case(EXTENSION).then_some(path)
+}
+
+#[cfg(windows)]
+fn strip_windows_drive_slash(path: String) -> String {
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        path[1..].to_string()
+    } else {
+        path
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = if bytes[i] == b'%' {
+            let hi = hex_digit(*bytes.get(i + 1)?)?;
+            let lo = hex_digit(*bytes.get(i + 2)?)?;
+            i += 3;
+            (hi << 4) | lo
+        } else {
+            let b = bytes[i];
+            i += 1;
+            b
+        };
+        if byte == 0 {
+            return None;
+        }
+        out.push(byte);
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -257,5 +334,54 @@ mod tests {
         assert!(v.validate_new_name(".oculto").is_err());
         assert!(v.validate_new_name(&"x".repeat(51)).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parses_local_vault_urls_only() {
+        assert_eq!(
+            vault_path_from_url("file:///Users/ana/Mi%20copia%20%281%29.vault"),
+            Some(PathBuf::from("/Users/ana/Mi copia (1).vault"))
+        );
+        assert_eq!(
+            vault_path_from_url("file://localhost/tmp/Ba%C3%BAl.VAULT"),
+            Some(PathBuf::from("/tmp/Baúl.VAULT"))
+        );
+        for bad in [
+            "https://example.com/a.vault",
+            "file://servidor/compartido/a.vault",
+            "file:///tmp/nota.txt",
+            "file:///tmp/a.vault.bak",
+            "file:///tmp/.vault",
+            "file:///",
+            "file:///tmp/a%20.vault?x=1",
+            "file:///tmp/a.vault#frag",
+            "file:///tmp/a%ZZ.vault",
+            "file:///tmp/a%00.vault",
+            "file:///tmp/a%FF.vault",
+            "/tmp/a.vault",
+        ] {
+            assert_eq!(vault_path_from_url(bad), None, "debería rechazar {bad}");
+        }
+    }
+
+    #[test]
+    fn finds_existing_vault_inside_dir_only() {
+        let dir = temp_dir("existente");
+        let other = temp_dir("externo");
+        let inside = dir.join("Trabajo.vault");
+        let outside = other.join("Trabajo.vault");
+        std::fs::write(&inside, "").unwrap();
+        std::fs::write(&outside, "").unwrap();
+
+        let vaults = VaultDir::new(dir.clone(), None);
+        assert_eq!(
+            vaults.existing_name_for(&inside),
+            Some("Trabajo".to_string())
+        );
+        assert_eq!(vaults.existing_name_for(&outside), None);
+        assert_eq!(vaults.existing_name_for(&dir.join("falta.vault")), None);
+
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
     }
 }
