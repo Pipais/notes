@@ -1,6 +1,6 @@
 //! Vista GPUI del editor Markdown propio (`MarkdownEditor`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -22,6 +22,7 @@ const HORIZONTAL_PADDING: f32 = 32.0;
 const TOP_PADDING: f32 = 12.0;
 const BOTTOM_PADDING: f32 = 120.0;
 const CARET_BLINK_MS: u64 = 530;
+const DRAG_AUTOSCROLL_MS: u64 = 16;
 
 /// Eventos emitidos por el editor hacia `NotesApp`.
 #[derive(Clone, Debug)]
@@ -70,8 +71,35 @@ struct CodeBlockRect {
     badge_line_height: Pixels,
 }
 
+/// Clave de caché del layout moldeado (sin texto en claro) para evitar remoldear todo el
+/// documento en cada píxel de arrastre, desplazamiento o parpadeo del cursor.
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    content_rev: u64,
+    active_line: Option<usize>,
+    marked: Option<(usize, usize)>,
+    raw_mode: bool,
+    readonly: bool,
+    content_left_bits: u32,
+    content_width_bits: u32,
+    dark_mode: bool,
+    palette_bits: [[u32; 4]; 4],
+    base_font: SharedString,
+    mono_font: SharedString,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollbarGeometry {
+    thumb: Bounds<Pixels>,
+    hit_track: Bounds<Pixels>,
+    track_top: Pixels,
+    track_span: Pixels,
+    max_scroll: Pixels,
+}
+
 #[derive(Default)]
 struct EditorLayout {
+    key: Option<LayoutKey>,
     bounds: Bounds<Pixels>,
     content_left: Pixels,
     content_width: Pixels,
@@ -83,6 +111,7 @@ struct EditorLayout {
 
 impl EditorLayout {
     fn clear(&mut self) {
+        self.key = None;
         self.lines.clear();
         self.code_blocks.clear();
         self.total_height = px(0.);
@@ -126,6 +155,11 @@ impl EditorLayout {
         let rel_y = pos.y - self.bounds.origin.y + self.scroll_y;
         if rel_y < first.content_y {
             return 0;
+        }
+        if let Some(last) = self.lines.last()
+            && rel_y > last.content_y + last.text_height + last.metrics.margin_bottom
+        {
+            return last.raw_range.end;
         }
         let target_line = self
             .lines
@@ -178,11 +212,75 @@ impl EditorLayout {
             .ok()?;
         line.projected.link_at_display(disp_idx)
     }
+
+    fn scrollbar_geometry(&self, active: bool) -> Option<ScrollbarGeometry> {
+        let bounds = self.bounds;
+        if self.total_height <= bounds.size.height || bounds.size.height <= px(20.) {
+            return None;
+        }
+        let ratio = bounds.size.height / self.total_height;
+        let thumb_h = (bounds.size.height * ratio).max(px(28.));
+        let max_scroll = (self.total_height - bounds.size.height).max(px(1.));
+        let track_top = bounds.origin.y + px(4.);
+        let track_span = (bounds.size.height - thumb_h - px(8.)).max(px(0.));
+        let thumb_y = track_top + track_span * (self.scroll_y / max_scroll);
+        let thumb_w = if active { px(7.) } else { px(5.) };
+        let right_margin = if active { px(3.) } else { px(4.) };
+        let thumb = Bounds::new(
+            point(
+                bounds.origin.x + bounds.size.width - thumb_w - right_margin,
+                thumb_y,
+            ),
+            size(thumb_w, thumb_h),
+        );
+        let hit_w = px(16.);
+        let hit_track = Bounds::new(
+            point(bounds.origin.x + bounds.size.width - hit_w, bounds.origin.y),
+            size(hit_w, bounds.size.height),
+        );
+        Some(ScrollbarGeometry {
+            thumb,
+            hit_track,
+            track_top,
+            track_span,
+            max_scroll,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum DragMode {
+    #[default]
+    None,
+    /// Arrastrar carácter a carácter (clic simple).
+    Char,
+    /// Arrastrar palabra a palabra (doble clic y arrastrar).
+    Word(Range<usize>),
+    /// Arrastrar línea a línea (triple clic y arrastrar).
+    Line(Range<usize>),
+    /// Arrastrar el pulgar de la barra de desplazamiento.
+    Scrollbar { grab_offset_y: Pixels },
+}
+
+impl DragMode {
+    fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    fn is_selection(&self) -> bool {
+        matches!(self, Self::Char | Self::Word(_) | Self::Line(_))
+    }
+
+    fn is_scrollbar(&self) -> bool {
+        matches!(self, Self::Scrollbar { .. })
+    }
 }
 
 /// Editor Markdown propio con buffer `Zeroizing`, Live Preview e IME nativo.
 pub struct MarkdownEditor {
     buffer: Buffer,
+    /// Versión incremental del texto para invalidar la caché de layout moldeado.
+    content_rev: u64,
     readonly: bool,
     /// Modo «Ver Markdown sin formato»: muestra todas las líneas con su sintaxis visible.
     raw_mode: bool,
@@ -192,7 +290,16 @@ pub struct MarkdownEditor {
     reveal_caret: bool,
     /// Columna horizontal preferida al pulsar ↑ / ↓.
     goal_x: Option<Pixels>,
-    dragging: bool,
+    drag_mode: DragMode,
+    /// Bandera compartida con el listener de ventana para capturar arrastres desde el
+    /// primer fotograma sin coste cuando no se está arrastrando.
+    dragging_flag: Rc<Cell<bool>>,
+    drag_start_y: Pixels,
+    drag_pos: Point<Pixels>,
+    drag_moved: bool,
+    drag_scroll_epoch: usize,
+    _drag_scroll_task: Option<Task<()>>,
+    scrollbar_hovered: bool,
     hovered_link: Option<String>,
     primary_mod_held: bool,
     caret_visible: bool,
@@ -215,6 +322,7 @@ impl Focusable for MarkdownEditor {
 
 impl Drop for MarkdownEditor {
     fn drop(&mut self) {
+        self.dragging_flag.set(false);
         self.layout.borrow_mut().clear();
     }
 }
@@ -226,13 +334,21 @@ impl MarkdownEditor {
         buffer.set_cursor(0);
         Self {
             buffer,
+            content_rev: 0,
             readonly,
             raw_mode: false,
             focus_handle: cx.focus_handle(),
             scroll_y: px(0.),
             reveal_caret: false,
             goal_x: None,
-            dragging: false,
+            drag_mode: DragMode::None,
+            dragging_flag: Rc::new(Cell::new(false)),
+            drag_start_y: px(0.),
+            drag_pos: point(px(0.), px(0.)),
+            drag_moved: false,
+            drag_scroll_epoch: 0,
+            _drag_scroll_task: None,
+            scrollbar_hovered: false,
             hovered_link: None,
             primary_mod_held: false,
             caret_visible: true,
@@ -442,6 +558,7 @@ impl MarkdownEditor {
     // ---------- Notificaciones y parpadeo ----------
 
     fn mark_edited(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.content_rev = self.content_rev.wrapping_add(1);
         self.goal_x = None;
         self.reveal_caret = true;
         self.recompute_search(false);
@@ -457,10 +574,22 @@ impl MarkdownEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.mark_selection_moved_with_reveal(clear_goal_x, true, window, cx);
+    }
+
+    fn mark_selection_moved_with_reveal(
+        &mut self,
+        clear_goal_x: bool,
+        reveal: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if clear_goal_x {
             self.goal_x = None;
         }
-        self.reveal_caret = true;
+        if reveal {
+            self.reveal_caret = true;
+        }
         self.reset_blink(cx);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -540,7 +669,7 @@ impl MarkdownEditor {
         }
         if primary && !m.shift && key == "a" {
             self.buffer.select_all();
-            self.mark_selection_moved(true, window, cx);
+            self.mark_selection_moved_with_reveal(true, false, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -802,6 +931,34 @@ impl MarkdownEditor {
         window.focus(&self.focus_handle, cx);
         self.buffer.set_marked_range(None);
 
+        // Barra de desplazamiento: arrastrar el pulgar o pulsar el carril para saltar sin
+        // perder la selección actual (permite hacer clic, bajar y Mayús+clic).
+        let scrollbar = self
+            .layout
+            .borrow()
+            .scrollbar_geometry(self.scrollbar_hovered || self.drag_mode.is_scrollbar());
+        if let Some(geom) = scrollbar
+            && geom.hit_track.contains(&ev.position)
+        {
+            let on_thumb = ev.position.y >= geom.thumb.origin.y
+                && ev.position.y <= geom.thumb.origin.y + geom.thumb.size.height;
+            let grab_offset_y = if on_thumb {
+                ev.position.y - geom.thumb.origin.y
+            } else {
+                let half = geom.thumb.size.height / 2.;
+                let next = scroll_y_for_thumb_top(ev.position.y - half, geom);
+                self.scroll_y = next;
+                self.layout.borrow_mut().scroll_y = next;
+                self.reveal_caret = false;
+                half
+            };
+            self.clear_hovered_link(cx);
+            self.start_drag(DragMode::Scrollbar { grab_offset_y }, ev.position);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         // ⌘+clic (macOS) o Ctrl+clic (Linux/Windows) sobre un enlace seguro: abrir en el
         // navegador por defecto (funciona también en notas de la papelera y en modo sin formato).
         if primary_link_modifier(ev.modifiers) && ev.click_count == 1 {
@@ -832,66 +989,275 @@ impl MarkdownEditor {
         }
 
         let offset = self.layout.borrow().doc_offset_for_point(ev.position);
-        match ev.click_count {
+        let mode = match ev.click_count {
             1 => {
                 if ev.modifiers.shift {
                     self.buffer.set_selection(self.buffer.anchor(), offset);
                 } else {
                     self.buffer.set_cursor(offset);
                 }
-                self.dragging = true;
+                DragMode::Char
             }
             2 => {
                 let word = self.buffer.word_range_at(offset);
                 self.buffer.set_selection(word.start, word.end);
-                self.dragging = false;
+                DragMode::Word(word)
             }
             _ => {
                 let line = self.buffer.line_range_at(offset);
                 self.buffer.set_selection(line.start, line.end);
-                self.dragging = false;
+                DragMode::Line(line)
             }
-        }
-        self.mark_selection_moved(true, window, cx);
+        };
+        self.start_drag(mode, ev.position);
+        self.mark_selection_moved_with_reveal(true, false, window, cx);
         cx.stop_propagation();
     }
 
-    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_drag(&mut self, mode: DragMode, pos: Point<Pixels>) {
+        self.drag_mode = mode;
+        self.dragging_flag.set(true);
+        self.drag_start_y = pos.y;
+        self.drag_pos = pos;
+        self.drag_moved = false;
+        self.drag_scroll_epoch = self.drag_scroll_epoch.wrapping_add(1);
+        self._drag_scroll_task = None;
+    }
+
+    fn stop_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.drag_mode.is_active() {
+            return;
+        }
+        let was_scrollbar = self.drag_mode.is_scrollbar();
+        self.drag_mode = DragMode::None;
+        self.dragging_flag.set(false);
+        self.drag_moved = false;
+        self.drag_scroll_epoch = self.drag_scroll_epoch.wrapping_add(1);
+        self._drag_scroll_task = None;
+        if was_scrollbar {
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let primary_held = primary_link_modifier(ev.modifiers);
         let mod_changed = self.primary_mod_held != primary_held;
         self.primary_mod_held = primary_held;
 
-        if !self.dragging {
-            let hit_url = self
-                .layout
-                .borrow()
-                .link_at(ev.position)
-                .map(str::to_string);
-            if hit_url != self.hovered_link {
-                self.hovered_link = hit_url.clone();
-                cx.emit(MarkdownEditorEvent::HoverLink(hit_url));
-                cx.notify();
-            } else if mod_changed && self.hovered_link.is_some() {
-                cx.notify();
-            }
+        // Durante un arrastre, el listener global de ventana (`on_drag_move`) atiende todos
+        // los movimientos, incluso cuando el puntero sale fuera del editor.
+        if self.drag_mode.is_active() {
+            return;
+        }
+
+        let (hit_url, over_scrollbar) = {
+            let layout = self.layout.borrow();
+            let over_sb = layout
+                .scrollbar_geometry(self.scrollbar_hovered)
+                .is_some_and(|g| g.hit_track.contains(&ev.position));
+            let url = if over_sb {
+                None
+            } else {
+                layout.link_at(ev.position).map(str::to_string)
+            };
+            (url, over_sb)
+        };
+        let mut dirty = false;
+        if over_scrollbar != self.scrollbar_hovered {
+            self.scrollbar_hovered = over_scrollbar;
+            dirty = true;
+        }
+        if hit_url != self.hovered_link {
+            self.hovered_link = hit_url.clone();
+            cx.emit(MarkdownEditorEvent::HoverLink(hit_url));
+            dirty = true;
+        } else if mod_changed && self.hovered_link.is_some() {
+            dirty = true;
+        }
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    fn on_drag_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.drag_mode.is_active() {
             return;
         }
         self.clear_hovered_link(cx);
         if ev.pressed_button != Some(MouseButton::Left) {
-            self.dragging = false;
+            self.stop_drag(cx);
             return;
         }
-        let offset = self.layout.borrow().doc_offset_for_point(ev.position);
-        if offset != self.buffer.head() {
-            self.buffer.set_selection(self.buffer.anchor(), offset);
-            self.mark_selection_moved(true, window, cx);
+        self.drag_pos = ev.position;
+        if (px_f32(ev.position.y - self.drag_start_y)).abs() >= 2.0 {
+            self.drag_moved = true;
+        }
+
+        if let DragMode::Scrollbar { grab_offset_y } = self.drag_mode {
+            let geom = self.layout.borrow().scrollbar_geometry(true);
+            if let Some(geom) = geom {
+                let next = scroll_y_for_thumb_top(ev.position.y - grab_offset_y, geom);
+                if next != self.scroll_y {
+                    self.scroll_y = next;
+                    self.layout.borrow_mut().scroll_y = next;
+                    self.reveal_caret = false;
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        self.update_selection_for_drag_pos(ev.position, window, cx);
+        self.sync_drag_autoscroll(window, cx);
+    }
+
+    fn update_selection_for_drag_pos(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Mientras aún quede scroll en la dirección del arrastre, limitar el punto al borde
+        // visible para que la selección avance justo con lo que el usuario ve y no seleccione
+        // líneas ocultas por debajo o por encima al soltar.
+        let offset = {
+            let layout = self.layout.borrow();
+            let top = layout.bounds.origin.y;
+            let bottom = layout.bounds.origin.y + layout.bounds.size.height;
+            let max_scroll = (layout.total_height - layout.bounds.size.height).max(px(0.));
+            if pos.y < top && layout.scroll_y <= px(0.) {
+                0
+            } else if pos.y > bottom && layout.scroll_y >= max_scroll {
+                self.buffer.len()
+            } else {
+                let hit_y = pos.y.clamp(top, (bottom - px(1.)).max(top));
+                layout.doc_offset_for_point(point(pos.x, hit_y))
+            }
+        };
+        let (new_anchor, new_head) = match &self.drag_mode {
+            DragMode::Char => (self.buffer.anchor(), offset),
+            DragMode::Word(origin) => {
+                let cur = self.buffer.word_range_at(offset);
+                if cur.start < origin.start {
+                    (origin.end, cur.start)
+                } else {
+                    (origin.start, cur.end)
+                }
+            }
+            DragMode::Line(origin) => {
+                let cur = self.buffer.line_range_at(offset);
+                if cur.start < origin.start {
+                    (origin.end, cur.start)
+                } else {
+                    (origin.start, cur.end)
+                }
+            }
+            DragMode::None | DragMode::Scrollbar { .. } => return,
+        };
+        if new_anchor != self.buffer.anchor() || new_head != self.buffer.head() {
+            self.buffer.set_selection(new_anchor, new_head);
+            self.mark_selection_moved_with_reveal(true, false, window, cx);
         }
     }
 
+    fn current_autoscroll_delta(&self) -> f32 {
+        if !self.drag_mode.is_selection() {
+            return 0.0;
+        }
+        let bounds = self.layout.borrow().bounds;
+        let top = px_f32(bounds.origin.y);
+        let bottom = px_f32(bounds.origin.y + bounds.size.height);
+        let py = px_f32(self.drag_pos.y);
+        let delta = edge_autoscroll_delta(py, top, bottom);
+        if delta == 0.0 {
+            return 0.0;
+        }
+        // Fuera del área visible siempre desplaza; dentro de la franja interior solo si el
+        // usuario arrastró hacia ese borde (evita mover un clic horizontal en la última línea).
+        let outside = py < top || py > bottom;
+        if !outside {
+            let start_y = px_f32(self.drag_start_y);
+            if !self.drag_moved
+                || (delta > 0.0 && py < start_y + 2.0)
+                || (delta < 0.0 && py > start_y - 2.0)
+            {
+                return 0.0;
+            }
+        }
+        delta
+    }
+
+    fn sync_drag_autoscroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_autoscroll_delta() == 0.0 {
+            if self._drag_scroll_task.is_some() {
+                self.drag_scroll_epoch = self.drag_scroll_epoch.wrapping_add(1);
+                self._drag_scroll_task = None;
+            }
+            return;
+        }
+        if self._drag_scroll_task.is_some() {
+            return;
+        }
+        self.drag_scroll_epoch = self.drag_scroll_epoch.wrapping_add(1);
+        let epoch = self.drag_scroll_epoch;
+        self._drag_scroll_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(DRAG_AUTOSCROLL_MS))
+                    .await;
+                let keep_going = this
+                    .update_in(cx, |this, window, cx| {
+                        if this.drag_scroll_epoch != epoch || !this.drag_mode.is_selection() {
+                            return false;
+                        }
+                        let delta = this.current_autoscroll_delta();
+                        if delta == 0.0 {
+                            this._drag_scroll_task = None;
+                            return false;
+                        }
+                        let max_scroll = {
+                            let layout = this.layout.borrow();
+                            (layout.total_height - layout.bounds.size.height).max(px(0.))
+                        };
+                        let next = (this.scroll_y + px(delta)).clamp(px(0.), max_scroll);
+                        let moved = next != this.scroll_y;
+                        if moved {
+                            this.scroll_y = next;
+                            this.layout.borrow_mut().scroll_y = next;
+                            this.reveal_caret = false;
+                        }
+                        let pos = this.drag_pos;
+                        this.update_selection_for_drag_pos(pos, window, cx);
+                        if moved {
+                            cx.notify();
+                            true
+                        } else {
+                            this._drag_scroll_task = None;
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn on_hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !*hovered && self.hovered_link.is_some() {
-            self.clear_hovered_link(cx);
-            cx.notify();
+        if !*hovered {
+            let mut dirty = false;
+            if self.hovered_link.is_some() {
+                self.clear_hovered_link(cx);
+                dirty = true;
+            }
+            if self.scrollbar_hovered {
+                self.scrollbar_hovered = false;
+                dirty = true;
+            }
+            if dirty {
+                cx.notify();
+            }
         }
     }
 
@@ -910,23 +1276,30 @@ impl MarkdownEditor {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.dragging = false;
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.stop_drag(cx);
     }
 
-    fn on_scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta_y = match ev.delta {
             ScrollDelta::Pixels(p) => p.y,
             ScrollDelta::Lines(l) => px(l.y * 36.0),
         };
-        let layout = self.layout.borrow();
-        let max_scroll = (layout.total_height - layout.bounds.size.height).max(px(0.));
-        drop(layout);
+        let max_scroll = {
+            let layout = self.layout.borrow();
+            (layout.total_height - layout.bounds.size.height).max(px(0.))
+        };
         let next = (self.scroll_y - delta_y).clamp(px(0.), max_scroll);
         if next != self.scroll_y {
             self.scroll_y = next;
+            self.layout.borrow_mut().scroll_y = next;
             self.reveal_caret = false;
             self.clear_hovered_link(cx);
+            if self.drag_mode.is_selection() {
+                let pos = ev.position;
+                self.drag_pos = pos;
+                self.update_selection_for_drag_pos(pos, window, cx);
+            }
             cx.notify();
         }
     }
@@ -1069,13 +1442,16 @@ impl Render for MarkdownEditor {
         let entity = cx.entity();
         let layout_cell = self.layout.clone();
         let link_cursor = self.hovered_link.is_some() && self.primary_mod_held;
+        let sb_cursor = self.scrollbar_hovered || self.drag_mode.is_scrollbar();
 
         let root = div()
             .id("markdown-editor")
             .relative()
             .size_full()
             .overflow_hidden();
-        let root = if link_cursor {
+        let root = if sb_cursor {
+            root.cursor_default()
+        } else if link_cursor {
             root.cursor_pointer()
         } else {
             root.cursor_text()
@@ -1249,223 +1625,250 @@ fn prepaint_editor(
     let base_font_family = theme.font_family.clone();
     let mono_font_family = theme.mono_font_family.clone();
 
-    let (
-        text_snapshot,
-        line_ranges,
-        sel,
-        head,
-        marked,
-        readonly,
-        raw_mode,
-        focused,
-        mut scroll_y,
-        reveal_caret,
-    ) = {
+    let (content_rev, head, active_line, marked, readonly, raw_mode, mut scroll_y, reveal_caret) = {
         let editor = entity.read(cx);
+        let focused = editor.focus_handle.is_focused(window);
+        // Solo expandir la línea del ancla (no todas las de una selección multilínea):
+        // evita que enlaces largos, marcadores o bloques de código hagan saltar el texto
+        // bajo el cursor al arrastrar o pulsar ⌘A.
+        let active_line = (!editor.raw_mode && !editor.readonly && focused)
+            .then(|| editor.buffer.line_index_at(editor.buffer.anchor()));
         (
-            Zeroizing::new(editor.buffer.text().to_string()),
-            editor.buffer.line_ranges(),
-            editor.buffer.selection(),
+            editor.content_rev,
             editor.buffer.head(),
+            active_line,
             editor.buffer.marked_range(),
             editor.readonly,
             editor.raw_mode,
-            editor.focus_handle.is_focused(window),
             editor.scroll_y,
             editor.reveal_caret,
         )
     };
 
-    let raw_lines: Vec<&str> = line_ranges
-        .iter()
-        .map(|r| &text_snapshot[r.clone()])
-        .collect();
-    let kinds = classify_document(&raw_lines);
-
     let avail_w = (bounds.size.width - px(HORIZONTAL_PADDING * 2.)).max(px(120.));
     let content_width = avail_w.min(px(MAX_CONTENT_WIDTH));
     let content_left = bounds.origin.x + (bounds.size.width - content_width) / 2.;
 
-    let mut lines = Vec::with_capacity(line_ranges.len());
-    let mut code_blocks: Vec<CodeBlockRect> = Vec::new();
-    let mut open_code_block: Option<(Pixels, Pixels, Option<WrappedLine>, Pixels)> = None;
-    let mut y = px(TOP_PADDING);
+    let key = LayoutKey {
+        content_rev,
+        active_line,
+        marked: marked.as_ref().map(|r| (r.start, r.end)),
+        raw_mode,
+        readonly,
+        content_left_bits: px_f32(content_left).to_bits(),
+        content_width_bits: px_f32(content_width).to_bits(),
+        dark_mode: theme.is_dark(),
+        palette_bits: [
+            hsla_bits(theme.foreground),
+            hsla_bits(theme.muted_foreground),
+            hsla_bits(theme.link),
+            hsla_bits(theme.muted),
+        ],
+        base_font: base_font_family.clone(),
+        mono_font: mono_font_family.clone(),
+    };
 
-    for (line_ix, (raw_range, kind)) in line_ranges.into_iter().zip(kinds).enumerate() {
-        let raw = &text_snapshot[raw_range.clone()];
-        let active = raw_mode
-            || (!readonly && focused && sel.start <= raw_range.end && sel.end >= raw_range.start);
-
-        let projected = project_line_with_kind(kind, raw, active);
-        let metrics = metrics_for(&projected.kind, active);
-        y += metrics.margin_top;
-
-        let text_x = content_left + metrics.gutter_left;
-        let gutter_right = if projected.kind.is_code_block() {
-            px(14.)
-        } else {
-            px(0.)
-        };
-        let wrap_width = (content_width - metrics.gutter_left - gutter_right).max(px(60.));
-
-        let wrapped = if projected.display_text.is_empty() {
-            None
-        } else {
-            let line_marked = marked.as_ref().and_then(|m| {
-                let s = m.start.max(raw_range.start);
-                let e = m.end.min(raw_range.end);
-                (s < e).then(|| {
-                    projected.raw_range_to_display((s - raw_range.start)..(e - raw_range.start))
-                })
-            });
-            let runs = build_text_runs(
-                &projected,
-                metrics,
-                line_marked,
-                &base_font_family,
-                &mono_font_family,
-                &theme,
-            );
-            window
-                .text_system()
-                .shape_text(
-                    projected.display_text.clone().into(),
-                    metrics.font_size,
-                    &runs,
-                    Some(wrap_width),
-                    None,
-                )
-                .ok()
-                .and_then(|mut v| v.pop())
+    let cache_hit = layout_cell.borrow().key.as_ref() == Some(&key);
+    let rebuilt = if cache_hit {
+        None
+    } else {
+        let (text_snapshot, line_ranges) = {
+            let editor = entity.read(cx);
+            (
+                Zeroizing::new(editor.buffer.text().to_string()),
+                editor.buffer.line_ranges(),
+            )
         };
 
-        let ordered_gutter = if !active && let LineKind::Ordered { label, .. } = &projected.kind {
-            let run = TextRun {
-                len: label.len(),
-                font: Font {
-                    family: base_font_family.clone(),
-                    weight: FontWeight::MEDIUM,
-                    ..Default::default()
-                },
-                color: theme.muted_foreground,
-                ..Default::default()
+        let raw_lines: Vec<&str> = line_ranges
+            .iter()
+            .map(|r| &text_snapshot[r.clone()])
+            .collect();
+        let kinds = classify_document(&raw_lines);
+
+        let mut lines = Vec::with_capacity(line_ranges.len());
+        let mut code_blocks: Vec<CodeBlockRect> = Vec::new();
+        let mut open_code_block: Option<(Pixels, Pixels, Option<WrappedLine>, Pixels)> = None;
+        let mut y = px(TOP_PADDING);
+
+        for (line_ix, (raw_range, kind)) in line_ranges.into_iter().zip(kinds).enumerate() {
+            let raw = &text_snapshot[raw_range.clone()];
+            let active = raw_mode || active_line == Some(line_ix);
+
+            let projected = project_line_with_kind(kind, raw, active);
+            let metrics = metrics_for(&projected.kind, active);
+            y += metrics.margin_top;
+
+            let text_x = content_left + metrics.gutter_left;
+            let gutter_right = if projected.kind.is_code_block() {
+                px(14.)
+            } else {
+                px(0.)
             };
-            window
-                .text_system()
-                .shape_text(label.clone().into(), px(14.), &[run], None, None)
-                .ok()
-                .and_then(|mut v| v.pop())
-        } else {
-            None
-        };
+            let wrap_width = (content_width - metrics.gutter_left - gutter_right).max(px(60.));
 
-        let text_height = wrapped
-            .as_ref()
-            .map_or(metrics.line_height, |w| w.size(metrics.line_height).height);
+            let wrapped = if projected.display_text.is_empty() {
+                None
+            } else {
+                let line_marked = marked.as_ref().and_then(|m| {
+                    let s = m.start.max(raw_range.start);
+                    let e = m.end.min(raw_range.end);
+                    (s < e).then(|| {
+                        projected.raw_range_to_display((s - raw_range.start)..(e - raw_range.start))
+                    })
+                });
+                let runs = build_text_runs(
+                    &projected,
+                    metrics,
+                    line_marked,
+                    &base_font_family,
+                    &mono_font_family,
+                    &theme,
+                );
+                window
+                    .text_system()
+                    .shape_text(
+                        projected.display_text.clone().into(),
+                        metrics.font_size,
+                        &runs,
+                        Some(wrap_width),
+                        None,
+                    )
+                    .ok()
+                    .and_then(|mut v| v.pop())
+            };
 
-        // Agrupar bloques de código cercados contiguos en una única tarjeta redondeada.
-        match &projected.kind {
-            LineKind::CodeFenceOpen { language } => {
-                if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
-                    code_blocks.push(CodeBlockRect {
-                        content_top: top,
-                        content_bottom: bottom,
-                        language_badge: badge,
-                        badge_line_height: badge_lh,
-                    });
-                }
-                let badge = if !active && !language.is_empty() {
-                    let run = TextRun {
-                        len: language.len(),
-                        font: Font {
-                            family: mono_font_family.clone(),
-                            weight: FontWeight::MEDIUM,
-                            ..Default::default()
-                        },
-                        color: theme.muted_foreground.opacity(0.8),
+            let ordered_gutter = if !active && let LineKind::Ordered { label, .. } = &projected.kind
+            {
+                let run = TextRun {
+                    len: label.len(),
+                    font: Font {
+                        family: base_font_family.clone(),
+                        weight: FontWeight::MEDIUM,
                         ..Default::default()
-                    };
-                    window
-                        .text_system()
-                        .shape_text(language.clone().into(), px(11.5), &[run], None, None)
-                        .ok()
-                        .and_then(|mut v| v.pop())
-                } else {
-                    None
+                    },
+                    color: theme.muted_foreground,
+                    ..Default::default()
                 };
-                open_code_block = Some((
-                    y - px(4.),
-                    y + text_height + px(4.),
-                    badge,
-                    metrics.line_height,
-                ));
-            }
-            LineKind::CodeLine => {
-                if let Some(block) = &mut open_code_block {
-                    block.1 = y + text_height + px(4.);
+                window
+                    .text_system()
+                    .shape_text(label.clone().into(), px(14.), &[run], None, None)
+                    .ok()
+                    .and_then(|mut v| v.pop())
+            } else {
+                None
+            };
+
+            let text_height = wrapped
+                .as_ref()
+                .map_or(metrics.line_height, |w| w.size(metrics.line_height).height);
+
+            // Agrupar bloques de código cercados contiguos en una única tarjeta redondeada.
+            match &projected.kind {
+                LineKind::CodeFenceOpen { language } => {
+                    if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
+                        code_blocks.push(CodeBlockRect {
+                            content_top: top,
+                            content_bottom: bottom,
+                            language_badge: badge,
+                            badge_line_height: badge_lh,
+                        });
+                    }
+                    let badge = if !active && !language.is_empty() {
+                        let run = TextRun {
+                            len: language.len(),
+                            font: Font {
+                                family: mono_font_family.clone(),
+                                weight: FontWeight::MEDIUM,
+                                ..Default::default()
+                            },
+                            color: theme.muted_foreground.opacity(0.8),
+                            ..Default::default()
+                        };
+                        window
+                            .text_system()
+                            .shape_text(language.clone().into(), px(11.5), &[run], None, None)
+                            .ok()
+                            .and_then(|mut v| v.pop())
+                    } else {
+                        None
+                    };
+                    open_code_block = Some((
+                        y - px(4.),
+                        y + text_height + px(4.),
+                        badge,
+                        metrics.line_height,
+                    ));
+                }
+                LineKind::CodeLine => {
+                    if let Some(block) = &mut open_code_block {
+                        block.1 = y + text_height + px(4.);
+                    }
+                }
+                LineKind::CodeFenceClose => {
+                    if let Some((top, _, badge, badge_lh)) = open_code_block.take() {
+                        code_blocks.push(CodeBlockRect {
+                            content_top: top,
+                            content_bottom: y + text_height + px(4.),
+                            language_badge: badge,
+                            badge_line_height: badge_lh,
+                        });
+                    }
+                }
+                _ => {
+                    if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
+                        code_blocks.push(CodeBlockRect {
+                            content_top: top,
+                            content_bottom: bottom,
+                            language_badge: badge,
+                            badge_line_height: badge_lh,
+                        });
+                    }
                 }
             }
-            LineKind::CodeFenceClose => {
-                if let Some((top, _, badge, badge_lh)) = open_code_block.take() {
-                    code_blocks.push(CodeBlockRect {
-                        content_top: top,
-                        content_bottom: y + text_height + px(4.),
-                        language_badge: badge,
-                        badge_line_height: badge_lh,
-                    });
-                }
-            }
-            _ => {
-                if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
-                    code_blocks.push(CodeBlockRect {
-                        content_top: top,
-                        content_bottom: bottom,
-                        language_badge: badge,
-                        badge_line_height: badge_lh,
-                    });
-                }
-            }
+
+            lines.push(LayoutLine {
+                line_ix,
+                raw_range,
+                projected,
+                metrics,
+                content_y: y,
+                text_height,
+                text_x,
+                wrapped,
+                ordered_gutter,
+                checkbox_bounds: None,
+            });
+
+            y += text_height + metrics.margin_bottom;
         }
 
-        lines.push(LayoutLine {
-            line_ix,
-            raw_range,
-            projected,
-            metrics,
-            content_y: y,
-            text_height,
-            text_x,
-            wrapped,
-            ordered_gutter,
-            checkbox_bounds: None,
-        });
+        if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
+            code_blocks.push(CodeBlockRect {
+                content_top: top,
+                content_bottom: bottom + px(4.),
+                language_badge: badge,
+                badge_line_height: badge_lh,
+            });
+        }
 
-        y += text_height + metrics.margin_bottom;
-    }
+        Some((lines, code_blocks, y + px(BOTTOM_PADDING)))
+    };
 
-    if let Some((top, bottom, badge, badge_lh)) = open_code_block.take() {
-        code_blocks.push(CodeBlockRect {
-            content_top: top,
-            content_bottom: bottom + px(4.),
-            language_badge: badge,
-            badge_line_height: badge_lh,
-        });
-    }
-
-    let total_height = y + px(BOTTOM_PADDING);
-    let max_scroll = (total_height - bounds.size.height).max(px(0.));
-    scroll_y = scroll_y.clamp(px(0.), max_scroll);
-
-    // Guardar provisionalmente para poder consultar la posición del cursor y ajustar scroll.
     {
         let mut layout = layout_cell.borrow_mut();
+        if let Some((lines, code_blocks, total_height)) = rebuilt {
+            layout.key = Some(key);
+            layout.content_left = content_left;
+            layout.content_width = content_width;
+            layout.total_height = total_height;
+            layout.lines = lines;
+            layout.code_blocks = code_blocks;
+        }
+        let max_scroll = (layout.total_height - bounds.size.height).max(px(0.));
+        scroll_y = scroll_y.clamp(px(0.), max_scroll);
         layout.bounds = bounds;
-        layout.content_left = content_left;
-        layout.content_width = content_width;
-        layout.total_height = total_height;
         layout.scroll_y = scroll_y;
-        layout.lines = lines;
-        layout.code_blocks = code_blocks;
 
         if reveal_caret && let Some((caret_pt, caret_h)) = layout.caret_rect(head) {
             let margin = px(32.);
@@ -1625,7 +2028,8 @@ fn paint_editor(
         readonly,
         caret_visible,
         is_empty,
-        only_title_line,
+        scrollbar_active,
+        dragging_flag,
         search_matches,
         active_match,
         layout_cell,
@@ -1638,12 +2042,30 @@ fn paint_editor(
             e.readonly,
             e.caret_visible,
             e.buffer.is_empty(),
-            !e.buffer.text().contains('\n'),
+            e.scrollbar_hovered || e.drag_mode.is_scrollbar(),
+            e.dragging_flag.clone(),
             e.search_matches.clone(),
             e.active_match,
             e.layout.clone(),
         )
     };
+
+    // Seguir el arrastre a nivel de ventana (en fase Capture) para no perder eventos cuando
+    // el puntero sale del editor o pasa sobre otros controles (o fuera de la ventana).
+    let flag_move = dragging_flag.clone();
+    let weak_move = entity.downgrade();
+    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && flag_move.get() {
+            let _ = weak_move.update(cx, |this, cx| this.on_drag_move(ev, window, cx));
+        }
+    });
+    let flag_up = dragging_flag;
+    let weak_up = entity.downgrade();
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && flag_up.get() {
+            let _ = weak_up.update(cx, |this, cx| this.stop_drag(cx));
+        }
+    });
 
     let focused = focus_handle.is_focused(window);
     if !readonly {
@@ -1836,7 +2258,7 @@ fn paint_editor(
         // Si el documento solo tiene el título (sin salto de línea aún), mostrar pista suave
         // debajo para invitar a empezar el cuerpo.
         if !is_empty
-            && only_title_line
+            && layout.lines.len() <= 1
             && let Some(first) = layout.lines.first()
         {
             let hint_y = bounds.origin.y + first.content_y - scroll_y
@@ -1873,19 +2295,13 @@ fn paint_editor(
             window.paint_quad(fill(caret, theme.foreground).corner_radii(px(1.)));
         }
 
-        // 6) Barra de desplazamiento discreta si el contenido supera la ventana.
-        if layout.total_height > bounds.size.height && bounds.size.height > px(20.) {
-            let ratio = bounds.size.height / layout.total_height;
-            let thumb_h = (bounds.size.height * ratio).max(px(28.));
-            let max_scroll = (layout.total_height - bounds.size.height).max(px(1.));
-            let track = (bounds.size.height - thumb_h - px(8.)).max(px(0.));
-            let thumb_y = bounds.origin.y + px(4.) + track * (scroll_y / max_scroll);
-            let thumb = Bounds::new(
-                point(bounds.origin.x + bounds.size.width - px(9.), thumb_y),
-                size(px(5.), thumb_h),
+        // 6) Barra de desplazamiento discreta y arrastrable si el contenido supera la ventana.
+        if let Some(geom) = layout.scrollbar_geometry(scrollbar_active) {
+            let alpha = if scrollbar_active { 0.55 } else { 0.32 };
+            let radius = if scrollbar_active { px(4.) } else { px(3.) };
+            window.paint_quad(
+                fill(geom.thumb, theme.muted_foreground.opacity(alpha)).corner_radii(radius),
             );
-            window
-                .paint_quad(fill(thumb, theme.muted_foreground.opacity(0.32)).corner_radii(px(3.)));
         }
     });
 }
@@ -2025,6 +2441,47 @@ fn paint_range_rects(
     }
 }
 
+fn px_f32(p: Pixels) -> f32 {
+    p / px(1.)
+}
+
+fn hsla_bits(c: Hsla) -> [u32; 4] {
+    [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()]
+}
+
+fn scroll_y_for_thumb_top(thumb_top_y: Pixels, geom: ScrollbarGeometry) -> Pixels {
+    if geom.track_span <= px(0.) {
+        return px(0.);
+    }
+    let frac = ((thumb_top_y - geom.track_top) / geom.track_span).clamp(0.0, 1.0);
+    geom.max_scroll * frac
+}
+
+/// Desplazamiento vertical (en píxeles por fotograma de ~16 ms) al arrastrar cerca o más
+/// allá de los bordes superior o inferior del editor. Negativo sube, positivo baja.
+fn edge_autoscroll_delta(pointer_y: f32, top: f32, bottom: f32) -> f32 {
+    let height = (bottom - top).max(0.0);
+    if height < 16.0 {
+        return 0.0;
+    }
+    let zone = 28.0_f32.min(height * 0.25);
+    if pointer_y < top {
+        let overshoot = (top - pointer_y).min(240.0);
+        -(10.0 + overshoot * 0.18).min(48.0)
+    } else if pointer_y < top + zone {
+        let t = (top + zone - pointer_y) / zone;
+        -(2.0 + t * 8.0)
+    } else if pointer_y > bottom {
+        let overshoot = (pointer_y - bottom).min(240.0);
+        (10.0 + overshoot * 0.18).min(48.0)
+    } else if pointer_y > bottom - zone {
+        let t = (pointer_y - (bottom - zone)) / zone;
+        2.0 + t * 8.0
+    } else {
+        0.0
+    }
+}
+
 fn utf16_to_utf8_in_str(s: &str, utf16_offset: usize) -> usize {
     let mut units = 0usize;
     for (byte_idx, ch) in s.char_indices() {
@@ -2034,4 +2491,23 @@ fn utf16_to_utf8_in_str(s: &str, utf16_offset: usize) -> usize {
         units += ch.len_utf16();
     }
     s.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edge_autoscroll_delta;
+
+    #[test]
+    fn edge_autoscroll_is_zero_in_middle_and_accelerates_outside() {
+        assert_eq!(edge_autoscroll_delta(250.0, 100.0, 500.0), 0.0);
+        let near_bottom = edge_autoscroll_delta(486.0, 100.0, 500.0);
+        let past_bottom = edge_autoscroll_delta(560.0, 100.0, 500.0);
+        let far_bottom = edge_autoscroll_delta(900.0, 100.0, 500.0);
+        assert!(near_bottom > 0.0 && near_bottom < past_bottom);
+        assert!(past_bottom < far_bottom && far_bottom <= 48.0);
+
+        // Simetría hacia arriba.
+        assert_eq!(edge_autoscroll_delta(114.0, 100.0, 500.0), -near_bottom);
+        assert_eq!(edge_autoscroll_delta(40.0, 100.0, 500.0), -past_bottom);
+    }
 }
