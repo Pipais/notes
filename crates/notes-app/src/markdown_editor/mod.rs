@@ -8,7 +8,7 @@
 //!   altura variable en columna centrada (~740 px) y renderizado nativo.
 
 mod buffer;
-mod markdown;
+pub(crate) mod markdown;
 mod view;
 
 pub use view::{MarkdownEditor, MarkdownEditorEvent};

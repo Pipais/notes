@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path as FsPath;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -35,6 +36,7 @@ use crate::hardening::Hardening;
 use crate::password_strength::{Level, Strength};
 use crate::secure_input::SecureInput;
 use crate::shortcuts::Shortcuts;
+use crate::spellcheck::{self, IgnoredWords, SpellLang};
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
 use crate::updates::{self, CheckOutcome, UpdatePrefs, Version};
@@ -89,6 +91,8 @@ pub struct NotesApp {
     appearance: Appearance,
     /// Tema visual (Clásico, Liquid Glass, Papel).
     app_theme: AppTheme,
+    /// Idioma activo del corrector ortográfico en proceso (ver spellcheck.rs).
+    spell_lang: SpellLang,
     /// Vistas nativas de vidrio líquido en macOS (ver glass.rs).
     glass: WindowGlass,
     /// Preferencia y caché de comprobación de nuevas versiones (apagada por defecto).
@@ -172,6 +176,9 @@ struct Unlocked {
     /// lugar del árbol (ver note_search.rs).
     filter: Entity<InputState>,
     _filter_subs: Vec<Subscription>,
+    /// Palabras ignoradas por el corrector en esta sesión (solo en memoria; se borran al
+    /// bloquear o cerrar el baúl).
+    ignored_words: Arc<IgnoredWords>,
 }
 
 impl NotesApp {
@@ -272,6 +279,7 @@ impl NotesApp {
 
         let appearance = Appearance::load(&settings_path(vaults.dir()));
         let app_theme = AppTheme::load(&theme_path(vaults.dir()));
+        let spell_lang = SpellLang::load(&spellcheck::settings_path(vaults.dir()));
         appearance::apply(appearance, app_theme, window, cx);
         // Con "Sistema", seguir al sistema también si cambia con la app abierta.
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
@@ -351,6 +359,7 @@ impl NotesApp {
             _sidebar_anim: None,
             appearance,
             app_theme,
+            spell_lang,
             glass: WindowGlass::new(),
             updates,
             available_update,
@@ -408,6 +417,23 @@ impl NotesApp {
             && let Screen::Unlocked(u) = &mut self.screen
         {
             u.status = format!("No se pudo guardar el tema: {e}").into();
+        }
+        cx.notify();
+    }
+
+    fn set_spell_lang(&mut self, spell_lang: SpellLang, cx: &mut Context<Self>) {
+        self.spell_lang = spell_lang;
+        if let Err(e) = spell_lang.save(&spellcheck::settings_path(self.vaults.dir()))
+            && let Screen::Unlocked(u) = &mut self.screen
+        {
+            u.status = format!("No se pudo guardar la ortografía: {e}").into();
+        }
+        if let Screen::Unlocked(u) = &self.screen
+            && let Some(editor) = &u.editor
+        {
+            editor
+                .doc
+                .update(cx, |d, cx| d.set_spell_lang(spell_lang, cx));
         }
         cx.notify();
     }
@@ -1125,6 +1151,7 @@ impl NotesApp {
     ) -> AnyElement {
         let current = self.appearance;
         let current_theme = self.app_theme;
+        let current_spell = self.spell_lang;
         let updates_enabled = self.updates.enabled;
         let checking_updates = self.checking_updates;
         let available_update = self.available_update;
@@ -1148,6 +1175,7 @@ impl NotesApp {
                 let for_vault = this.clone();
                 let for_import = this.clone();
                 let for_sort = this.clone();
+                let for_spell = this.clone();
                 let for_updates = this.clone();
                 menu.submenu_with_icon(
                     Some(Icon::new(appearance_icon)),
@@ -1213,6 +1241,26 @@ impl NotesApp {
                                     .checked(sort == sort_order)
                                     .on_click(move |_, _, cx| {
                                         this.update(cx, |this, cx| this.set_sort_order(sort, cx))
+                                            .ok();
+                                    }),
+                            );
+                        }
+                        sub
+                    },
+                )
+                .submenu_with_icon(
+                    Some(Icon::new(IconName::SpellCheck)),
+                    "Ortografía",
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for lang in SpellLang::ALL {
+                            let this = for_spell.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(lang.label())
+                                    .checked(lang == current_spell)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.set_spell_lang(lang, cx))
                                             .ok();
                                     }),
                             );

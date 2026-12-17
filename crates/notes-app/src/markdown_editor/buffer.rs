@@ -424,6 +424,11 @@ impl Buffer {
         self.replace_range_inner(range, replacement, true, false, false)
     }
 
+    /// Reemplaza una palabra completa como un paso propio de deshacer (`⌘Z`).
+    pub fn replace_word(&mut self, range: Range<usize>, replacement: &str) -> bool {
+        self.replace_range_inner(range, replacement, true, true, false)
+    }
+
     /// Reemplaza texto durante composición IME manteniendo `marked_range` activo mientras
     /// `replacement` no esté vacío. Si `mark_selected` es `None`, coloca el cursor al final
     /// del texto marcado (comportamiento de Wayland / `SetMarkedText`).

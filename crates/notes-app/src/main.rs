@@ -19,6 +19,7 @@ mod paths;
 mod secure_input;
 mod share;
 mod shortcuts;
+mod spellcheck;
 mod synthetic_input;
 mod system_lock;
 mod trash;

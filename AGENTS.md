@@ -38,6 +38,9 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        `v2.vault` (`prueba-v2`), `v3.vault` (`prueba-v3`) y `v4.vault`
                        (`prueba-v4`). No los regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
+  dictionaries/        Diccionarios Hunspell comprimidos (`es_ES` y `en_US`) incrustados
+                       en el binario y sus licencias completas (`LICENSE-es.txt`,
+                       `LICENSE-en.txt`).
   macos/               `Info.plist` (con `CFBundleDocumentTypes` para `.vault`), icono
                        (1024 px) y plantilla de los avisos de licencia
                        (`licencias-terceros.hbs`) de `notes.app`.
@@ -103,6 +106,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        lo crea `Vault::share_note`).
   src/shortcuts.rs     Atajos de teclado (`⌘` en macOS, `Ctrl` en Linux/Windows) y el
                        archivo `atajos` donde se guardan.
+  src/spellcheck.rs    Corrector ortográfico 100% en proceso (`spellbook` + diccionarios
+                       `es_ES`/`en_US` incrustados), preferencia `ortografia` y palabras
+                       ignoradas en memoria (`Zeroizing`).
   src/secure_input.rs  Entrada segura mientras la ventana está delante en macOS; en Linux
                        no hay protección posible y avisa siempre (GNOME y KDE dejan
                        escuchar el teclado y manejar la app).
@@ -213,8 +219,9 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    autobloqueo) salvo
    detrás de `cfg!(debug_assertions)` y una variable de entorno explícita.
 7. **Dependencias:** la superficie importa. No añadas crates a `notes-core` sin motivo
-   claro; en `notes-app`, prefiere lo que ya trae gpui-kit. Excepción aceptada:
-   `zxcvbn` para el medidor de fuerza de la contraseña.
+   claro; en `notes-app`, prefiere lo que ya trae gpui-kit. Excepciones aceptadas:
+   `zxcvbn` para el medidor de fuerza de la contraseña y `spellbook` (con `flate2`, ya
+   transitiva) para el corrector ortográfico en proceso.
 
 ## Variables de entorno
 

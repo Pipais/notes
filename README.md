@@ -190,8 +190,12 @@ Debian 13: [docs/debian.md](docs/debian.md).
   arriba y de abajo (fn⌃↑ y fn⌃↓ / Ctrl+RePág y Ctrl+AvPág), mandar la nota a la papelera
   (⇧⌘⌫ / Ctrl+Mayús+Retroceso), mostrar u ocultar la barra lateral (⌃⌘S / Ctrl+B) y
   bloquear (⌘L / Ctrl+L).
-- Modo claro, oscuro o el del sistema, y temas visuales en Ajustes → Tema (**Clásico**,
-  **Liquid Glass** con `NSGlassEffectView` nativo en macOS 26+ y **Papel**).
+- Modo claro, oscuro o el del sistema, temas visuales en Ajustes → Tema (**Clásico**,
+  **Liquid Glass** con `NSGlassEffectView` nativo en macOS 26+ y **Papel**) y corrector
+  ortográfico 100% local y sin autocorrección en Ajustes → Ortografía (**Español e inglés**
+  por defecto, **Español**, **Inglés** o **Desactivado**): subraya en rojo ondulado las
+  posibles faltas (saltando código, URLs, siglas y `camelCase`) y muestra sugerencias y
+  «Ignorar en esta sesión» al hacer clic o clic derecho sobre la palabra.
 - Comprobación opcional de nuevas versiones en Ajustes → Actualizaciones (**apagada por
   defecto**: solo se conecta a GitHub si la activas o pulsas «Comprobar ahora», una vez al
   día, sin enviar datos de tus notas y sin descargar ni instalar nada automáticamente).
@@ -231,6 +235,6 @@ nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.
 
 ## Licencia
 
-[MIT](LICENSE). Las licencias de las librerías que usa van en `notes.app`
-(`Contents/Resources/LICENCIAS-TERCEROS.txt`) y en el paquete `.deb`
-(`/usr/share/doc/notes/copyright`).
+[MIT](LICENSE). Las licencias de las librerías que usa (y de los diccionarios ortográficos
+`es_ES` y `en_US` incrustados) van en `notes.app` (`Contents/Resources/LICENCIAS-TERCEROS.txt`)
+y en el paquete `.deb` (`/usr/share/doc/notes/copyright`).

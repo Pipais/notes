@@ -58,8 +58,19 @@ impl NotesApp {
         };
         let (title_text, body_text) = (note.title().to_string(), note.body().to_string());
         let trashed = note.in_trash();
+        let spell_lang = self.spell_lang;
+        let ignored_words = u.ignored_words.clone();
 
-        let doc = cx.new(|cx| MarkdownEditor::new(&title_text, &body_text, trashed, cx));
+        let doc = cx.new(|cx| {
+            MarkdownEditor::new(
+                &title_text,
+                &body_text,
+                trashed,
+                spell_lang,
+                ignored_words,
+                cx,
+            )
+        });
         let subs = vec![cx.subscribe_in(
             &doc,
             window,

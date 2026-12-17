@@ -25,6 +25,7 @@ Contenido:
 - [16. Comprobación de actualizaciones (apagada por defecto)](#16-comprobación-de-actualizaciones-apagada-por-defecto)
 - [17. Enlaces seguros en el editor y sin imágenes remotas](#17-enlaces-seguros-en-el-editor-y-sin-imágenes-remotas)
 - [18. Abrir archivos `.vault` desde el Finder](#18-abrir-archivos-vault-desde-el-finder)
+- [19. Corrector ortográfico 100% en proceso](#19-corrector-ortográfico-100-en-proceso)
 - [Excepciones para desarrollo](#excepciones-para-desarrollo)
 - [Criptografía](#criptografía)
 
@@ -264,9 +265,11 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
 
 - **Qué protege:** que las notas acaben sin cifrar en archivos temporales, cachés o
   registros que un agente sí podría leer.
-- **Cómo:** la app no escribe nada sin cifrar salvo tres archivos pequeños junto a los
-  baúles: `apariencia` (modo claro u oscuro), `ultimo-baul` (el nombre del último baúl
-  abierto, para que salga elegido al volver) y `atajos` (las combinaciones de teclas).
+- **Cómo:** la app no escribe nada sin cifrar salvo unos pocos archivos pequeños de
+  preferencias junto a los baúles: `apariencia` (modo claro u oscuro), `tema` (tema visual),
+  `ortografia` (idioma del corrector: `es+en`, `es`, `en` o `no`), `ultimo-baul` (el nombre
+  del último baúl abierto, para que salga elegido al volver), `atajos` (las combinaciones
+  de teclas) y `actualizaciones` (si activas la comprobación de versiones).
   También crea un archivo vacío `<baúl>.lock` junto a cada baúl abierto para impedir que
   dos ventanas de `notes` lo abran a la vez y se pisen los cambios.
   Ninguno dice nada de las notas. Otro programa podría editarlos, pero como mucho
@@ -474,6 +477,36 @@ ejecutados: [docs/debian.md](debian.md).
   carpeta de baúles puede copiar o borrar archivos cifrados directamente (ver la tabla del
   [README](../README.md#qué-protege-y-qué-no)), aunque nunca puede leerlos sin la
   contraseña.
+
+## 19. Corrector ortográfico 100% en proceso
+
+- **Qué protege:** que el texto de tus notas salga de `notes` hacia el corrector del
+  sistema, a un subproceso externo (`hunspell`) o a la red. En macOS, `NSSpellChecker`
+  envía el texto por XPC al proceso aparte `AppleSpell` y guarda datos sin cifrar en
+  `~/Library/Spelling/` (`LocalDictionary`, `dynamic-counts.dat`), lo que rompería el
+  aislamiento del proceso endurecido.
+- **Cómo:**
+  - `notes` usa `spellbook` (Rust puro, `MPL-2.0`) dentro de su propio proceso, con los
+    diccionarios UTF-8 `es_ES` (`rla-es` v2.8, licencia elegida `MPL-2.0`) y `en_US`
+    (SCOWL 2020.12.07) comprimidos e incrustados en el binario (cubiertos por la firma de
+    `notes.app`, de solo lectura y sin red).
+  - La revisión y las sugerencias se ejecutan en un hilo en segundo plano sobre copias
+    temporales `Zeroizing<String>` que se borran al terminar. Solo devuelve rangos de bytes
+    y nunca modifica una palabra automáticamente: exige hacer clic en una sugerencia.
+  - «Ignorar en esta sesión» guarda las palabras únicamente en memoria (`Zeroizing`)
+    ligadas al baúl abierto; se borran al bloquear o cerrar la app y nunca se escriben en
+    el disco.
+  - Solo el idioma elegido se guarda sin cifrar en `ortografia` (`es+en`, `es`, `en` o
+    `no`), junto a `apariencia` y `tema`.
+- **Coste:** añade ~444 KB de diccionarios comprimidos en el binario y la dependencia
+  `spellbook` (más uso directo de `flate2`, ya presente en el árbol). Es un corrector
+  ortográfico palabra a palabra (con soporte para separar palabras pegadas como
+  `unapalabra` → `una palabra`), no contextual/neuronal: no distingue errores de contexto
+  como *haber* / *a ver*. Las palabras ignoradas no persisten tras bloquear.
+- **No cubre:** igual que el resto del editor (punto 2), las cadenas efímeras moldeadas
+  por GPUI para dibujar el menú de sugerencias siguen protegidas por el aislamiento de
+  memoria del proceso. Si otro programa edita `ortografia`, solo cambia el idioma del
+  corrector o lo activa/desactiva.
 
 ## Excepciones para desarrollo
 

@@ -157,15 +157,29 @@ cargo about generate --offline --locked --target "$RUST_TARGET" \
     "$RES/licencias-terceros.hbs" -o "$LICENCIAS"
 sed -E 's/<<beginOptional;[^>]*>>//g; s/<<endOptional>>//g; s/<<var;name=[^;]*;original=([^;]*);match=[^>]*>>/\1/g' \
     "$LICENCIAS" >> "$COPYRIGHT"
+# Avisos de los diccionarios ortográficos incrustados en el binario (no son crates de Cargo).
+{
+    printf '\n------------------------------------------------------------------------------------------\n'
+    printf 'Diccionario ortográfico español (es_ES v2.8 — rla-es)\n'
+    printf 'Origen: https://github.com/wooorm/dictionaries (commit 8cfea406b505e4d7df52d5a19bce525df98c54ab)\n'
+    printf 'Licencia elegida: MPL-2.0 (de la triple licencia GPL-3.0+ / LGPL-3.0+ / MPL-1.1+; texto MPL-2.0 arriba).\n\n'
+    cat crates/notes-app/dictionaries/LICENSE-es.txt
+    printf '\n------------------------------------------------------------------------------------------\n'
+    printf 'Diccionario ortográfico inglés (en_US 2020.12.07 — SCOWL)\n'
+    printf 'Origen: https://github.com/wooorm/dictionaries (commit 8cfea406b505e4d7df52d5a19bce525df98c54ab)\n\n'
+    cat crates/notes-app/dictionaries/LICENSE-en.txt
+    printf '\n'
+} >> "$COPYRIGHT"
 chmod 0644 "$COPYRIGHT"
 
 # Si el archivo de licencia de los iconos cambia (checksum en about.toml), cargo-about
 # solo avisa y lo deja fuera: aquí se convierte en error.
-if ! grep -q 'Lucide Icons and Contributors' "$COPYRIGHT"; then
-    echo "Falta la licencia de los iconos de Lucide: revisa LICENSE-LUCIDE de gpui-kit-assets" >&2
-    echo "y actualiza su checksum en about.toml." >&2
-    exit 1
-fi
+for marca in 'Lucide Icons and Contributors' 'Santiago Bosio' 'Kevin Atkinson'; do
+    if ! grep -q "$marca" "$COPYRIGHT"; then
+        echo "Falta el aviso de licencia esperado («$marca») en $COPYRIGHT." >&2
+        exit 1
+    fi
+done
 if ! grep -q '^Usada por:' "$COPYRIGHT"; then
     echo "El archivo de copyright no contiene los avisos de licencias de terceros." >&2
     exit 1

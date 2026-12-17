@@ -3,12 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Backspace, Copy as CopyAction, Cut as CutAction};
 use gpui_kit::*;
 use notes_core::Zeroizing;
+
+use crate::spellcheck::{self, IgnoredWords, SpellLang};
 
 use super::buffer::Buffer;
 use super::markdown::{
@@ -23,6 +26,8 @@ const TOP_PADDING: f32 = 12.0;
 const BOTTOM_PADDING: f32 = 120.0;
 const CARET_BLINK_MS: u64 = 530;
 const DRAG_AUTOSCROLL_MS: u64 = 16;
+const SPELLCHECK_DEBOUNCE_MS: u64 = 200;
+const MAX_SPELL_SUGGESTIONS: usize = 6;
 
 /// Eventos emitidos por el editor hacia `NotesApp`.
 #[derive(Clone, Debug)]
@@ -76,6 +81,8 @@ struct CodeBlockRect {
 #[derive(Clone, PartialEq, Eq)]
 struct LayoutKey {
     content_rev: u64,
+    spell_rev: u64,
+    suppressed_word: Option<(usize, usize)>,
     active_line: Option<usize>,
     marked: Option<(usize, usize)>,
     raw_mode: bool,
@@ -83,7 +90,7 @@ struct LayoutKey {
     content_left_bits: u32,
     content_width_bits: u32,
     dark_mode: bool,
-    palette_bits: [[u32; 4]; 4],
+    palette_bits: [[u32; 4]; 5],
     base_font: SharedString,
     mono_font: SharedString,
 }
@@ -213,6 +220,64 @@ impl EditorLayout {
         line.projected.link_at_display(disp_idx)
     }
 
+    /// Rango crudo de la palabra subrayada como error ortográfico bajo `pos`, si hay alguna.
+    fn spell_error_at(
+        &self,
+        pos: Point<Pixels>,
+        errors: &[Range<usize>],
+        suppressed: Option<(usize, usize)>,
+    ) -> Option<Range<usize>> {
+        if errors.is_empty() || !self.bounds.contains(&pos) {
+            return None;
+        }
+        let rel_y = pos.y - self.bounds.origin.y + self.scroll_y;
+        let line = self
+            .lines
+            .iter()
+            .find(|l| rel_y >= l.content_y && rel_y < l.content_y + l.text_height)?;
+        if pos.x < line.text_x {
+            return None;
+        }
+        let wrapped = line.wrapped.as_ref()?;
+        let local = point(pos.x - line.text_x, rel_y - line.content_y);
+        let disp_idx = wrapped
+            .index_for_position(local, line.metrics.line_height)
+            .ok()?;
+        for err in errors {
+            if err.end <= line.raw_range.start {
+                continue;
+            }
+            if err.start >= line.raw_range.end {
+                break;
+            }
+            if suppressed == Some((err.start, err.end)) {
+                continue;
+            }
+            let rs = err.start.saturating_sub(line.raw_range.start);
+            let re = (err.end.min(line.raw_range.end)).saturating_sub(line.raw_range.start);
+            let disp = line.projected.raw_range_to_display(rs..re);
+            if disp.start <= disp_idx && disp_idx < disp.end {
+                return Some(err.clone());
+            }
+        }
+        None
+    }
+
+    /// Rectángulo en coordenadas de ventana para anclar el menú de sugerencias bajo `range`.
+    fn range_anchor_bounds(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+        let (start_pt, height) = self.caret_rect(range.start)?;
+        let width = self
+            .caret_rect(range.end)
+            .filter(|(end_pt, _)| (px_f32(end_pt.y - start_pt.y)).abs() < 1.0)
+            .map(|(end_pt, _)| (end_pt.x - start_pt.x).max(px(16.)))
+            .unwrap_or(px(48.));
+        let bounds = Bounds::new(start_pt, size(width, height));
+        let vis_top = self.bounds.origin.y;
+        let vis_bottom = self.bounds.origin.y + self.bounds.size.height;
+        (bounds.origin.y + bounds.size.height >= vis_top && bounds.origin.y <= vis_bottom)
+            .then_some(bounds)
+    }
+
     fn scrollbar_geometry(&self, active: bool) -> Option<ScrollbarGeometry> {
         let bounds = self.bounds;
         if self.total_height <= bounds.size.height || bounds.size.height <= px(20.) {
@@ -276,6 +341,13 @@ impl DragMode {
     }
 }
 
+/// Menú flotante de sugerencias ortográficas (se borra con `Zeroizing` al cerrarse).
+struct SpellMenu {
+    range: Range<usize>,
+    word: Zeroizing<String>,
+    suggestions: Vec<Zeroizing<String>>,
+}
+
 /// Editor Markdown propio con buffer `Zeroizing`, Live Preview e IME nativo.
 pub struct MarkdownEditor {
     buffer: Buffer,
@@ -309,6 +381,22 @@ pub struct MarkdownEditor {
     search_query: String,
     search_matches: Vec<Range<usize>>,
     active_match: Option<usize>,
+    /// Corrector ortográfico en proceso (ver `spellcheck.rs`).
+    spell_lang: SpellLang,
+    ignored_words: Arc<IgnoredWords>,
+    spell_errors: Vec<Range<usize>>,
+    spell_rev: u64,
+    spell_epoch: usize,
+    _spell_task: Option<Task<()>>,
+    last_doc_len: usize,
+    last_line_count: usize,
+    /// Oculta el subrayado de la palabra que se está escribiendo hasta salir de ella.
+    suppress_word_at_caret: bool,
+    pending_spell_click: Option<Range<usize>>,
+    spell_menu_epoch: usize,
+    _spell_menu_task: Option<Task<()>>,
+    spell_menu: Option<SpellMenu>,
+    last_closed_spell: Option<(Range<usize>, Instant)>,
     layout: Rc<RefCell<EditorLayout>>,
 }
 
@@ -323,16 +411,27 @@ impl Focusable for MarkdownEditor {
 impl Drop for MarkdownEditor {
     fn drop(&mut self) {
         self.dragging_flag.set(false);
+        self.spell_menu = None;
+        self.spell_errors.clear();
         self.layout.borrow_mut().clear();
     }
 }
 
 impl MarkdownEditor {
-    pub fn new(title: &str, body: &str, readonly: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        title: &str,
+        body: &str,
+        readonly: bool,
+        spell_lang: SpellLang,
+        ignored_words: Arc<IgnoredWords>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut buffer = Buffer::from_note(title, body);
-        // Al abrir una nota ya existente, colocar el cursor al final del título o al inicio.
+        // Al abrir una nota ya existente, colocar el cursor al inicio.
         buffer.set_cursor(0);
-        Self {
+        let last_doc_len = buffer.len();
+        let last_line_count = buffer.line_ranges().len();
+        let mut editor = Self {
             buffer,
             content_rev: 0,
             readonly,
@@ -357,8 +456,220 @@ impl MarkdownEditor {
             search_query: String::new(),
             search_matches: Vec::new(),
             active_match: None,
+            spell_lang,
+            ignored_words,
+            spell_errors: Vec::new(),
+            spell_rev: 0,
+            spell_epoch: 0,
+            _spell_task: None,
+            last_doc_len,
+            last_line_count,
+            suppress_word_at_caret: false,
+            pending_spell_click: None,
+            spell_menu_epoch: 0,
+            _spell_menu_task: None,
+            spell_menu: None,
+            last_closed_spell: None,
             layout: Rc::new(RefCell::new(EditorLayout::default())),
+        };
+        editor.schedule_spellcheck(Duration::ZERO, cx);
+        editor
+    }
+
+    pub fn set_spell_lang(&mut self, lang: SpellLang, cx: &mut Context<Self>) {
+        if self.spell_lang == lang {
+            return;
         }
+        self.spell_lang = lang;
+        self.close_spell_menu(false, cx);
+        if !lang.is_enabled() {
+            self.spell_epoch = self.spell_epoch.wrapping_add(1);
+            self._spell_task = None;
+            self.clear_spell_errors();
+            cx.notify();
+        } else {
+            self.schedule_spellcheck(Duration::ZERO, cx);
+        }
+    }
+
+    fn clear_spell_errors(&mut self) {
+        if !self.spell_errors.is_empty() {
+            self.spell_errors.clear();
+            self.spell_rev = self.spell_rev.wrapping_add(1);
+        }
+    }
+
+    fn suppressed_spell_word(&self, focused: bool) -> Option<(usize, usize)> {
+        if !self.suppress_word_at_caret
+            || self.readonly
+            || !focused
+            || !self.buffer.selection().is_empty()
+        {
+            return None;
+        }
+        let head = self.buffer.head();
+        self.spell_errors
+            .iter()
+            .find(|r| r.start < head && head <= r.end)
+            .map(|r| (r.start, r.end))
+    }
+
+    fn adjust_spell_errors_on_edit(&mut self) {
+        let cur_len = self.buffer.len();
+        let delta = cur_len as isize - self.last_doc_len as isize;
+        self.last_doc_len = cur_len;
+        let cur_lines = self.buffer.line_ranges().len();
+        let same_line_count = cur_lines == self.last_line_count;
+        self.last_line_count = cur_lines;
+        if self.spell_errors.is_empty() {
+            return;
+        }
+        if !same_line_count {
+            self.clear_spell_errors();
+            return;
+        }
+        let line_range = self.buffer.line_range_at(self.buffer.head());
+        let line_start = line_range.start;
+        let old_line_end = (line_range.end as isize - delta).max(line_start as isize) as usize;
+        let mut shifted = Vec::with_capacity(self.spell_errors.len());
+        for r in self.spell_errors.drain(..) {
+            if r.end <= line_start {
+                shifted.push(r);
+            } else if r.start >= old_line_end {
+                let ns = (r.start as isize + delta).max(0) as usize;
+                let ne = (r.end as isize + delta).max(ns as isize) as usize;
+                if ne <= cur_len {
+                    shifted.push(ns..ne);
+                }
+            }
+        }
+        self.spell_errors = shifted;
+        self.spell_rev = self.spell_rev.wrapping_add(1);
+    }
+
+    fn schedule_spellcheck(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.spell_epoch = self.spell_epoch.wrapping_add(1);
+        if self.readonly || !self.spell_lang.is_enabled() {
+            self._spell_task = None;
+            return;
+        }
+        let epoch = self.spell_epoch;
+        let rev = self.content_rev;
+        let lang = self.spell_lang;
+        let ignored = self.ignored_words.clone();
+        self._spell_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let snapshot = this
+                .update(cx, |this, _| {
+                    (this.spell_epoch == epoch && this.content_rev == rev)
+                        .then(|| Zeroizing::new(this.buffer.text().to_string()))
+                })
+                .ok()
+                .flatten();
+            let Some(snapshot) = snapshot else {
+                return;
+            };
+            let errors = cx
+                .background_executor()
+                .spawn(async move { spellcheck::check_document(&snapshot, lang, &ignored) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.spell_epoch != epoch || this.content_rev != rev {
+                    return;
+                }
+                if this.spell_errors != errors {
+                    this.spell_errors = errors;
+                    this.spell_rev = this.spell_rev.wrapping_add(1);
+                }
+                this._spell_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn request_spell_menu(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if self.readonly || !self.spell_lang.is_enabled() {
+            return;
+        }
+        let Some(slice) = self.buffer.text().get(range.clone()) else {
+            return;
+        };
+        let word = Zeroizing::new(slice.to_string());
+        let lang = self.spell_lang;
+        let rev = self.content_rev;
+        self.spell_menu_epoch = self.spell_menu_epoch.wrapping_add(1);
+        let epoch = self.spell_menu_epoch;
+        let word_for_bg = word.clone();
+        self._spell_menu_task = Some(cx.spawn(async move |this, cx| {
+            let suggestions = cx
+                .background_executor()
+                .spawn(
+                    async move { spellcheck::suggest(lang, &word_for_bg, MAX_SPELL_SUGGESTIONS) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.spell_menu_epoch != epoch || this.content_rev != rev || this.readonly {
+                    return;
+                }
+                this.spell_menu = Some(SpellMenu {
+                    range,
+                    word,
+                    suggestions,
+                });
+                this._spell_menu_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn close_spell_menu(&mut self, notify: bool, cx: &mut Context<Self>) {
+        self.spell_menu_epoch = self.spell_menu_epoch.wrapping_add(1);
+        self._spell_menu_task = None;
+        if let Some(menu) = self.spell_menu.take() {
+            self.last_closed_spell = Some((menu.range, Instant::now()));
+            if notify {
+                cx.notify();
+            }
+        }
+    }
+
+    fn apply_spell_suggestion(
+        &mut self,
+        range: Range<usize>,
+        expected: &str,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_spell_menu(false, cx);
+        if self.readonly || self.buffer.text().get(range.clone()) != Some(expected) {
+            cx.notify();
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        if self.buffer.replace_word(range, replacement) {
+            self.mark_edited(window, cx);
+            self.suppress_word_at_caret = false;
+            self.schedule_spellcheck(Duration::ZERO, cx);
+        }
+    }
+
+    fn ignore_spell_word(&mut self, word: &str, cx: &mut Context<Self>) {
+        self.close_spell_menu(false, cx);
+        self.ignored_words.ignore(word);
+        let key = Zeroizing::new(spellcheck::normalize_key(word));
+        let text = self.buffer.text();
+        let before = self.spell_errors.len();
+        self.spell_errors.retain(|r| {
+            text.get(r.clone())
+                .is_none_or(|s| spellcheck::normalize_key(s) != key.as_str())
+        });
+        if self.spell_errors.len() != before {
+            self.spell_rev = self.spell_rev.wrapping_add(1);
+        }
+        cx.notify();
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,6 +697,7 @@ impl MarkdownEditor {
     pub fn set_raw_mode(&mut self, raw: bool, cx: &mut Context<Self>) {
         if self.raw_mode != raw {
             self.raw_mode = raw;
+            self.close_spell_menu(false, cx);
             self.clear_hovered_link(cx);
             cx.notify();
         }
@@ -404,6 +716,7 @@ impl MarkdownEditor {
         }
         window.focus(&self.focus_handle, cx);
         if f(&mut self.buffer) {
+            self.clear_spell_errors();
             self.mark_edited(window, cx);
         } else {
             self.reset_blink(cx);
@@ -465,6 +778,7 @@ impl MarkdownEditor {
             .marked_range()
             .unwrap_or_else(|| self.buffer.selection());
         if self.buffer.replace_range(range, text) {
+            self.clear_spell_errors();
             self.mark_edited(window, cx);
         }
     }
@@ -559,6 +873,11 @@ impl MarkdownEditor {
 
     fn mark_edited(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.content_rev = self.content_rev.wrapping_add(1);
+        self.close_spell_menu(false, cx);
+        self.pending_spell_click = None;
+        self.suppress_word_at_caret = true;
+        self.adjust_spell_errors_on_edit();
+        self.schedule_spellcheck(Duration::from_millis(SPELLCHECK_DEBOUNCE_MS), cx);
         self.goal_x = None;
         self.reveal_caret = true;
         self.recompute_search(false);
@@ -584,6 +903,8 @@ impl MarkdownEditor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_spell_menu(false, cx);
+        self.suppress_word_at_caret = false;
         if clear_goal_x {
             self.goal_x = None;
         }
@@ -655,6 +976,12 @@ impl MarkdownEditor {
         } else {
             m.control && !m.platform && !m.alt
         };
+
+        if key == "escape" && self.spell_menu.is_some() {
+            self.close_spell_menu(true, cx);
+            cx.stop_propagation();
+            return;
+        }
 
         // Copiar y cortar pasan siempre por `NotesApp::copy_selection` -> `clipboard.rs`.
         if primary && !m.shift && key == "c" {
@@ -774,6 +1101,7 @@ impl MarkdownEditor {
                 self.buffer.undo()
             };
             if changed {
+                self.clear_spell_errors();
                 self.mark_edited(window, cx);
             }
             cx.stop_propagation();
@@ -781,6 +1109,7 @@ impl MarkdownEditor {
         }
         if !cfg!(target_os = "macos") && primary && !m.shift && key == "y" {
             if self.buffer.redo() {
+                self.clear_spell_errors();
                 self.mark_edited(window, cx);
             }
             cx.stop_propagation();
@@ -797,6 +1126,7 @@ impl MarkdownEditor {
                 _ => false,
             };
             if formatted {
+                self.clear_spell_errors();
                 self.mark_edited(window, cx);
                 cx.stop_propagation();
                 return;
@@ -811,6 +1141,7 @@ impl MarkdownEditor {
                 _ => false,
             };
             if formatted {
+                self.clear_spell_errors();
                 self.mark_edited(window, cx);
                 cx.stop_propagation();
                 return;
@@ -927,9 +1258,44 @@ impl MarkdownEditor {
         self.mark_selection_moved(false, window, cx);
     }
 
+    fn on_secondary_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.pending_spell_click = None;
+        self.suppress_word_at_caret = false;
+        self.close_spell_menu(false, cx);
+        if self.readonly || !self.spell_lang.is_enabled() {
+            cx.notify();
+            return;
+        }
+        let hit = self
+            .layout
+            .borrow()
+            .spell_error_at(ev.position, &self.spell_errors, None);
+        if let Some(range) = hit {
+            self.buffer.set_cursor(range.end);
+            self.request_spell_menu(range, cx);
+            cx.stop_propagation();
+        }
+        cx.notify();
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos") && ev.modifiers.control && ev.click_count == 1 {
+            self.on_secondary_mouse_down(ev, window, cx);
+            return;
+        }
+        let was_focused = self.focus_handle.is_focused(window);
+        let suppressed_before = self.suppressed_spell_word(was_focused);
         window.focus(&self.focus_handle, cx);
         self.buffer.set_marked_range(None);
+        self.pending_spell_click = None;
+        let same_as_open = self.spell_menu.as_ref().map(|m| m.range.clone());
+        self.close_spell_menu(false, cx);
 
         // Barra de desplazamiento: arrastrar el pulgar o pulsar el carril para saltar sin
         // perder la selección actual (permite hacer clic, bajar y Mayús+clic).
@@ -995,6 +1361,25 @@ impl MarkdownEditor {
                     self.buffer.set_selection(self.buffer.anchor(), offset);
                 } else {
                     self.buffer.set_cursor(offset);
+                    if !self.readonly
+                        && self.spell_lang.is_enabled()
+                        && !ev.modifiers.alt
+                        && !ev.modifiers.control
+                        && !primary_link_modifier(ev.modifiers)
+                        && let Some(range) = self.layout.borrow().spell_error_at(
+                            ev.position,
+                            &self.spell_errors,
+                            suppressed_before,
+                        )
+                    {
+                        let just_closed = same_as_open.as_ref() == Some(&range)
+                            || self.last_closed_spell.as_ref().is_some_and(|(r, t)| {
+                                *r == range && t.elapsed() < Duration::from_millis(80)
+                            });
+                        if !just_closed {
+                            self.pending_spell_click = Some(range);
+                        }
+                    }
                 }
                 DragMode::Char
             }
@@ -1025,15 +1410,26 @@ impl MarkdownEditor {
     }
 
     fn stop_drag(&mut self, cx: &mut Context<Self>) {
+        let pending_spell = self.pending_spell_click.take();
         if !self.drag_mode.is_active() {
             return;
         }
         let was_scrollbar = self.drag_mode.is_scrollbar();
+        let was_moved = self.drag_moved;
         self.drag_mode = DragMode::None;
         self.dragging_flag.set(false);
         self.drag_moved = false;
         self.drag_scroll_epoch = self.drag_scroll_epoch.wrapping_add(1);
         self._drag_scroll_task = None;
+        if let Some(range) = pending_spell
+            && !was_scrollbar
+            && !was_moved
+            && self.buffer.selection().is_empty()
+            && self.buffer.head() >= range.start
+            && self.buffer.head() <= range.end
+        {
+            self.request_spell_menu(range, cx);
+        }
         if was_scrollbar {
             cx.notify();
         }
@@ -1291,6 +1687,7 @@ impl MarkdownEditor {
         };
         let next = (self.scroll_y - delta_y).clamp(px(0.), max_scroll);
         if next != self.scroll_y {
+            self.close_spell_menu(false, cx);
             self.scroll_y = next;
             self.layout.borrow_mut().scroll_y = next;
             self.reveal_caret = false;
@@ -1302,6 +1699,104 @@ impl MarkdownEditor {
             }
             cx.notify();
         }
+    }
+    /// Menú flotante de sugerencias ortográficas; no roba el foco al editor para poder
+    /// seguir escribiendo o borrar directamente si no se quiere ninguna sugerencia.
+    fn render_spell_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.spell_menu.as_ref()?;
+        let anchor = self.layout.borrow().range_anchor_bounds(&menu.range)?;
+        let theme = cx.theme().clone();
+        let range = menu.range.clone();
+        let word = menu.word.clone();
+
+        let mut panel = div()
+            .id("spell-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(156.))
+            .max_w(px(260.))
+            .p_1()
+            .rounded_md()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_spell_menu(true, cx)));
+
+        if menu.suggestions.is_empty() {
+            panel = panel.child(
+                div()
+                    .px_2p5()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Sin sugerencias"),
+            );
+        } else {
+            let hover_bg = theme.accent;
+            for (ix, sug) in menu.suggestions.iter().enumerate() {
+                let label = sug.to_string();
+                let r = range.clone();
+                let expected = word.clone();
+                let replacement = sug.clone();
+                panel = panel.child(
+                    div()
+                        .id(("spell-sug", ix))
+                        .px_2p5()
+                        .py_1()
+                        .rounded_sm()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_spell_suggestion(
+                                r.clone(),
+                                expected.as_str(),
+                                replacement.as_str(),
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(label),
+                );
+            }
+        }
+
+        let hover_bg = theme.accent;
+        let word_to_ignore = word;
+        panel = panel.child(div().h(px(1.)).my_1().bg(theme.border)).child(
+            div()
+                .id("spell-ignore")
+                .px_2p5()
+                .py_1()
+                .rounded_sm()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ignore_spell_word(word_to_ignore.as_str(), cx);
+                }))
+                .child("Ignorar en esta sesión"),
+        );
+
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .attach(anchor, Anchor::BottomLeft)
+                    .offset(point(px(0.), px(4.)))
+                    .child(panel),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 }
 
@@ -1463,6 +1958,10 @@ impl Render for MarkdownEditor {
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_hover(cx.listener(Self::on_hover))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::on_secondary_mouse_down),
+            )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1476,6 +1975,7 @@ impl Render for MarkdownEditor {
                 )
                 .size_full(),
             )
+            .children(self.render_spell_menu(cx))
     }
 }
 
@@ -1625,7 +2125,18 @@ fn prepaint_editor(
     let base_font_family = theme.font_family.clone();
     let mono_font_family = theme.mono_font_family.clone();
 
-    let (content_rev, head, active_line, marked, readonly, raw_mode, mut scroll_y, reveal_caret) = {
+    let (
+        content_rev,
+        spell_rev,
+        suppressed_word,
+        head,
+        active_line,
+        marked,
+        readonly,
+        raw_mode,
+        mut scroll_y,
+        reveal_caret,
+    ) = {
         let editor = entity.read(cx);
         let focused = editor.focus_handle.is_focused(window);
         // Solo expandir la línea del ancla (no todas las de una selección multilínea):
@@ -1635,6 +2146,8 @@ fn prepaint_editor(
             .then(|| editor.buffer.line_index_at(editor.buffer.anchor()));
         (
             editor.content_rev,
+            editor.spell_rev,
+            editor.suppressed_spell_word(focused),
             editor.buffer.head(),
             active_line,
             editor.buffer.marked_range(),
@@ -1651,6 +2164,8 @@ fn prepaint_editor(
 
     let key = LayoutKey {
         content_rev,
+        spell_rev,
+        suppressed_word,
         active_line,
         marked: marked.as_ref().map(|r| (r.start, r.end)),
         raw_mode,
@@ -1663,6 +2178,7 @@ fn prepaint_editor(
             hsla_bits(theme.muted_foreground),
             hsla_bits(theme.link),
             hsla_bits(theme.muted),
+            hsla_bits(theme.danger),
         ],
         base_font: base_font_family.clone(),
         mono_font: mono_font_family.clone(),
@@ -1672,11 +2188,12 @@ fn prepaint_editor(
     let rebuilt = if cache_hit {
         None
     } else {
-        let (text_snapshot, line_ranges) = {
+        let (text_snapshot, line_ranges, spell_errors) = {
             let editor = entity.read(cx);
             (
                 Zeroizing::new(editor.buffer.text().to_string()),
                 editor.buffer.line_ranges(),
+                editor.spell_errors.clone(),
             )
         };
 
@@ -1717,10 +2234,34 @@ fn prepaint_editor(
                         projected.raw_range_to_display((s - raw_range.start)..(e - raw_range.start))
                     })
                 });
+                let line_misspelled: Vec<Range<usize>> = if readonly || spell_errors.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut out = Vec::new();
+                    let start_ix = spell_errors.partition_point(|r| r.end <= raw_range.start);
+                    for err in &spell_errors[start_ix..] {
+                        if err.start >= raw_range.end {
+                            break;
+                        }
+                        if suppressed_word == Some((err.start, err.end)) {
+                            continue;
+                        }
+                        let rs = err.start.max(raw_range.start) - raw_range.start;
+                        let re = err.end.min(raw_range.end) - raw_range.start;
+                        if rs < re && raw.is_char_boundary(rs) && raw.is_char_boundary(re) {
+                            let disp = projected.raw_range_to_display(rs..re);
+                            if disp.start < disp.end {
+                                out.push(disp);
+                            }
+                        }
+                    }
+                    out
+                };
                 let runs = build_text_runs(
                     &projected,
                     metrics,
                     line_marked,
+                    &line_misspelled,
                     &base_font_family,
                     &mono_font_family,
                     &theme,
@@ -1909,6 +2450,7 @@ fn build_text_runs(
     projected: &ProjectedLine,
     metrics: LineMetrics,
     marked: Option<Range<usize>>,
+    misspelled: &[Range<usize>],
     base_family: &SharedString,
     mono_family: &SharedString,
     theme: &gpui_kit::component::Theme,
@@ -1918,13 +2460,17 @@ fn build_text_runs(
         return Vec::new();
     }
 
-    // Puntos de corte: fronteras de spans y del rango IME marcado (si existe).
+    // Puntos de corte: fronteras de spans, rango IME y palabras con error ortográfico.
     let mut cuts = vec![0usize, total];
     for span in &projected.spans {
         cuts.push(span.range.start.min(total));
         cuts.push(span.range.end.min(total));
     }
     if let Some(m) = &marked {
+        cuts.push(m.start.min(total));
+        cuts.push(m.end.min(total));
+    }
+    for m in misspelled {
         cuts.push(m.start.min(total));
         cuts.push(m.end.min(total));
     }
@@ -1947,6 +2493,7 @@ fn build_text_runs(
             .find(|s| s.range.start <= a && b <= s.range.end)
             .map_or(InlineStyle::default(), |s| s.style);
         let in_marked = marked.as_ref().is_some_and(|m| m.start <= a && b <= m.end);
+        let in_misspelled = misspelled.iter().any(|m| m.start <= a && b <= m.end);
 
         let weight = if style.bold {
             FontWeight::BOLD
@@ -1982,6 +2529,12 @@ fn build_text_runs(
                 thickness: px(1.5),
                 color: Some(theme.foreground),
                 wavy: false,
+            })
+        } else if in_misspelled {
+            Some(UnderlineStyle {
+                thickness: px(1.2),
+                color: Some(theme.danger),
+                wavy: true,
             })
         } else if style.link {
             Some(UnderlineStyle {

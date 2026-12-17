@@ -21,6 +21,9 @@ zxcvbn = { version = "3", default-features = false }
 # Comprobación opcional de nuevas versiones por HTTPS usando el TLS del sistema (ver updates.rs).
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 serde_json = "1"
+# Corrector ortográfico 100% en proceso (compatible con diccionarios Hunspell; ver spellcheck.rs).
+spellbook = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
