@@ -181,9 +181,9 @@ Debian 13: [docs/debian.md](docs/debian.md).
   arriba (⋯ → Fijar arriba) y ordenar por última modificación, fecha de creación o
   título (Ajustes → Ordenar notas); el orden se guarda cifrado dentro del baúl.
 - Buscar en todas las notas (⇧⌘F / Ctrl+Mayús+F), en título, texto y nombres de adjuntos,
-  sin distinguir mayúsculas ni tildes, también en la papelera; y dentro de la nota abierta
-  (⌘F / Ctrl+F). La búsqueda se hace en memoria, sobre el baúl abierto: no se guarda ningún
-  índice en el disco.
+  sin distinguir mayúsculas ni tildes (palabras sueltas o frases exactas entre comillas
+  `"…"`), también en la papelera; y dentro de la nota abierta (⌘F / Ctrl+F). La búsqueda
+  se hace en memoria, sobre el baúl abierto: no se guarda ningún índice en el disco.
 - Atajos de teclado que se pueden cambiar en Ajustes → Atajos de teclado (con ⌘ en macOS
   y Ctrl en Linux): buscar en todas (⇧⌘F / Ctrl+Mayús+F), buscar en la nota
   (⌘F / Ctrl+F), nota nueva (⌘N / Ctrl+N), carpeta nueva (⇧⌘N / Ctrl+Mayús+N), nota de

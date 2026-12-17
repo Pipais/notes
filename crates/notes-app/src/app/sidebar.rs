@@ -419,30 +419,30 @@ impl NotesApp {
     }
 
     /// Abre una nota; si se está buscando en todas, busca también dentro de ella para
-    /// resaltar dónde aparece (la primera palabra que aparezca en el título o el texto; si
-    /// solo coincidió un adjunto, no abre una búsqueda vacía dentro de la nota).
+    /// resaltar dónde aparece (priorizando la frase completa si sale seguida; si solo
+    /// coincidió un adjunto, no abre una búsqueda vacía dentro de la nota).
     fn open_result(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_note(id, window, cx);
         let Screen::Unlocked(u) = &self.screen else {
             return;
         };
         let text = u.filter.read(cx).value();
-        if text.trim().is_empty() {
+        let Some(query) = Query::new(&text) else {
             return;
-        }
+        };
         let filter = u.filter.clone();
-        let word = u.vault.get(id).and_then(|note| {
-            text.split_whitespace()
-                .find(|w| Query::new(w).is_some_and(|q| q.matches(note.title(), note.body(), [])))
-                .map(str::to_string)
-        });
-        if let Some(word) = word {
+        let term = u
+            .vault
+            .get(id)
+            .and_then(|note| query.in_note_term(note.title(), note.body()))
+            .map(str::to_string);
+        if let Some(term) = term {
             self.open_search(window, cx);
             if let Screen::Unlocked(u) = &self.screen
                 && let Some(search) = &u.search
             {
                 let input = search.input.clone();
-                input.update(cx, |s, cx| s.set_value(word, window, cx));
+                input.update(cx, |s, cx| s.set_value(term, window, cx));
                 self.run_search(cx);
             }
         } else {
@@ -1141,8 +1141,9 @@ fn styled_snippet(
         .with_highlights((start < end).then_some((start..end, highlight)))
 }
 
-/// Notas que coinciden con la búsqueda: las normales (de más reciente a más antigua) y,
-/// aparte, las de la papelera (la última eliminada primero).
+/// Notas que coinciden con la búsqueda: las normales (según el orden del baúl,
+/// priorizando las que contienen la frase entera seguida) y, aparte, las de la papelera
+/// (la última eliminada primero).
 pub(super) fn search_notes<'a>(u: &'a Unlocked, query: &Query) -> (Vec<&'a Note>, Vec<&'a Note>) {
     let hit = |n: &Note| {
         query.matches(
@@ -1151,9 +1152,17 @@ pub(super) fn search_notes<'a>(u: &'a Unlocked, query: &Query) -> (Vec<&'a Note>
             n.attachments().iter().map(|a| a.name()),
         )
     };
-    let found = sorted_notes(&u.vault, |n| !n.in_trash() && hit(n));
+    let exact = |n: &Note| {
+        query.matches_full_phrase(
+            n.title(),
+            n.body(),
+            n.attachments().iter().map(|a| a.name()),
+        )
+    };
+    let mut found = sorted_notes(&u.vault, |n| !n.in_trash() && hit(n));
+    found.sort_by_cached_key(|n| !exact(n));
     let mut trashed = sorted_notes(&u.vault, |n| n.in_trash() && hit(n));
-    trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
+    trashed.sort_by_cached_key(|n| (!exact(n), std::cmp::Reverse(n.deleted_at())));
     (found, trashed)
 }
 
