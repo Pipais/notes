@@ -179,9 +179,11 @@ Debian 13: [docs/debian.md](docs/debian.md).
   arrastran a una carpeta, a la papelera o al hueco de la lista (sin carpeta); sacarlas
   de la papelera así las restaura. Las carpetas se arrastran dentro de otra o al hueco
   de la lista (primer nivel), o se mueven con ⋯ → Mover a; eliminar una manda a la
-  papelera las notas de todas sus subcarpetas. La app no pregunta antes de eliminar: la
-  barra de abajo ofrece «Deshacer» durante 10 segundos (también al borrar del todo o
-  vaciar la papelera).
+  papelera las notas de todas sus subcarpetas. Las carpetas plegadas se recuerdan
+  (cifradas, dentro del baúl) y la barra lateral se ensancha arrastrando su borde (doble
+  clic: ancho por defecto). La app no pregunta antes de eliminar: la barra de abajo
+  ofrece «Deshacer» durante 10 segundos (también al borrar del todo o vaciar la
+  papelera).
 - Cada nota muestra cuándo se cambió ("hace 5 min", "ayer", "3 dic"). Se pueden fijar
   arriba (⋯ → Fijar arriba) y ordenar por última modificación, fecha de creación o
   título (Ajustes → Ordenar notas); el orden se guarda cifrado dentro del baúl.

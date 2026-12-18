@@ -22,10 +22,11 @@ está en `docs/debian.md`, y la lista de trabajo en `TODO.md`.
 ```
 crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de plataforma.
   src/crypto.rs        Todas las primitivas (Argon2id, XChaCha20-Poly1305, RNG).
-  src/format.rs        Formato binario del archivo (v5; lee de la v1 a la v4): cabecera, límites
+  src/format.rs        Formato binario del archivo (v6; lee de la v1 a la v5): cabecera, límites
                        de Argon2.
-  src/codec.rs         Serialización en claro de ajustes, carpetas, notas y adjuntos (v1 a v5), con
-                       relleno a 4 KiB.
+  src/codec.rs         Serialización en claro de ajustes, carpetas, notas y adjuntos (v1 a v6), con
+                       relleno a 4 KiB. Desde la v6, ajustes ampliables con etiqueta (las
+                       carpetas plegadas; los desconocidos se conservan al guardar).
   src/note.rs          `Note`, `Folder` y sus identificadores.
   src/attachment.rs    Adjuntos: cada uno en su archivo cifrado con su propia clave, en
                        `<baúl>.adjuntos`.
@@ -35,8 +36,9 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        (`share_note`) y comprobar un archivo sin contraseña (`check_file`).
   tests/fixtures/      Baúles reales de versiones anteriores del formato, para comprobar
                        que se siguen abriendo: `v1.vault` (contraseña `prueba-v1`),
-                       `v2.vault` (`prueba-v2`), `v3.vault` (`prueba-v3`) y `v4.vault`
-                       (`prueba-v4`). No los regeneres.
+                       `v2.vault` (`prueba-v2`), `v3.vault` (`prueba-v3`), `v4.vault`
+                       (`prueba-v4`) y `v5.vault` (`prueba-v5`, con su adjunto dentro:
+                       creado con `save_copy`). No los regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   dictionaries/        Diccionarios Hunspell comprimidos (`es_ES` y `en_US`) incrustados
                        en el binario, las 30.000 palabras más usadas en español para el
@@ -234,7 +236,10 @@ Antes de dar un cambio por terminado: `fmt`, `clippy` sin avisos y tests en verd
    Antes de cambiarlo, guarda en `tests/fixtures/` un baúl real creado con el código
    anterior (como los de `tests/fixtures/`) y un test que lo abra. Los ajustes que
    afectan a la seguridad (como el autobloqueo) van dentro del baúl, no en archivos
-   sin cifrar que otro programa podría editar.
+   sin cifrar que otro programa podría editar. Para guardar un ajuste nuevo dentro del
+   baúl no hace falta cambiar el formato: dale la siguiente etiqueta de los ajustes
+   ampliables de `codec.rs` (solo hay que subir `VERSION` si una versión anterior de la
+   app no debe abrir el baúl sin entenderlo).
 6. **No debilites las protecciones** (el runtime endurecido de `empaquetar-macos.sh`,
    sin derechos extra; `hardening.rs`, `capture.rs`, `accessibility.rs`,
    `synthetic_input.rs`, `secure_input.rs`, `clipboard.rs`, `system_lock.rs`,
@@ -285,7 +290,7 @@ archivo temporal y bórralo al terminar.
 - La accesibilidad de macOS puede escribir en un campo de solo lectura: `set_readonly`
   no protege datos por sí solo (ver cómo lo trata `on_edit` con la papelera).
 - Para probar la migración de formato, abre una copia de un baúl de `tests/fixtures/`
-  (`v1.vault` a `v4.vault`).
+  (`v1.vault` a `v5.vault`).
 - Para probar adjuntos sin diálogos, se pueden añadir a un baúl de prueba con un
   ejemplo temporal de `notes-core` (`Vault::add_attachment`) antes de abrir la app.
   Adjuntar con el diálogo, arrastrar desde el Finder y guardar una copia necesitan la

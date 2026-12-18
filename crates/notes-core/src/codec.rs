@@ -1,16 +1,20 @@
 //! Serialización del contenido en claro (ajustes, carpetas y notas) antes de cifrarlo.
 //!
-//! Siempre se escribe la versión 5. Las anteriores se siguen leyendo, porque un usuario
+//! Siempre se escribe la versión 6. Las anteriores se siguen leyendo, porque un usuario
 //! nunca debe perder un baúl por actualizar. La versión es la de la cabecera del archivo
 //! ([`crate::format::VERSION`]).
 //!
-//! Versión 5:
+//! Versión 6:
 //!
 //! ```text
 //! u64     longitud del contenido útil (sin el relleno)
 //! u8+4    autobloqueo: 1 y segundos sin actividad (u32), o 0 y ceros si solo se bloquea
 //!         al suspender o al bloquear la pantalla
 //! u8      orden de las notas: 0 última modificación, 1 creación, 2 título
+//! u32     número de ajustes ampliables
+//! por ajuste, de menor a mayor etiqueta y sin repetirla:
+//!   u16   etiqueta (desde 1)
+//!   u32   longitud, y sus bytes
 //! u32     número de carpetas
 //! por carpeta:
 //!   16    id
@@ -41,7 +45,20 @@
 //! relleno con ceros hasta un múltiplo de PAD_BLOCK
 //! ```
 //!
-//! Versión 4: igual, pero sin adjuntos (ni por nota ni incluidos).
+//! Ajustes ampliables que se conocen:
+//!
+//! ```text
+//! 1       carpetas plegadas en la barra lateral: u32 número, y el id (16) de cada una
+//! ```
+//!
+//! Para guardar un ajuste nuevo basta con darle la siguiente etiqueta, sin subir la
+//! versión. Una versión anterior de la app que no conozca la etiqueta la conserva tal
+//! cual al guardar y no la usa; si eso no basta (si una versión anterior no debe abrir
+//! el baúl sin entender el ajuste), hay que subir la versión.
+//!
+//! Versión 5: igual, pero sin ajustes ampliables (no hay carpetas plegadas).
+//!
+//! Versión 4: como la 5, pero sin adjuntos (ni por nota ni incluidos).
 //!
 //! Versión 3: igual, pero sin el orden (se toma el de por defecto) ni el campo de fijada
 //! (ninguna lo está).
@@ -70,14 +87,22 @@ pub const PAD_BLOCK: usize = 4096;
 /// Autobloqueo de los baúles de versiones que no lo guardaban, y de los nuevos.
 pub const DEFAULT_AUTO_LOCK_SECS: u32 = 5 * 60;
 
+/// Etiqueta del ajuste ampliable con las carpetas plegadas (versión 6).
+const TAG_COLLAPSED_FOLDERS: u16 = 1;
+
 /// Ajustes del baúl, guardados cifrados con las notas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Segundos sin actividad tras los que la app bloquea el baúl. `None`: solo al
     /// suspender el Mac o bloquear la pantalla.
     pub auto_lock_secs: Option<u32>,
     /// Orden de la lista de notas.
     pub sort: SortOrder,
+    /// Carpetas plegadas en la barra lateral (versión 6).
+    pub collapsed_folders: Vec<FolderId>,
+    /// Ajustes ampliables de una versión posterior de la app, que esta no conoce: se
+    /// guardan tal cual, de menor a mayor etiqueta.
+    unknown: Vec<UnknownSetting>,
 }
 
 impl Default for Settings {
@@ -85,7 +110,37 @@ impl Default for Settings {
         Self {
             auto_lock_secs: Some(DEFAULT_AUTO_LOCK_SECS),
             sort: SortOrder::default(),
+            collapsed_folders: Vec::new(),
+            unknown: Vec::new(),
         }
+    }
+}
+
+impl Settings {
+    /// Lo que ocupa el ajuste ampliable de las carpetas plegadas (0 si no hay ninguna:
+    /// entonces no se escribe).
+    fn collapsed_len(&self) -> usize {
+        match self.collapsed_folders.len() {
+            0 => 0,
+            n => MIN_EXTRA_LEN + 4 + 16 * n,
+        }
+    }
+}
+
+/// Un ajuste ampliable que esta versión de la app no conoce. Sus bytes se borran de
+/// memoria al soltarlo y no se muestran en `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+struct UnknownSetting {
+    tag: u16,
+    bytes: Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for UnknownSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnknownSetting")
+            .field("tag", &self.tag)
+            .field("len", &self.bytes.len())
+            .finish()
     }
 }
 
@@ -101,7 +156,10 @@ pub struct Content {
 
 /// Tamaño mínimo de cada registro en la versión 2: acota las reservas ante datos hostiles.
 const AUTO_LOCK_LEN: usize = 1 + 4;
-const SETTINGS_LEN: usize = AUTO_LOCK_LEN + 1;
+/// Autobloqueo, orden y número de ajustes ampliables.
+const SETTINGS_LEN: usize = AUTO_LOCK_LEN + 1 + 4;
+/// Etiqueta y longitud de un ajuste ampliable.
+const MIN_EXTRA_LEN: usize = 2 + 4;
 const MIN_FOLDER_LEN: usize = 16 + 8 + 17 + 4;
 const MIN_NOTE_LEN: usize = 16 + 8 + 8 + 17 + 9 + 1 + 4 + 4 + 4;
 const MIN_NOTE_LEN_V4: usize = 16 + 8 + 8 + 17 + 9 + 1 + 4 + 4;
@@ -110,8 +168,19 @@ const MIN_ATTACHMENT_LEN: usize = 16 + 32 + 8 + 8 + 4;
 const MIN_INCLUDED_LEN: usize = 16 + 8;
 const MIN_NOTE_LEN_V1: usize = 16 + 8 + 8 + 4 + 4;
 
-fn encoded_len(folders: &[Folder], notes: &[Note], included: &[(AttachmentId, &[u8])]) -> usize {
+fn encoded_len(
+    settings: &Settings,
+    folders: &[Folder],
+    notes: &[Note],
+    included: &[(AttachmentId, &[u8])],
+) -> usize {
     8 + SETTINGS_LEN
+        + settings.collapsed_len()
+        + settings
+            .unknown
+            .iter()
+            .map(|u| MIN_EXTRA_LEN + u.bytes.len())
+            .sum::<usize>()
         + 4
         + folders
             .iter()
@@ -144,7 +213,7 @@ pub fn encode(
     notes: &[Note],
     included: &[(AttachmentId, &[u8])],
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let content_len = encoded_len(folders, notes, included);
+    let content_len = encoded_len(settings, folders, notes, included);
     let padded_len = content_len.div_ceil(PAD_BLOCK).max(1) * PAD_BLOCK;
     let mut out = Zeroizing::new(Vec::with_capacity(padded_len));
 
@@ -172,6 +241,24 @@ pub fn encode(
         None => out.extend_from_slice(&[0; AUTO_LOCK_LEN]),
     }
     out.push(settings.sort.to_byte());
+    let collapsed = !settings.collapsed_folders.is_empty();
+    let extras = usize::from(collapsed) + settings.unknown.len();
+    out.extend_from_slice(&count(extras)?.to_le_bytes());
+    if collapsed {
+        let len = settings.collapsed_len() - MIN_EXTRA_LEN;
+        out.extend_from_slice(&TAG_COLLAPSED_FOLDERS.to_le_bytes());
+        out.extend_from_slice(&count(len)?.to_le_bytes());
+        out.extend_from_slice(&count(settings.collapsed_folders.len())?.to_le_bytes());
+        for id in &settings.collapsed_folders {
+            out.extend_from_slice(&id.0);
+        }
+    }
+    // Las desconocidas vienen de `decode`, ya ordenadas y todas mayores que las conocidas.
+    for u in &settings.unknown {
+        out.extend_from_slice(&u.tag.to_le_bytes());
+        out.extend_from_slice(&count(u.bytes.len())?.to_le_bytes());
+        out.extend_from_slice(&u.bytes);
+    }
     out.extend_from_slice(&count(folders.len())?.to_le_bytes());
     for f in folders {
         out.extend_from_slice(&f.id.0);
@@ -231,6 +318,9 @@ impl<'a> Reader<'a> {
     }
     fn u8(&mut self) -> Result<u8, Error> {
         Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, Error> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
     fn u32(&mut self) -> Result<u32, Error> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
@@ -309,16 +399,23 @@ pub fn decode(plain: &[u8], version: u16) -> Result<Content, Error> {
         3 => Content {
             settings: Settings {
                 auto_lock_secs: decode_auto_lock(&mut r)?,
-                sort: SortOrder::default(),
+                ..Settings::default()
             },
             folders: decode_folders(&mut r)?,
             notes: decode_notes(&mut r, 3)?,
             included: Vec::new(),
         },
-        4 | 5 => Content {
-            settings: Settings {
-                auto_lock_secs: decode_auto_lock(&mut r)?,
-                sort: SortOrder::from_byte(r.u8()?).ok_or(Error::Malformed)?,
+        4..=6 => Content {
+            settings: {
+                let mut settings = Settings {
+                    auto_lock_secs: decode_auto_lock(&mut r)?,
+                    sort: SortOrder::from_byte(r.u8()?).ok_or(Error::Malformed)?,
+                    ..Settings::default()
+                };
+                if version >= 6 {
+                    decode_extras(&mut r, &mut settings)?;
+                }
+                settings
             },
             folders: decode_folders(&mut r)?,
             notes: decode_notes(&mut r, version)?,
@@ -334,6 +431,45 @@ pub fn decode(plain: &[u8], version: u16) -> Result<Content, Error> {
         return Err(Error::Malformed);
     }
     Ok(content)
+}
+
+/// Los ajustes ampliables (versión 6): los que se conocen van a su campo y los demás se
+/// guardan tal cual.
+fn decode_extras(r: &mut Reader<'_>, settings: &mut Settings) -> Result<(), Error> {
+    let count = r.count(MIN_EXTRA_LEN)?;
+    let mut last = 0;
+    for _ in 0..count {
+        let tag = r.u16()?;
+        // De menor a mayor y sin repetir (la 0 no existe): una sola codificación posible.
+        if tag <= last {
+            return Err(Error::Malformed);
+        }
+        last = tag;
+        let len = r.u32()? as usize;
+        let mut value = Reader { buf: r.take(len)? };
+        match tag {
+            TAG_COLLAPSED_FOLDERS => {
+                let n = value.count(16)?;
+                // Sin carpetas plegadas no se escribe el ajuste.
+                if n == 0 {
+                    return Err(Error::Malformed);
+                }
+                let mut ids = Vec::with_capacity(n);
+                for _ in 0..n {
+                    ids.push(FolderId(value.id()?));
+                }
+                if !value.buf.is_empty() {
+                    return Err(Error::Malformed);
+                }
+                settings.collapsed_folders = ids;
+            }
+            _ => settings.unknown.push(UnknownSetting {
+                tag,
+                bytes: Zeroizing::new(value.buf.to_vec()),
+            }),
+        }
+    }
+    Ok(())
 }
 
 fn decode_auto_lock(r: &mut Reader<'_>) -> Result<Option<u32>, Error> {
@@ -355,7 +491,6 @@ fn decode_folders(r: &mut Reader<'_>) -> Result<Vec<Folder>, Error> {
     Ok(folders)
 }
 
-/// Notas de la versión 2 en adelante; `with_pin`, desde la 4 (llevan el campo de fijada).
 /// Notas de la versión 2 en adelante: la 4 añade el campo de fijada y la 5, los adjuntos.
 fn decode_notes(r: &mut Reader<'_>, version: u16) -> Result<Vec<Note>, Error> {
     let with_pin = version >= 4;
@@ -467,7 +602,7 @@ mod tests {
     fn empty_roundtrip_is_one_block() {
         let enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
         assert_eq!(enc.len(), PAD_BLOCK);
-        let c = decode(&enc, 5).unwrap();
+        let c = decode(&enc, 6).unwrap();
         assert!(c.folders.is_empty() && c.notes.is_empty());
         assert_eq!(c.settings, Settings::default());
     }
@@ -487,7 +622,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let content = decode(&enc, 5).unwrap();
+        let content = decode(&enc, 6).unwrap();
         assert_eq!(content.folders, vec![f]);
         assert_eq!(content.notes, vec![a, b, c]);
     }
@@ -521,10 +656,75 @@ mod tests {
                 let settings = Settings {
                     auto_lock_secs,
                     sort,
+                    ..Settings::default()
                 };
                 let enc = encode(&settings, &[], &[note("t", "b")], &[]).unwrap();
-                assert_eq!(decode(&enc, 5).unwrap().settings, settings);
+                assert_eq!(decode(&enc, 6).unwrap().settings, settings);
             }
+        }
+    }
+
+    #[test]
+    fn collapsed_folders_roundtrip() {
+        let settings = Settings {
+            collapsed_folders: vec![FolderId([1; 16]), FolderId([2; 16])],
+            ..Settings::default()
+        };
+        let enc = encode(&settings, &[folder("Viajes")], &[note("t", "b")], &[]).unwrap();
+        let c = decode(&enc, 6).unwrap();
+        assert_eq!(c.settings, settings);
+        assert_eq!(c.notes, vec![note("t", "b")]);
+    }
+
+    /// Contenido v6 con estos ajustes ampliables (etiqueta y bytes) y nada más.
+    fn with_extras(extras: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut c = vec![0; 8];
+        c.extend_from_slice(&[0; AUTO_LOCK_LEN]);
+        c.push(0);
+        c.extend_from_slice(&(extras.len() as u32).to_le_bytes());
+        for (tag, bytes) in extras {
+            c.extend_from_slice(&tag.to_le_bytes());
+            c.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            c.extend_from_slice(bytes);
+        }
+        c.extend_from_slice(&[0; 4 + 4 + 4]); // carpetas, notas e incluidos
+        let len = c.len() as u64;
+        c[..8].copy_from_slice(&len.to_le_bytes());
+        c.resize(PAD_BLOCK, 0);
+        c
+    }
+
+    #[test]
+    fn keeps_unknown_settings() {
+        let mut collapsed = 1u32.to_le_bytes().to_vec();
+        collapsed.extend_from_slice(&[3; 16]);
+        let plain = with_extras(&[(1, &collapsed), (7, b"futuro"), (300, b"")]);
+        let c = decode(&plain, 6).unwrap();
+        assert_eq!(c.settings.collapsed_folders, vec![FolderId([3; 16])]);
+        // Al volver a escribirlo, los ajustes que no conoce quedan igual, byte a byte.
+        let enc = encode(&c.settings, &[], &[], &[]).unwrap();
+        assert_eq!(*enc, plain);
+        assert_eq!(decode(&enc, 6).unwrap().settings, c.settings);
+    }
+
+    #[test]
+    fn rejects_bad_extras() {
+        let mut collapsed = 1u32.to_le_bytes().to_vec();
+        collapsed.extend_from_slice(&[3; 16]);
+        let bad: [&[(u16, &[u8])]; 5] = [
+            // Desordenadas, repetidas o con la etiqueta 0.
+            &[(7, b""), (2, b"")],
+            &[(2, b""), (2, b"")],
+            &[(0, b"")],
+            // Carpetas plegadas sin ninguna o con bytes de más.
+            &[(1, &0u32.to_le_bytes())],
+            &[(1, &[collapsed.as_slice(), &[0]].concat())],
+        ];
+        for extras in bad {
+            assert!(matches!(
+                decode(&with_extras(extras), 6),
+                Err(Error::Malformed)
+            ));
         }
     }
 
@@ -538,7 +738,7 @@ mod tests {
             .push(Attachment::new("otro.pdf".into(), 9).unwrap());
         let blob = vec![7u8; 100];
         let enc = encode(&Settings::default(), &[], &[n.clone()], &[(id, &blob)]).unwrap();
-        let c = decode(&enc, 5).unwrap();
+        let c = decode(&enc, 6).unwrap();
         assert_eq!(c.notes, vec![n]);
         assert_eq!(c.included, vec![(id, blob)]);
     }
@@ -549,7 +749,7 @@ mod tests {
         a.pinned = true;
         let b = note("normal", "y");
         let enc = encode(&Settings::default(), &[], &[a.clone(), b.clone()], &[]).unwrap();
-        assert_eq!(decode(&enc, 5).unwrap().notes, vec![a, b]);
+        assert_eq!(decode(&enc, 6).unwrap().notes, vec![a, b]);
     }
 
     /// Contenido de la versión 2 o 3 escrito a mano, como lo escribía el código anterior:
@@ -601,17 +801,17 @@ mod tests {
     fn rejects_bad_sort_and_pin_bytes() {
         let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         enc[8 + AUTO_LOCK_LEN] = 3;
-        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 6), Err(Error::Malformed)));
         let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         let pin_at = 8 + SETTINGS_LEN + 4 + 4 + 16 + 8 + 8 + 17 + 9;
         enc[pin_at] = 2;
-        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 6), Err(Error::Malformed)));
     }
 
     #[test]
     fn rejects_unknown_version() {
         let enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
-        assert!(matches!(decode(&enc, 6), Err(Error::UnsupportedVersion(6))));
+        assert!(matches!(decode(&enc, 7), Err(Error::UnsupportedVersion(7))));
     }
 
     #[test]
@@ -631,7 +831,7 @@ mod tests {
     fn rejects_nonzero_padding() {
         let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         *enc.last_mut().unwrap() = 1;
-        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 6), Err(Error::Malformed)));
     }
 
     #[test]
@@ -640,11 +840,11 @@ mod tests {
         let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         let flag_at = 8 + SETTINGS_LEN + 4 + 4 + 16 + 8 + 8;
         enc[flag_at] = 2;
-        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 6), Err(Error::Malformed)));
         // Marca 0 con bytes no nulos detrás: no es la codificación única.
         let mut enc = encode(&Settings::default(), &[], &[note("t", "b")], &[]).unwrap();
         enc[flag_at + 1] = 5;
-        assert!(matches!(decode(&enc, 5), Err(Error::Malformed)));
+        assert!(matches!(decode(&enc, 6), Err(Error::Malformed)));
     }
 
     #[test]
@@ -652,10 +852,10 @@ mod tests {
         let at = 8 + SETTINGS_LEN;
         let mut enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
         enc[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&enc, 5).is_err());
+        assert!(decode(&enc, 6).is_err());
         let mut enc = encode(&Settings::default(), &[], &[], &[]).unwrap();
         enc[at + 4..at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&enc, 5).is_err());
+        assert!(decode(&enc, 6).is_err());
     }
 
     proptest! {
@@ -667,6 +867,7 @@ mod tests {
                 0..8,
             ),
             auto_lock_secs in proptest::option::of(any::<u32>()),
+            collapsed in 0u8..4,
         ) {
             let folders: Vec<Folder> = names.iter().map(|n| folder(n)).collect();
             let notes: Vec<Note> = items
@@ -681,10 +882,12 @@ mod tests {
             let settings = Settings {
                 auto_lock_secs,
                 sort: SortOrder::Title,
+                collapsed_folders: (0..collapsed).map(|i| FolderId([i; 16])).collect(),
+                ..Settings::default()
             };
             let enc = encode(&settings, &folders, &notes, &[]).unwrap();
             prop_assert_eq!(enc.len() % PAD_BLOCK, 0);
-            let c = decode(&enc, 5).unwrap();
+            let c = decode(&enc, 6).unwrap();
             prop_assert_eq!(c.settings, settings);
             prop_assert_eq!(c.folders, folders);
             prop_assert_eq!(c.notes, notes);
@@ -697,6 +900,7 @@ mod tests {
             let _ = decode(&bytes, 3);
             let _ = decode(&bytes, 4);
             let _ = decode(&bytes, 5);
+            let _ = decode(&bytes, 6);
         }
     }
 }

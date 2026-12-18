@@ -46,7 +46,7 @@ fn decode_vault_bytes(bytes: &[u8], password: &[u8]) -> Result<DecodedVault, Err
 
     let plain = crypto::open(&master, &raw.payload_nonce, raw.payload, raw.prefix)?;
     let codec::Content {
-        settings,
+        mut settings,
         mut folders,
         mut notes,
         included,
@@ -60,6 +60,10 @@ fn decode_vault_bytes(bytes: &[u8], password: &[u8]) -> Result<DecodedVault, Err
         }
     }
     repair_folder_tree(&mut folders);
+    // Las carpetas plegadas que ya no existen no sirven de nada.
+    settings
+        .collapsed_folders
+        .retain(|id| folders.iter().any(|f| f.id == *id));
 
     // Baúl de una versión anterior: la cabecera (que incluye la versión) autentica la
     // clave envuelta, así que se vuelve a envolver con la cabecera actual. Se usa la
@@ -596,6 +600,28 @@ impl Vault {
     /// Cambia el orden en memoria. Llama a [`Vault::save`] para persistirlo.
     pub fn set_sort_order(&mut self, sort: SortOrder) {
         self.settings.sort = sort;
+    }
+
+    /// Carpetas plegadas en la barra lateral. Van cifradas dentro del baúl (desde la
+    /// versión 6 del formato), como el resto de ajustes.
+    pub fn collapsed_folders(&self) -> &[FolderId] {
+        &self.settings.collapsed_folders
+    }
+
+    /// Cambia las carpetas plegadas en memoria (sin repetir y solo las que existen).
+    /// Devuelve si ha cambiado algo; llama a [`Vault::save`] para persistirlo.
+    pub fn set_collapsed_folders(&mut self, ids: impl IntoIterator<Item = FolderId>) -> bool {
+        let mut ids: Vec<FolderId> = ids
+            .into_iter()
+            .filter(|id| self.folder(*id).is_some())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids == self.settings.collapsed_folders {
+            return false;
+        }
+        self.settings.collapsed_folders = ids;
+        true
     }
 
     /// Fija una nota arriba de su lista, o la suelta. No cambia su fecha de modificación.
@@ -1824,6 +1850,84 @@ mod tests {
         );
         // La copia .bak es la v4 original y se sigue abriendo.
         Vault::open(sibling(&path, ".bak"), b"prueba-v4").unwrap();
+    }
+
+    /// Copia el baúl v5 de `tests/fixtures` (creado con el código de la versión 5 con
+    /// `save_copy`, así que lleva su adjunto dentro: autobloqueo de 15 min, orden por
+    /// creación, "Kioto" fijada en "Viajes › Japón" con el adjunto "plan.txt", "Compra"
+    /// suelta y "Borrador" en la papelera).
+    fn v5_fixture(dir: &tempfile::TempDir) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v5.vault");
+        let dst = dir.path().join("v5.vault");
+        fs::copy(src, &dst).unwrap();
+        dst
+    }
+
+    #[test]
+    fn opens_v5_vault_and_upgrades_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = v5_fixture(&dir);
+        assert_eq!(fs::read(&path).unwrap()[8..10], 5u16.to_le_bytes());
+        let mut v = Vault::open(&path, b"prueba-v5").unwrap();
+        assert_eq!(v.auto_lock_secs(), Some(900));
+        assert_eq!(v.sort_order(), SortOrder::Created);
+        assert!(v.collapsed_folders().is_empty());
+        let by_title = |v: &Vault, t: &str| v.notes().iter().find(|n| n.title() == t).cloned();
+        let kioto = by_title(&v, "Kioto").unwrap();
+        assert!(kioto.pinned());
+        let japon = v.folder(kioto.folder().unwrap()).unwrap().clone();
+        assert_eq!(japon.name(), "Japón");
+        let viajes = japon.parent().unwrap();
+        assert_eq!(v.folder(viajes).unwrap().name(), "Viajes");
+        assert!(by_title(&v, "Borrador").unwrap().in_trash());
+        assert!(by_title(&v, "Compra").unwrap().folder().is_none());
+        let att = &kioto.attachments()[0];
+        assert_eq!(att.name(), "plan.txt");
+        assert_eq!(
+            &*v.read_attachment(kioto.id(), att.id()).unwrap(),
+            b"Dia 1: templos"
+        );
+
+        assert!(v.set_collapsed_folders([japon.id()]));
+        v.save().unwrap();
+        drop(v);
+        assert_eq!(
+            fs::read(&path).unwrap()[8..10],
+            format::VERSION.to_le_bytes()
+        );
+        let v = Vault::open(&path, b"prueba-v5").unwrap();
+        assert_eq!(v.collapsed_folders(), [japon.id()]);
+        assert_eq!(v.auto_lock_secs(), Some(900));
+        // La copia .bak es la v5 original y se sigue abriendo.
+        Vault::open(sibling(&path, ".bak"), b"prueba-v5").unwrap();
+    }
+
+    #[test]
+    fn collapsed_folders_are_saved_and_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plegadas.vault");
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let a = v.add_folder("A".into(), None).unwrap();
+        let b = v.add_folder("B".into(), None).unwrap();
+        let c = v.add_folder("C".into(), Some(a)).unwrap();
+        // Sin repetir, ordenadas y solo las que existen.
+        assert!(v.set_collapsed_folders([c, a, c, FolderId([0xEE; 16])]));
+        assert!(!v.set_collapsed_folders([a, c]));
+        assert_eq!(v.collapsed_folders().len(), 2);
+        v.save().unwrap();
+        drop(v);
+
+        let mut v = Vault::open(&path, b"pw").unwrap();
+        let mut expected = vec![a, c];
+        expected.sort_unstable();
+        assert_eq!(v.collapsed_folders(), expected);
+        // La carpeta eliminada deja de contar al volver a abrir el baúl.
+        v.delete_folder(a).unwrap();
+        v.save().unwrap();
+        drop(v);
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert!(v.collapsed_folders().is_empty());
+        assert!(v.folder(b).is_some());
     }
 
     fn files_in(dir: &Path) -> Vec<PathBuf> {

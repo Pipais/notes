@@ -277,7 +277,9 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   preferencias junto a los baúles: `apariencia` (modo claro u oscuro), `tema` (tema visual),
   `ortografia` (idioma del corrector: `es+en`, `es`, `en` o `no`), `ultimo-baul` (el nombre
   del último baúl abierto, para que salga elegido al volver), `atajos` (las combinaciones
-  de teclas) y `actualizaciones` (si activas la comprobación de versiones).
+  de teclas), `barra-lateral` (su ancho) y `actualizaciones` (si activas la comprobación
+  de versiones). Las carpetas plegadas, en cambio, van cifradas dentro del baúl: un
+  archivo aparte con sus identificadores diría cuántas carpetas tienes y cuándo las tocas.
   También crea un archivo vacío `<baúl>.lock` junto a cada baúl abierto para impedir que
   dos ventanas de `notes` lo abran a la vez y se pisen los cambios.
   Ninguno dice nada de las notas. Otro programa podría editarlos, pero como mucho
@@ -565,7 +567,9 @@ con una franja amarilla.
 - Todas las notas y carpetas, títulos y nombres incluidos, se cifran juntas con
   **XChaCha20-Poly1305**. La cabecera está autenticada y el contenido se rellena en
   bloques de 4 KiB, para no revelar cuánto has escrito.
-- Formato del archivo en su versión 5 (la 2 añadió carpetas y papelera; la 3, el tiempo
-  de autobloqueo; la 4, el orden de las notas y las fijadas; la 5, los adjuntos). Los
-  baúles de versiones anteriores se siguen abriendo y pasan a la 5 al guardar.
+- Formato del archivo en su versión 6 (la 2 añadió carpetas y papelera; la 3, el tiempo
+  de autobloqueo; la 4, el orden de las notas y las fijadas; la 5, los adjuntos; la 6,
+  ajustes ampliables, empezando por las carpetas plegadas). Los baúles de versiones
+  anteriores se siguen abriendo y pasan a la 6 al guardar; una versión de la app
+  anterior a la 6 ya no abre un baúl guardado en la 6.
 - Solo librerías de [RustCrypto](https://github.com/RustCrypto); nada de criptografía propia.
