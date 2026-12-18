@@ -21,7 +21,7 @@ ordenador, puede hacer una captura, leer el texto de la ventana o pulsar ⌘A �
 en las capturas, no publica su texto, ignora las teclas y los clics que no vienen de tu
 teclado y tu ratón, y lo que copias se borra del portapapeles al minuto.
 
-![notes con el baúl abierto: carpetas y notas a la izquierda, una nota con adjuntos a la derecha](docs/captura.png)
+![notes en modo oscuro con el tema Liquid Glass: carpetas y subcarpetas a la izquierda, una nota con lista de tareas y dos adjuntos a la derecha](docs/captura.png)
 
 ## Qué protege y qué no
 
@@ -208,6 +208,13 @@ Debian 13: [docs/debian.md](docs/debian.md).
 - Se bloquea a mano, tras un rato sin actividad (5 minutos si no eliges otro tiempo) y
   en cuanto el equipo se suspende o se bloquea la pantalla. Se puede cambiar la
   contraseña.
+- Al crear un baúl o cambiar la contraseña (de al menos 10 caracteres), un medidor dice
+  lo difícil que es de adivinar y qué falla. Usa [zxcvbn](https://github.com/shssoichiro/zxcvbn-rs)
+  con las 30.000 palabras más usadas en español, así que una frase de tres palabras
+  comunes ("gato azul mesa") ya no sale "muy buena".
+- Cada cambio se guarda entero o no se guarda (nunca a medias), con una copia `.bak` de
+  la versión anterior: si el baúl se estropea, la pantalla de bloqueo ofrece recuperarlo
+  desde ella. Un mismo baúl no se puede abrir en dos ventanas a la vez.
 
 ## Desarrollo
 
@@ -242,6 +249,8 @@ nunca en un issue público. Qué se considera un fallo y qué contar: `SECURITY.
 ## Licencia
 
 [MIT](LICENSE). Las licencias de las librerías que usa (y de los diccionarios ortográficos
-`es_ES` y `en_US` incrustados) van en `notes.app` (`Contents/Resources/LICENCIAS-TERCEROS.txt`)
+`es_ES` y `en_US` y de la lista de palabras frecuentes del medidor de contraseñas, sacada
+de Google Books Ngram con licencia CC BY 3.0, que van incrustados) van en `notes.app`
+(`Contents/Resources/LICENCIAS-TERCEROS.txt`)
 y en el paquete `.deb` (`/usr/share/doc/notes/copyright`), y se pueden leer en la propia app
 (Ajustes → Acerca de notes… → Licencias de terceros).

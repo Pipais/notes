@@ -109,9 +109,6 @@ OrbStack/Docker (también GNOME 48 y KDE Plasma 6.3 sin pantalla) y empaquetado 
 de la sesión escuchar el teclado, manejar la app y (GNOME) grabar la pantalla (ver
 `docs/debian.md`, apartado 6). Queda pendiente:
 
-- **Avisar en privado a GNOME y KDE** de que cualquier programa de la sesión puede
-  escuchar el teclado por `org.freedesktop.a11y.KeyboardMonitor` quedándose un momento
-  el nombre `org.gnome.Orca.KeyboardMonitor` (y que sigue escuchando tras soltarlo).
 - **Volver a evaluar Linux** cuando los escritorios restrinjan esas interfaces (o con un
   aislamiento que se pueda recomendar, p. ej. ejecutar los agentes con Flatpak o
   `bubblewrap` sin acceso al bus de sesión), y entonces quitar «preliminar».
