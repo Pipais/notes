@@ -5,6 +5,30 @@ Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo com
 **Las plataformas activas son macOS y Debian 13 (Trixie).** Lo pendiente de Windows y
 del resto de distribuciones Linux queda al final, en "Más adelante".
 
+## Próximas mejoras en macOS
+
+De la lluvia de ideas de diciembre de 2026. Nada de esto puede sacar el contenido de las
+notas a otros procesos: por eso no están Spotlight, Quick Look, widgets ni Siri.
+
+- **Revisión de seguridad del Mac.** Un panel que diga si FileVault y SIP están activos,
+  si la pantalla pide la contraseña al momento y si Time Machine va cifrado: la app no
+  puede protegerse de un Mac abierto.
+- **Taparla al perder el foco.** Difuminar la nota cuando la ventana no está delante, o
+  bloquear el baúl tras un rato en segundo plano (contra miradas por encima del hombro).
+- **Enlaces entre notas y etiquetas.** `[[Otra nota]]` que abre esa nota y `#etiqueta`
+  con búsqueda por etiqueta.
+- **Imágenes adjuntas dentro del texto**, en su sitio de la nota y no solo abajo.
+- **Tablas Markdown, colores en los bloques de código y contador de palabras.**
+- **Historial de versiones de una nota**, cifrado, para volver a cómo estaba antes.
+- **Icono en la barra de menús** para bloquear o abrir: solo el estado, nunca contenido.
+- **«Enviar a notes» desde otras apps** (menú Servicios o Compartir) como un buzón
+  cifrado con clave pública: lo que llega se cifra al recibirlo, sin necesitar el baúl
+  abierto, y nada puede salir por ahí.
+- **Baúl en iCloud Drive.** Elegir dónde guardarlo y avisar si se editó en otro Mac (el
+  archivo ya va cifrado; lo difícil son los conflictos).
+- **Varias ventanas**, o abrir una nota en una ventana aparte.
+- **La app en inglés.**
+
 ## A largo plazo
 
 - **VoiceOver sin exponer las notas.** La app se crea sin accesibilidad para que otros
