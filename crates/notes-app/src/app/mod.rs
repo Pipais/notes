@@ -9,6 +9,7 @@ mod password;
 mod share;
 mod shortcuts_panel;
 mod sidebar;
+mod undo;
 mod vault_panel;
 
 use std::collections::{HashMap, HashSet};
@@ -53,6 +54,7 @@ use self::shortcuts_panel::ShortcutsPanel;
 use self::sidebar::{
     DraggedFolder, DraggedNote, DropTarget, Renaming, ToggleAnim, filter_query, sort_label,
 };
+use self::undo::PendingUndo;
 use self::vault_panel::VaultPanel;
 
 /// Espera tras la última pulsación antes de cifrar y guardar.
@@ -186,6 +188,8 @@ struct Unlocked {
     /// Palabras ignoradas por el corrector en esta sesión (solo en memoria; se borran al
     /// bloquear o cerrar el baúl).
     ignored_words: Arc<IgnoredWords>,
+    /// Lo último eliminado, mientras se puede deshacer (ver undo.rs).
+    undo: Option<PendingUndo>,
 }
 
 impl NotesApp {
@@ -411,6 +415,7 @@ impl NotesApp {
     /// ejecutarse al cerrar la ventana y de nuevo en `on_app_quit`.
     fn prepare_to_quit(&mut self, cx: &mut Context<Self>) {
         self.flush(cx);
+        self.finish_undo();
         self.clear_clipboard();
         let _ = self.secure_input.set(false);
         synthetic_input::set_vault_open(false);
@@ -1117,13 +1122,14 @@ impl NotesApp {
             .text_color(theme.muted_foreground)
             .border_t_1()
             .border_color(theme.border)
-            .child(
-                div()
+            .child(match (u.hovered_link.clone(), self.render_undo(cx)) {
+                (None, Some(undo)) => div().flex_1().min_w_0().child(undo),
+                (link, _) => div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(u.hovered_link.clone().unwrap_or_else(|| u.status.clone())),
-            )
+                    .child(link.unwrap_or_else(|| u.status.clone())),
+            })
             .child(self.render_auto_lock_status(u.vault.auto_lock_secs(), cx));
 
         let mut main = div()

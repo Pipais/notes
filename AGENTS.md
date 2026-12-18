@@ -64,6 +64,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                          papelera, filtro y arrastrar (notas y carpetas).
     editor.rs            Editor de la nota abierta, autoguardado, búsqueda en la nota y
                          papelera.
+    undo.rs              «Deshacer» durante 10 s tras eliminar (papelera, carpetas y
+                         borrar del todo, cuyos adjuntos se borran al acabar el plazo).
     attachments.rs       Adjuntos de la nota abierta y visor de imágenes.
     password.rs          Panel de cambio de contraseña del baúl.
     vault_panel.rs       Panel del baúl: renombrar, copia cifrada y eliminar.

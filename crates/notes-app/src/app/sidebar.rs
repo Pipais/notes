@@ -13,6 +13,7 @@ use notes_core::{Folder, FolderId, Note, NoteId, SortOrder, Vault};
 
 use crate::note_search::{Query, Snippet};
 
+use super::undo::UndoAction;
 use super::{NotesApp, Screen, Unlocked, icon_button};
 
 const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(160);
@@ -187,6 +188,13 @@ impl NotesApp {
         };
         if !changed {
             return;
+        }
+        if let DropTarget::Trash = target {
+            let action = UndoAction::Trashed {
+                notes: vec![id],
+                open: was_open.then_some(id),
+            };
+            self.offer_undo(action, "Nota movida a la papelera", cx);
         }
         match target {
             // La nota abierta se fue a la papelera: abrir otra.
@@ -462,7 +470,16 @@ impl NotesApp {
             n => format!("{folder}; sus {n} notas están en la papelera"),
         };
         gone.push(id);
-        if self.change_vault(done, |v| v.delete_folder(id), cx) {
+        let mut removal = None;
+        let deleted = self.change_vault(
+            done.clone(),
+            |v| {
+                removal = Some(v.delete_folder(id)?);
+                Ok(())
+            },
+            cx,
+        );
+        if deleted {
             for f in &gone {
                 self.collapsed_folders.remove(f);
                 self.folder_anims.remove(f);
@@ -479,12 +496,19 @@ impl NotesApp {
                 u.renaming = None;
             }
             // Si la nota abierta estaba en la carpeta, ahora está en la papelera.
-            if let Screen::Unlocked(u) = &self.screen
-                && let Some(editor) = &u.editor
-                && !editor.trashed
-                && u.vault.get(editor.id).is_some_and(|n| n.in_trash())
-            {
+            let open = match &self.screen {
+                Screen::Unlocked(u) => u
+                    .editor
+                    .as_ref()
+                    .filter(|e| !e.trashed && u.vault.get(e.id).is_some_and(|n| n.in_trash()))
+                    .map(|e| e.id),
+                Screen::Locked(_) | Screen::Closing => None,
+            };
+            if open.is_some() {
                 self.open_first(window, cx);
+            }
+            if let Some(removal) = removal {
+                self.offer_undo(UndoAction::Folder { removal, open }, done, cx);
             }
         }
     }

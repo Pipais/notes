@@ -286,6 +286,7 @@ impl NotesApp {
                 self.screen = Screen::Unlocked(Box::new(Unlocked {
                     vault,
                     editor: None,
+                    undo: None,
                     status,
                     hovered_link: None,
                     pending_save: None,
@@ -390,6 +391,8 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Lo borrado del todo que aún se podía deshacer ya no vuelve.
+        self.finish_undo();
         let path = self.vaults.path(&self.current);
         self.screen = Screen::Locked(Self::locked_screen(
             creating,

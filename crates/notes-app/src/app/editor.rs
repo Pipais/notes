@@ -10,13 +10,16 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use notes_core::{AttachmentId, Error as VaultError, FolderId, NoteId, SortOrder, Vault};
+use notes_core::{
+    AttachmentId, DeletedNotes, Error as VaultError, FolderId, NoteId, SortOrder, Vault,
+};
 
 use crate::markdown_editor::{MarkdownEditor, MarkdownEditorEvent};
 use crate::system_lock::Clock;
 
 use super::attachments::load_images;
 use super::sidebar::{first_note, folder_tree, indented, sort_label};
+use super::undo::UndoAction;
 use super::{NotesApp, SAVE_DELAY, Screen, TRASH_MAX_AGE, Unlocked, icon_button};
 
 /// Barra para buscar dentro de la nota. Usa el motor de búsqueda del campo de texto
@@ -295,6 +298,8 @@ impl NotesApp {
         cx: &mut Context<Self>,
     ) -> bool {
         self.flush(cx);
+        // Otro cambio confirma lo que se podía deshacer (ver undo.rs).
+        self.finish_undo();
         let Screen::Unlocked(u) = &mut self.screen else {
             return false;
         };
@@ -360,8 +365,14 @@ impl NotesApp {
         let Some(id) = self.open_id() else {
             return;
         };
-        if self.change_vault("Nota movida a la papelera", |v| v.trash(id), cx) {
+        let done = "Nota movida a la papelera";
+        if self.change_vault(done, |v| v.trash(id), cx) {
             self.open_first(window, cx);
+            let action = UndoAction::Trashed {
+                notes: vec![id],
+                open: Some(id),
+            };
+            self.offer_undo(action, done, cx);
         }
     }
 
@@ -380,27 +391,66 @@ impl NotesApp {
         let Some(id) = self.open_id() else {
             return;
         };
-        if self.change_vault("Nota borrada del todo", |v| v.delete(id), cx) {
-            self.open_first(window, cx);
-        }
-    }
-
-    pub(super) fn empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut count = 0;
-        self.change_vault(
-            "Papelera vaciada",
+        let mut deleted = None;
+        let done = "Nota borrada del todo";
+        let ok = self.change_vault(
+            done,
             |v| {
-                count = v.empty_trash();
+                deleted = Some(v.delete_undoable(id)?);
                 Ok(())
             },
             cx,
         );
-        let Screen::Unlocked(u) = &self.screen else {
+        self.after_undoable_delete(ok, deleted, Some(id), done, window, cx);
+    }
+
+    pub(super) fn empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = match &self.screen {
+            Screen::Unlocked(u) => u.editor.as_ref().filter(|e| e.trashed).map(|e| e.id),
+            _ => return,
+        };
+        let mut deleted = None;
+        let done = "Papelera vaciada";
+        let ok = self.change_vault(
+            done,
+            |v| {
+                deleted = Some(v.empty_trash_undoable());
+                Ok(())
+            },
+            cx,
+        );
+        self.after_undoable_delete(ok, deleted, open, done, window, cx);
+    }
+
+    /// Tras borrar del todo: si se guardó, ofrece deshacerlo y, si la nota abierta era
+    /// una de ellas, abre otra; si no se pudo guardar, las notas vuelven a su sitio.
+    fn after_undoable_delete(
+        &mut self,
+        saved: bool,
+        deleted: Option<DeletedNotes>,
+        open: Option<NoteId>,
+        done: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(deleted) = deleted.filter(|d| !d.is_empty()) else {
             return;
         };
-        if count > 0 && u.editor.as_ref().is_some_and(|e| e.trashed) {
+        if !saved {
+            if let Screen::Unlocked(u) = &mut self.screen {
+                u.vault.undelete(deleted);
+            }
+            return;
+        }
+        let open = open.filter(|id| deleted.ids().contains(id));
+        if open.is_some() {
             self.open_first(window, cx);
         }
+        let action = UndoAction::Deleted {
+            notes: deleted,
+            open,
+        };
+        self.offer_undo(action, done, cx);
     }
     /// Fija la nota abierta arriba de su lista, o la suelta.
     pub(super) fn toggle_pin_current(&mut self, _: &mut Window, cx: &mut Context<Self>) {
