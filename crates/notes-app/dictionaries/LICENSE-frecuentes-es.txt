@@ -1,0 +1,14 @@
+Lista de palabras frecuentes en español (frecuentes-es.txt), para el medidor de
+contraseñas de notes.
+
+Obra derivada de los 1-gramas en español de Google Books Ngram Viewer, versión 20200217
+(Google LLC, http://books.google.com/ngrams), publicados con la licencia Creative Commons
+Attribution 3.0 Unported (CC BY 3.0): https://creativecommons.org/licenses/by/3.0/
+Datos de origen: http://storage.googleapis.com/books/ngrams/books/datasetsv3.html
+
+Cambios: se suman las apariciones entre 1970 y 2019 de cada palabra en minúsculas (de 2 a
+20 letras, sin las etiquetas gramaticales) y se guardan solo las 30.000 más frecuentes, de
+la más a la menos usada, sin los conteos. El script que la genera es
+scripts/palabras-frecuentes.py.
+
+La lista derivada se distribuye con la misma licencia CC BY 3.0.

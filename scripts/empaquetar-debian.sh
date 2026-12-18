@@ -157,7 +157,8 @@ cargo about generate --offline --locked --target "$RUST_TARGET" \
     "$RES/licencias-terceros.hbs" -o "$LICENCIAS"
 sed -E 's/<<beginOptional;[^>]*>>//g; s/<<endOptional>>//g; s/<<var;name=[^;]*;original=([^;]*);match=[^>]*>>/\1/g' \
     "$LICENCIAS" >> "$COPYRIGHT"
-# Avisos de los diccionarios ortográficos incrustados en el binario (no son crates de Cargo).
+# Avisos de los diccionarios incrustados en el binario (no son crates de Cargo): los
+# ortográficos y las palabras frecuentes del medidor de contraseñas.
 {
     printf '\n------------------------------------------------------------------------------------------\n'
     printf 'Diccionario ortográfico español (es_ES v2.8 — rla-es)\n'
@@ -168,13 +169,17 @@ sed -E 's/<<beginOptional;[^>]*>>//g; s/<<endOptional>>//g; s/<<var;name=[^;]*;o
     printf 'Diccionario ortográfico inglés (en_US 2020.12.07 — SCOWL)\n'
     printf 'Origen: https://github.com/wooorm/dictionaries (commit 8cfea406b505e4d7df52d5a19bce525df98c54ab)\n\n'
     cat crates/notes-app/dictionaries/LICENSE-en.txt
+    printf '\n------------------------------------------------------------------------------------------\n'
+    printf 'Palabras frecuentes en español del medidor de contraseñas (Google Books Ngram)\n\n'
+    cat crates/notes-app/dictionaries/LICENSE-frecuentes-es.txt
     printf '\n'
 } >> "$COPYRIGHT"
 chmod 0644 "$COPYRIGHT"
 
 # Si el archivo de licencia de los iconos cambia (checksum en about.toml), cargo-about
 # solo avisa y lo deja fuera: aquí se convierte en error.
-for marca in 'Lucide Icons and Contributors' 'Santiago Bosio' 'Kevin Atkinson'; do
+for marca in 'Lucide Icons and Contributors' 'Santiago Bosio' 'Kevin Atkinson' \
+    'Google Books Ngram Viewer'; do
     if ! grep -q "$marca" "$COPYRIGHT"; then
         echo "Falta el aviso de licencia esperado («$marca») en $COPYRIGHT." >&2
         exit 1

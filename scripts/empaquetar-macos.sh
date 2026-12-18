@@ -87,7 +87,8 @@ cargo about generate --offline --locked "$RES/licencias-terceros.hbs" -o "$LICEN
 sed -E 's/<<beginOptional;[^>]*>>//g; s/<<endOptional>>//g; s/<<var;name=[^;]*;original=([^;]*);match=[^>]*>>/\1/g' \
     "$LICENCIAS" > "$APP/Contents/Resources/LICENCIAS-TERCEROS.txt"
 rm -f "$LICENCIAS"
-# Avisos de los diccionarios ortográficos incrustados en el binario (no son crates de Cargo).
+# Avisos de los diccionarios incrustados en el binario (no son crates de Cargo): los
+# ortográficos y las palabras frecuentes del medidor de contraseñas.
 {
     printf '\n------------------------------------------------------------------------------------------\n'
     printf 'Diccionario ortográfico español (es_ES v2.8 — rla-es)\n'
@@ -98,11 +99,15 @@ rm -f "$LICENCIAS"
     printf 'Diccionario ortográfico inglés (en_US 2020.12.07 — SCOWL)\n'
     printf 'Origen: https://github.com/wooorm/dictionaries (commit 8cfea406b505e4d7df52d5a19bce525df98c54ab)\n\n'
     cat crates/notes-app/dictionaries/LICENSE-en.txt
+    printf '\n------------------------------------------------------------------------------------------\n'
+    printf 'Palabras frecuentes en español del medidor de contraseñas (Google Books Ngram)\n\n'
+    cat crates/notes-app/dictionaries/LICENSE-frecuentes-es.txt
     printf '\n'
 } >> "$APP/Contents/Resources/LICENCIAS-TERCEROS.txt"
 # Si el archivo de licencia de los iconos cambia (checksum en about.toml), cargo-about
 # solo avisa y lo deja fuera: aquí se convierte en error.
-for marca in 'Lucide Icons and Contributors' 'Santiago Bosio' 'Kevin Atkinson'; do
+for marca in 'Lucide Icons and Contributors' 'Santiago Bosio' 'Kevin Atkinson' \
+    'Google Books Ngram Viewer'; do
     if ! grep -q "$marca" "$APP/Contents/Resources/LICENCIAS-TERCEROS.txt"; then
         echo "Falta el aviso de licencia esperado («$marca») en LICENCIAS-TERCEROS.txt." >&2
         exit 1

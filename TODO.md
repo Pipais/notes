@@ -7,11 +7,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
 
 ## A largo plazo
 
-- **Diccionario en español para el medidor de contraseñas.** zxcvbn solo trae
-  diccionarios en inglés y valora de más las frases en español ("gato azul mesa" sale
-  "muy buena"). Habría que añadir una lista de palabras frecuentes en español (unas
-  10.000, con licencia compatible) como diccionario propio.
-
 - **VoiceOver sin exponer las notas.** La app se crea sin accesibilidad para que otros
   programas no lean el contenido, así que los lectores de pantalla no pueden usarla.
   Para recuperarlos sin abrir la puerta, gpui-kit tendría que permitir publicar los

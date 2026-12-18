@@ -248,18 +248,26 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   común, año, fila del teclado…). La estimación es de
   [zxcvbn](https://github.com/shssoichiro/zxcvbn-rs) (de Dropbox), que reconoce
   contraseñas filtradas comunes, palabras, nombres, fechas, secuencias y repeticiones.
-  Los niveles los fijamos nosotros pensando en un atacante con el archivo y muchas GPU,
+  Sus diccionarios son casi todos en inglés, así que le añadimos las 30.000 palabras
+  más usadas en español (sacadas de Google Books, con y sin tildes), una lista corta de
+  palabras típicas de contraseñas y el nombre del baúl: una palabra muy usada vale pocos
+  intentos. Además, si quitando los espacios, guiones y puntos todo son palabras,
+  fechas o patrones conocidos, se mide también así: un atacante prueba pocos
+  separadores, y zxcvbn contaba cada uno como un carácter al azar. Los niveles los fijamos nosotros pensando en un atacante con el archivo y muchas GPU,
   unos 10.000 intentos por segundo contra Argon2: "débil" se adivina en horas,
   "mejorable" en días, "buena" en años y "muy buena" en siglos. Solo avisa: la app no
   impide usar una contraseña débil (sí exige un mínimo de 10 caracteres).
-- **Coste:** unos 800 KB de diccionarios en la app. zxcvbn hace copias de la contraseña
-  en memoria que no se borran al terminar, igual que el campo de texto; por eso importa
-  que nadie más pueda leer esa memoria (punto 2). Nada sale de la app.
-- **No cubre:** sus diccionarios son casi todos en inglés. Se le añade una lista corta
-  de palabras típicas de contraseñas en español y el nombre del baúl, pero una frase de
-  palabras en español la puede valorar mejor de lo que es (p. ej. "gato azul mesa" sale
-  "muy buena"; un atacante con un diccionario español la adivinaría antes). Para estar
-  seguro, usa cuatro o más palabras sin relación entre ellas.
+- **Coste:** unos 1,1 MB de diccionarios en la app (800 KB de zxcvbn y 270 KB de la
+  lista española) y unos milisegundos por tecla al escribir la contraseña nueva. zxcvbn
+  hace copias de la contraseña en memoria que no se borran al terminar, igual que el
+  campo de texto; por eso importa que nadie más pueda leer esa memoria (punto 2). Nada
+  sale de la app.
+- **No cubre:** zxcvbn mide palabra a palabra, no frases hechas: "el gato de la casa
+  azul" sale "muy buena" aunque un atacante que pruebe frases comunes la adivinaría
+  antes. Tampoco conoce las palabras españolas menos usadas que las 30.000 primeras ni
+  otros idiomas. Con el diccionario, tres palabras comunes ya no salen "muy buenas"
+  ("gato azul mesa" sale "buena" y "casa perro amor", "mejorable"); para estar seguro,
+  usa cuatro o más palabras sin relación entre ellas.
 
 ## 11. El texto en claro nunca toca el disco
 
