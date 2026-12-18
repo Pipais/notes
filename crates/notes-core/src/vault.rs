@@ -520,6 +520,51 @@ impl Vault {
         Ok(())
     }
 
+    /// Borra del todo una nota como [`Vault::delete`], pero sin borrar todavía los
+    /// archivos de sus adjuntos: se puede devolver con [`Vault::undelete`] o confirmar
+    /// con [`Vault::discard`].
+    pub fn delete_undoable(&mut self, id: NoteId) -> Result<DeletedNotes, Error> {
+        let i = self
+            .notes
+            .iter()
+            .position(|n| n.id == id)
+            .ok_or(Error::NoteNotFound)?;
+        Ok(DeletedNotes {
+            notes: vec![self.notes.remove(i)],
+        })
+    }
+
+    /// Vacía la papelera como [`Vault::empty_trash`], pero sin borrar todavía los
+    /// archivos de los adjuntos (ver [`Vault::delete_undoable`]).
+    pub fn empty_trash_undoable(&mut self) -> DeletedNotes {
+        let (notes, kept) = std::mem::take(&mut self.notes)
+            .into_iter()
+            .partition(|n| n.deleted.is_some());
+        self.notes = kept;
+        DeletedNotes { notes }
+    }
+
+    /// Devuelve al baúl las notas borradas del todo (a la papelera, donde estaban).
+    pub fn undelete(&mut self, deleted: DeletedNotes) {
+        let DeletedNotes { mut notes } = deleted;
+        for n in notes.drain(..) {
+            if self.get(n.id).is_none() {
+                self.notes.push(n);
+            }
+        }
+    }
+
+    /// Confirma un borrado del todo: borra ya los archivos de sus adjuntos. Llámalo solo
+    /// si el baúl se guardó sin esas notas; si no, el archivo del baúl aún los nombra.
+    pub fn discard(&self, deleted: DeletedNotes) {
+        for n in &deleted.notes {
+            for a in &n.attachments {
+                let _ = fs::remove_file(self.attachment_path(a.id));
+            }
+        }
+        // Las notas se borran de memoria al soltarse (ZeroizeOnDrop).
+    }
+
     fn note_mut(&mut self, id: NoteId) -> Result<&mut Note, Error> {
         self.notes
             .iter_mut()
@@ -639,25 +684,63 @@ impl Vault {
     }
 
     /// Elimina una carpeta con todas sus subcarpetas. Sus notas van a la papelera y
-    /// quedan sueltas: si se restauran, ya no tienen carpeta a la que volver.
-    pub fn delete_folder(&mut self, id: FolderId) -> Result<(), Error> {
+    /// quedan sueltas: si se restauran, ya no tienen carpeta a la que volver. Devuelve
+    /// lo necesario para deshacerlo con [`Vault::undo_delete_folder`].
+    pub fn delete_folder(&mut self, id: FolderId) -> Result<FolderRemoval, Error> {
         if self.folder(id).is_none() {
             return Err(Error::FolderNotFound);
         }
         let mut gone = self.subfolders(id);
         gone.push(id);
-        let t = note::now();
+        let at = note::now();
+        let mut notes = Vec::new();
         for n in self
             .notes
             .iter_mut()
             .filter(|n| n.folder.is_some_and(|f| gone.contains(&f)))
         {
+            notes.push((n.id, n.folder, n.deleted));
             n.folder = None;
-            n.deleted.get_or_insert(t);
+            n.deleted.get_or_insert(at);
         }
-        // `Folder` se borra al soltarse (ZeroizeOnDrop).
-        self.folders.retain(|f| !gone.contains(&f.id));
-        Ok(())
+        let (removed, kept) = std::mem::take(&mut self.folders)
+            .into_iter()
+            .partition(|f| gone.contains(&f.id));
+        self.folders = kept;
+        Ok(FolderRemoval {
+            folders: removed,
+            notes,
+            at,
+        })
+    }
+
+    /// Deshace [`Vault::delete_folder`]: vuelven las carpetas (en el primer nivel si su
+    /// madre ya no existe) y sus notas salen de la papelera a su sitio. Una nota que
+    /// entretanto se restauró, se movió o se borró del todo se queda como esté.
+    pub fn undo_delete_folder(&mut self, removal: FolderRemoval) {
+        let FolderRemoval {
+            mut folders,
+            notes,
+            at,
+        } = removal;
+        for f in folders.drain(..) {
+            if self.folder(f.id).is_none() {
+                self.folders.push(f);
+            }
+        }
+        repair_folder_tree(&mut self.folders);
+        for (id, folder, deleted) in notes {
+            let exists = folder.is_none_or(|f| self.folder(f).is_some());
+            if let Ok(n) = self.note_mut(id)
+                && n.folder.is_none()
+                && n.deleted == Some(deleted.unwrap_or(at))
+            {
+                n.deleted = deleted;
+                if exists {
+                    n.folder = folder;
+                }
+            }
+        }
     }
 
     /// Mueve una nota a una carpeta, o la deja suelta con `None`.
@@ -847,6 +930,62 @@ fn seal_vault(
     file_bytes.extend_from_slice(&payload_nonce);
     file_bytes.extend_from_slice(&payload);
     Ok(file_bytes)
+}
+
+/// Lo que hace falta para deshacer [`Vault::delete_folder`]: las carpetas eliminadas (sus
+/// nombres se borran de memoria al soltarlas) y dónde estaba cada una de sus notas.
+pub struct FolderRemoval {
+    folders: Vec<Folder>,
+    /// Nota, su carpeta y si ya estaba en la papelera (y desde cuándo).
+    notes: Vec<(NoteId, Option<FolderId>, Option<u64>)>,
+    /// Cuándo se mandaron sus notas a la papelera.
+    at: u64,
+}
+
+impl FolderRemoval {
+    /// Cuántas carpetas se eliminaron, contando la de arriba.
+    pub fn folder_count(&self) -> usize {
+        self.folders.len()
+    }
+}
+
+impl std::fmt::Debug for FolderRemoval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FolderRemoval")
+            .field("folders", &self.folders.len())
+            .field("notes", &self.notes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Notas borradas del todo que aún se pueden devolver ([`Vault::undelete`]). Mientras
+/// existen, los archivos de sus adjuntos siguen en el disco, cifrados; [`Vault::discard`]
+/// los borra. Su contenido se borra de memoria al soltarlas, y `Debug` no lo muestra.
+pub struct DeletedNotes {
+    notes: Vec<Note>,
+}
+
+impl DeletedNotes {
+    pub fn len(&self) -> usize {
+        self.notes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+    }
+
+    /// Las notas, para volver a abrir la que estaba abierta al deshacer.
+    pub fn ids(&self) -> Vec<NoteId> {
+        self.notes.iter().map(|n| n.id).collect()
+    }
+}
+
+impl std::fmt::Debug for DeletedNotes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeletedNotes")
+            .field("notes", &self.notes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Una nota lista para compartir como baúl propio (ver [`Vault::prepare_share`]). Su
@@ -1942,6 +2081,102 @@ mod tests {
         assert_eq!(v.folder(recetas).unwrap().parent(), Some(viajes));
         assert_eq!(v.folder(japon).unwrap().parent(), Some(recetas));
         assert_eq!(v.folder(tokio).unwrap().parent(), None);
+    }
+
+    #[test]
+    fn deleting_a_folder_can_be_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let viajes = v.add_folder("Viajes".into(), None).unwrap();
+        let japon = v.add_folder("Japón".into(), Some(viajes)).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        let ya = v.add("ya en la papelera".into(), String::new()).unwrap();
+        v.move_note(a, Some(viajes)).unwrap();
+        v.move_note(b, Some(japon)).unwrap();
+        v.move_note(ya, Some(japon)).unwrap();
+        v.trash(ya).unwrap();
+        let trashed_at = v.get(ya).unwrap().deleted_at();
+
+        let removal = v.delete_folder(viajes).unwrap();
+        assert_eq!(removal.folder_count(), 2);
+        assert!(v.folders().is_empty());
+        v.save().unwrap();
+        v.undo_delete_folder(removal);
+        v.save().unwrap();
+        drop(v);
+
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.folder(japon).unwrap().parent(), Some(viajes));
+        assert_eq!(v.folder(japon).unwrap().name(), "Japón");
+        let (a, b, ya) = (v.get(a).unwrap(), v.get(b).unwrap(), v.get(ya).unwrap());
+        assert!(!a.in_trash() && a.folder() == Some(viajes));
+        assert!(!b.in_trash() && b.folder() == Some(japon));
+        // La que ya estaba en la papelera sigue ahí, pero vuelve a saber su carpeta.
+        assert_eq!(ya.deleted_at(), trashed_at);
+        assert_eq!(ya.folder(), Some(japon));
+    }
+
+    #[test]
+    fn undoing_a_folder_deletion_respects_later_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let viajes = v.add_folder("Viajes".into(), None).unwrap();
+        let japon = v.add_folder("Japón".into(), Some(viajes)).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        v.move_note(a, Some(japon)).unwrap();
+        v.move_note(b, Some(japon)).unwrap();
+        let removal = v.delete_folder(japon).unwrap();
+        // Entretanto: se borra la carpeta madre, se restaura una nota y otra se borra.
+        v.delete_folder(viajes).unwrap();
+        v.restore(a).unwrap();
+        v.delete(b).unwrap();
+
+        v.undo_delete_folder(removal);
+        assert_eq!(v.folder(japon).unwrap().parent(), None);
+        assert!(v.folder(viajes).is_none());
+        let a = v.get(a).unwrap();
+        assert!(!a.in_trash() && a.folder().is_none());
+        assert!(v.get(b).is_none());
+    }
+
+    #[test]
+    fn deleting_forever_can_be_undone_until_discarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let a = v.add("a".into(), "secreto".into()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        let keep = v.add("fuera".into(), String::new()).unwrap();
+        let att = v.add_attachment(a, "foto.png".into(), b"datos").unwrap();
+        let file = v.attachment_path(att);
+        v.trash(a).unwrap();
+        v.trash(b).unwrap();
+        v.save().unwrap();
+
+        // Borrar del todo y deshacer: vuelve con su adjunto.
+        let deleted = v.delete_undoable(a).unwrap();
+        assert_eq!(deleted.ids(), [a]);
+        v.save().unwrap();
+        assert!(file.exists());
+        v.undelete(deleted);
+        v.save().unwrap();
+        assert!(v.get(a).unwrap().in_trash());
+        assert_eq!(&*v.read_attachment(a, att).unwrap(), b"datos");
+
+        // Vaciar la papelera y confirmarlo: el archivo del adjunto se borra.
+        let deleted = v.empty_trash_undoable();
+        assert_eq!(deleted.len(), 2);
+        assert!(v.get(keep).is_some() && v.get(a).is_none());
+        v.save().unwrap();
+        assert!(file.exists());
+        v.discard(deleted);
+        assert!(!file.exists());
+        drop(v);
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.notes().len(), 1);
     }
 
     #[test]

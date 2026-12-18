@@ -358,7 +358,10 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   (punto 2). Los demás archivos (PDF, etc.) no se pueden ver dentro de `notes`.
 - **No cubre:** quien liste la carpeta ve cuántos adjuntos hay y su tamaño aproximado.
   El archivo de un adjunto quitado se borra al guardar: si restauras a mano la copia
-  `.bak` anterior, ese adjunto ya no estará. Al pegar una imagen desde fuera, la copia
+  `.bak` anterior, ese adjunto ya no estará. Los de una nota borrada del todo esperan a
+  que pase el plazo para deshacerlo (10 s), a otro cambio en el baúl, a bloquearlo o a
+  cerrar la app; si la app se cierra de golpe en esos segundos, el archivo se queda en
+  la carpeta, cifrado y sin que el baúl lo apunte. Al pegar una imagen desde fuera, la copia
   original sigue en el portapapeles del sistema hasta que copies otra cosa (como ocurre
   con cualquier app, `notes` solo borra lo que copias *desde* ella).
 
