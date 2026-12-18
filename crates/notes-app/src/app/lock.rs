@@ -304,6 +304,10 @@ impl NotesApp {
                 if let Some(id) = first {
                     self.open_note(id, window, cx);
                 }
+                // Se pidió la nota rápida con el baúl bloqueado: ahora sí.
+                if self.pending_quick_note {
+                    self.open_quick_note(cx);
+                }
             }
             Err(e) => {
                 let (creating, was_recovering) = match &self.screen {
@@ -358,6 +362,8 @@ impl NotesApp {
 
     /// Guarda lo pendiente, suelta el baúl (se borra de memoria) y vuelve a pedir contraseña.
     pub(super) fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Lo escrito en la nota rápida se guarda antes de soltar el baúl.
+        self.close_quick_note(cx);
         self.flush(cx);
         self.clear_clipboard();
         self.folder_anims.clear();

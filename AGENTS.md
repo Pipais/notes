@@ -70,6 +70,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
     share.rs             Panel para compartir una nota como baúl cifrado o Markdown.
     import_panel.rs      Importar notas desde archivos/carpetas y resumen.
     shortcuts_panel.rs   Atajos de teclado globales y panel de configuración.
+    quick_note.rs        Ventana de la nota rápida (atajo global): una nota nueva cada vez,
+                         guardada mientras se escribe, con las mismas protecciones.
     about_panel.rs       Panel «Acerca de notes» (Ajustes y menú de macOS, también con el
                          baúl bloqueado); las licencias se pintan con `uniform_list`.
   src/attachments.rs   Adjuntos en la interfaz: leer archivos, clasificar/pegar imágenes
@@ -80,6 +82,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/auto_lock.rs     Tiempos de autobloqueo que se pueden elegir (el elegido va dentro
                        del baúl, cifrado).
   src/assets.rs        Iconos: los de gpui-kit más los extra que pide la app.
+  src/global_hotkey.rs Atajo en todo el sistema para la nota rápida (Carbon
+                       `RegisterEventHotKey` en macOS; sin permisos ni escuchar el teclado).
   src/glass.rs         Vidrio líquido nativo en macOS (`NSGlassEffectView` en macOS 26+,
                        fallback a vibrancia en macOS 12–15).
   src/hardening.rs     Sin volcados de memoria (`RLIMIT_CORE=0`), sin depurador
@@ -351,6 +355,7 @@ archivo temporal y bórralo al terminar.
   mientras se escribe y se puedan cambiar sin tocar el mapa de teclas. Por eso todos
   llevan modificador (`⌘`, `⌃` o `⌥` en macOS; `Ctrl`, `Alt` o `Super` en Linux/Windows).
   Para añadir uno, crea una variante en `shortcuts::Command` y atiéndela en `run_command`.
+  Solo se atienden en la ventana principal: en la de la nota rápida no.
 - Los atajos de fábrica tienen que funcionar con un teclado español: evita teclas que
   en él lleven ⌥ (`\`, `[`, `]`, `{`, `}`, `@`, `#`).
 - Mientras `notes` está delante, las apps que escuchan el teclado (TextExpander, atajos
