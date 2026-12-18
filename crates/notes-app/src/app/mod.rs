@@ -65,7 +65,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(600);
 const MIN_PASSWORD_CHARS: usize = 10;
 /// Lo que lleva más de este tiempo en la papelera se borra del todo al abrir el baúl.
 const TRASH_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// Ancho de la barra lateral y margen de la cápsula flotante en Liquid Glass.
+/// Ancho de la barra lateral por defecto (se puede cambiar arrastrando su borde) y margen
+/// de la cápsula flotante en Liquid Glass.
 const SIDEBAR_WIDTH: f32 = 250.0;
 const GLASS_INSET: f32 = 10.0;
 /// Frecuencia con la que se comprueba si ya toca consultar actualizaciones (si están activas).
@@ -83,9 +84,13 @@ pub struct NotesApp {
     warnings: Vec<SharedString>,
     /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
     sidebar_collapsed: bool,
+    /// Ancho de la barra lateral, y el último guardado en su archivo (ver sidebar.rs).
+    sidebar_width: f32,
+    saved_sidebar_width: f32,
     /// Barra minimalista de formato en la cabecera de la nota (oculta por defecto).
     format_bar_open: bool,
-    /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas).
+    /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas). Se guardan
+    /// cifradas en el baúl abierto (ver `remember_collapsed`).
     collapsed_folders: HashSet<FolderId>,
     /// Carpeta seleccionada en la barra lateral: ahí se crean las notas nuevas. Sin
     /// ninguna, las notas nuevas quedan sueltas.
@@ -204,6 +209,8 @@ struct Unlocked {
     ignored_words: Arc<IgnoredWords>,
     /// Lo último eliminado, mientras se puede deshacer (ver undo.rs).
     undo: Option<PendingUndo>,
+    /// Guardado pendiente de las carpetas plegadas (ver `remember_collapsed`).
+    collapsed_save: Option<Task<()>>,
 }
 
 impl NotesApp {
@@ -343,6 +350,7 @@ impl NotesApp {
         let appearance = Appearance::load(&settings_path(vaults.dir()));
         let app_theme = AppTheme::load(&theme_path(vaults.dir()));
         let spell_lang = SpellLang::load(&spellcheck::settings_path(vaults.dir()));
+        let sidebar_width = sidebar::load_width(vaults.dir());
         appearance::apply(appearance, app_theme, window, cx);
         // Con "Sistema", seguir al sistema también si cambia con la app abierta.
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
@@ -413,6 +421,8 @@ impl NotesApp {
             last_activity: Clock::now(),
             warnings,
             sidebar_collapsed: false,
+            sidebar_width,
+            saved_sidebar_width: sidebar_width,
             format_bar_open: false,
             collapsed_folders: HashSet::new(),
             selected_folder: None,
@@ -459,6 +469,8 @@ impl NotesApp {
     fn prepare_to_quit(&mut self, cx: &mut Context<Self>) {
         self.close_quick_note(cx);
         self.flush(cx);
+        self.save_collapsed(cx);
+        self.save_sidebar_width();
         self.finish_undo();
         self.clear_clipboard();
         let _ = self.secure_input.set(false);
@@ -520,7 +532,7 @@ impl NotesApp {
                 Screen::Locked(_) => GlassMode::FullWindow,
                 Screen::Unlocked(_) if self.sidebar_collapsed => GlassMode::FullWindow,
                 Screen::Unlocked(_) => GlassMode::WithSidebar {
-                    sidebar_width: f64::from(SIDEBAR_WIDTH),
+                    sidebar_width: f64::from(self.sidebar_width),
                     inset: f64::from(GLASS_INSET),
                 },
                 Screen::Closing => GlassMode::Off,
@@ -928,7 +940,7 @@ impl NotesApp {
 
         let sidebar = div()
             .v_flex()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.sidebar_width))
             .h_full()
             .flex_none()
             .bg(theme.sidebar)
@@ -1209,7 +1221,7 @@ impl NotesApp {
             .child(toolbar)
             .child(div().flex_1().min_h_0().v_flex().child(content));
 
-        if glass {
+        let root = if glass {
             main = main.child(status_bar);
             div()
                 .h_flex()
@@ -1218,7 +1230,6 @@ impl NotesApp {
                 .gap(px(GLASS_INSET))
                 .when(!self.sidebar_collapsed, |d| d.child(sidebar))
                 .child(main)
-                .into_any_element()
         } else {
             div()
                 .v_flex()
@@ -1232,8 +1243,23 @@ impl NotesApp {
                         .child(main),
                 )
                 .child(status_bar)
-                .into_any_element()
-        }
+        };
+        // El tirador para cambiar el ancho va el último, encima de todo lo demás.
+        root.relative()
+            .when(!self.sidebar_collapsed, |d| {
+                d.child(self.render_sidebar_handle(glass, cx))
+            })
+            .on_drag_move(cx.listener(
+                move |this, ev: &DragMoveEvent<sidebar::SidebarEdge>, window, cx| {
+                    let inset = if glass { GLASS_INSET } else { 0.0 };
+                    let x = f32::from(ev.event.position.x - ev.bounds.left()) - inset;
+                    this.resize_sidebar(x, window, cx);
+                },
+            ))
+            .on_drop(cx.listener(|this, _: &sidebar::SidebarEdge, _, _| {
+                this.save_sidebar_width();
+            }))
+            .into_any_element()
     }
 
     /// Engranaje con los ajustes: apariencia y autobloqueo.

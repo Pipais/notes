@@ -1,6 +1,7 @@
 //! Barra lateral: árbol de carpetas, notas, papelera, filtro y arrastrar.
 
 use std::f32::consts::FRAC_PI_2;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
@@ -14,7 +15,7 @@ use notes_core::{Folder, FolderId, Note, NoteId, SortOrder, Vault};
 use crate::note_search::{Query, Snippet};
 
 use super::undo::UndoAction;
-use super::{NotesApp, Screen, Unlocked, icon_button};
+use super::{GLASS_INSET, NotesApp, SIDEBAR_WIDTH, Screen, Unlocked, icon_button};
 
 const FOLDER_ANIM_DURATION: Duration = Duration::from_millis(160);
 const FOLDER_ANIM_TICK: Duration = Duration::from_millis(16);
@@ -24,6 +25,40 @@ const NOTE_ROW_HEIGHT: f32 = 48.0;
 const NOTE_ROW_GAP: f32 = 4.0;
 const EMPTY_ROW_HEIGHT: f32 = 28.0;
 const FOLDER_ROW_HEIGHT: f32 = 32.0;
+/// Límites del ancho de la barra lateral al arrastrar su borde; al editor le quedan al
+/// menos `MIN_EDITOR_WIDTH`.
+const MIN_SIDEBAR_WIDTH: f32 = 190.0;
+const MAX_SIDEBAR_WIDTH: f32 = 480.0;
+const MIN_EDITOR_WIDTH: f32 = 360.0;
+/// Cuánto se espera tras plegar o desplegar una carpeta antes de guardar el baúl: así
+/// varios clics seguidos se guardan una sola vez.
+const COLLAPSED_SAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// El ancho de la barra lateral va en un archivo sin cifrar en la carpeta de los baúles,
+/// como la apariencia: es igual para todos y no dice nada de las notas.
+fn width_path(vault_dir: &Path) -> PathBuf {
+    vault_dir.join("barra-lateral")
+}
+
+/// Ancho guardado de la barra lateral; si no hay o no se entiende, el de por defecto.
+pub(super) fn load_width(vault_dir: &Path) -> f32 {
+    std::fs::read_to_string(width_path(vault_dir))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .map_or(SIDEBAR_WIDTH, |w| {
+            f32::from(w).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+        })
+}
+
+/// Lo que se arrastra al cambiar el ancho de la barra lateral (el borde).
+#[derive(Clone)]
+pub(super) struct SidebarEdge;
+
+impl Render for SidebarEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 /// Transición interrumpible `0.0` (plegado) ↔ `1.0` (desplegado) para carpetas y papelera.
 #[derive(Clone, Copy, Debug)]
@@ -252,6 +287,101 @@ impl NotesApp {
                 self.start_folder_anim(f, false, true, cx);
             }
         }
+        self.remember_collapsed(cx);
+    }
+
+    /// Apunta en el baúl (cifradas, en memoria) las carpetas plegadas y lo guarda poco
+    /// después. Bloquear o cerrar la app guarda lo que quede pendiente.
+    fn remember_collapsed(&mut self, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if !u
+            .vault
+            .set_collapsed_folders(self.collapsed_folders.iter().copied())
+        {
+            return;
+        }
+        u.collapsed_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COLLAPSED_SAVE_DELAY).await;
+            this.update(cx, |this, cx| this.save_collapsed(cx)).ok();
+        }));
+    }
+
+    /// Guarda el baúl si quedan carpetas plegadas sin guardar.
+    pub(super) fn save_collapsed(&mut self, cx: &mut Context<Self>) {
+        let Screen::Unlocked(u) = &mut self.screen else {
+            return;
+        };
+        if u.collapsed_save.take().is_none() {
+            return;
+        }
+        if let Err(e) = u.vault.save() {
+            u.status = format!("Error al guardar: {e}").into();
+            cx.notify();
+        }
+    }
+
+    /// Cambia el ancho de la barra lateral mientras se arrastra su borde (`x`: dónde
+    /// quedaría el borde, desde el de la barra).
+    pub(super) fn resize_sidebar(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let inset = if self.app_theme.is_glass() {
+            2.0 * GLASS_INSET
+        } else {
+            0.0
+        };
+        let room = f32::from(window.viewport_size().width) - inset - MIN_EDITOR_WIDTH;
+        let width = x
+            .min(room)
+            .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+            .round();
+        if width != self.sidebar_width {
+            self.sidebar_width = width;
+            self.sync_glass(window);
+            cx.notify();
+        }
+    }
+
+    /// Guarda el ancho de la barra lateral si ha cambiado (al soltar el borde y al
+    /// cerrar). Si no se puede, no pasa nada: la próxima vez sale el de antes.
+    pub(super) fn save_sidebar_width(&mut self) {
+        if self.sidebar_width == self.saved_sidebar_width {
+            return;
+        }
+        let width = self.sidebar_width.round() as u16;
+        if std::fs::write(width_path(self.vaults.dir()), width.to_string()).is_ok() {
+            self.saved_sidebar_width = self.sidebar_width;
+        }
+    }
+
+    /// Tirador invisible sobre el borde derecho de la barra lateral: se arrastra para
+    /// cambiar su ancho y, con doble clic, vuelve al de por defecto.
+    pub(super) fn render_sidebar_handle(&self, glass: bool, cx: &mut Context<Self>) -> AnyElement {
+        // En Liquid Glass, en medio del hueco entre la barra y la nota; si no, sobre la
+        // línea que las separa.
+        let edge = if glass {
+            GLASS_INSET + self.sidebar_width + GLASS_INSET / 2.0
+        } else {
+            self.sidebar_width
+        };
+        div()
+            .id("sidebar-resize")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(edge - 4.0))
+            .w(px(8.0))
+            .cursor_col_resize()
+            .on_drag(SidebarEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
+            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    this.sidebar_width = SIDEBAR_WIDTH;
+                    this.save_sidebar_width();
+                    this.sync_glass(window);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
     }
 
     /// Abre o cierra una carpeta con un solo clic (igual que la papelera). Al abrirla la
@@ -280,6 +410,7 @@ impl NotesApp {
             true
         };
         self.start_folder_anim(id, was_open, now_open, cx);
+        self.remember_collapsed(cx);
         cx.notify();
     }
 
@@ -1551,10 +1682,29 @@ mod tests {
     use notes_core::{KdfParams, Vault};
 
     use super::{
-        EMPTY_ROW_HEIGHT, FOLDER_ANIM_DURATION, NOTE_ROW_GAP, NOTE_ROW_HEIGHT, ToggleAnim,
-        ancestors, child_folders, folder_body_height, folder_path, folder_tree, indented,
-        notes_inside,
+        EMPTY_ROW_HEIGHT, FOLDER_ANIM_DURATION, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, NOTE_ROW_GAP,
+        NOTE_ROW_HEIGHT, SIDEBAR_WIDTH, ToggleAnim, ancestors, child_folders, folder_body_height,
+        folder_path, folder_tree, indented, load_width, notes_inside, width_path,
     };
+
+    #[test]
+    fn sidebar_width_is_read_within_limits() {
+        let dir = std::env::temp_dir().join(format!("notes-barra-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(width_path(&dir));
+        assert_eq!(load_width(&dir), SIDEBAR_WIDTH);
+        for (saved, expected) in [
+            ("320", 320.0),
+            ("50", MIN_SIDEBAR_WIDTH),
+            ("9000", MAX_SIDEBAR_WIDTH),
+            ("ancho", SIDEBAR_WIDTH),
+            ("-5", SIDEBAR_WIDTH),
+        ] {
+            std::fs::write(width_path(&dir), saved).unwrap();
+            assert_eq!(load_width(&dir), expected, "{saved}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn folder_tree_orders_subfolders_under_their_parent() {

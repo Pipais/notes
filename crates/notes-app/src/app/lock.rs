@@ -268,6 +268,7 @@ impl NotesApp {
                     (None, None) => "".into(),
                 };
                 let first = first_note(&vault);
+                self.collapsed_folders = vault.collapsed_folders().iter().copied().collect();
                 let filter = cx
                     .new(|cx| InputState::new(window, cx).placeholder("Buscar en todas las notas"));
                 let filter_subs = vec![cx.subscribe_in(
@@ -287,6 +288,7 @@ impl NotesApp {
                     vault,
                     editor: None,
                     undo: None,
+                    collapsed_save: None,
                     status,
                     hovered_link: None,
                     pending_save: None,
@@ -366,7 +368,9 @@ impl NotesApp {
         // Lo escrito en la nota rápida se guarda antes de soltar el baúl.
         self.close_quick_note(cx);
         self.flush(cx);
+        self.save_collapsed(cx);
         self.clear_clipboard();
+        self.collapsed_folders.clear();
         self.folder_anims.clear();
         self.trash_anim = None;
         self._sidebar_anim = None;
