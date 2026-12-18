@@ -7,8 +7,10 @@
 //! La estimación es de zxcvbn (Dropbox): reconoce contraseñas filtradas comunes, palabras,
 //! nombres, fechas, filas del teclado, secuencias y repeticiones, y calcula cuántos
 //! intentos harían falta para adivinarla. Sus diccionarios están casi todos en inglés, así
-//! que se le añade una lista corta de palabras en español típicas de contraseñas y el
-//! nombre del baúl.
+//! que se le añaden, por este orden: el nombre del baúl, una lista corta de palabras en
+//! español típicas de contraseñas y las palabras más usadas en español (de Google Books;
+//! ver `dictionaries/LICENSE-frecuentes-es.txt`). zxcvbn cuenta que un atacante prueba
+//! primero las primeras de la lista: una palabra muy usada vale pocos intentos.
 //!
 //! Los niveles los fijamos nosotros a partir de esos intentos, pensando en un atacante con
 //! el archivo y muchas GPU: unos 10.000 intentos por segundo contra Argon2 (64 MiB, 3
@@ -19,7 +21,12 @@
 //! al terminar, como las que ya guarda el campo de texto; la defensa es que nadie más
 //! pueda leer la memoria de la app (ver hardening.rs).
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use notes_core::Zeroizing;
 use zxcvbn::feedback::{Suggestion, Warning};
+use zxcvbn::matching::patterns::MatchPattern;
 
 /// zxcvbn se vuelve lento con textos muy largos. Pasado este tamaño solo se mide el
 /// principio, lo que puede subestimar la fuerza pero nunca la exagera.
@@ -60,6 +67,58 @@ const SPANISH_WORDS: &[&str] = &[
     "acceso",
     "qwerty",
 ];
+
+/// Separadores típicos entre las palabras de una frase ("gato azul mesa", "gato-azul").
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || "-_.,;:+/".contains(c)
+}
+
+/// Intentos que añaden los separadores de una frase hecha de palabras: un atacante prueba
+/// unos pocos (espacio, guion, punto, ninguno…). zxcvbn cuenta cada separador como un
+/// carácter suelto al azar y valora de más esas frases.
+const SEPARATOR_GUESSES_LOG10: f64 = 1.0;
+
+/// Las palabras más usadas en español, de la más a la menos frecuente, una por línea
+/// (generada con `scripts/palabras-frecuentes.py`).
+const FREQUENT_WORDS: &str = include_str!("../dictionaries/frecuentes-es.txt");
+
+/// El diccionario español completo, sin repetidas: primero `SPANISH_WORDS` y luego las
+/// frecuentes. Cada palabra con tilde, diéresis o eñe va seguida de su versión sin ellas
+/// ("cántaro", "cantaro"), que es como muchos la teclean.
+static DICTIONARY: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut seen = HashSet::new();
+    let mut words = Vec::new();
+    for word in SPANISH_WORDS
+        .iter()
+        .copied()
+        .chain(FREQUENT_WORDS.lines().map(str::trim))
+        .filter(|w| !w.is_empty())
+    {
+        let plain = without_accents(word);
+        for w in [word.to_lowercase(), plain] {
+            if seen.insert(w.clone()) {
+                words.push(w);
+            }
+        }
+    }
+    words
+});
+
+/// La palabra sin tildes, diéresis ni eñes, en minúsculas.
+fn without_accents(word: &str) -> String {
+    word.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -119,14 +178,57 @@ pub fn measure(password: &str, context: &[&str]) -> Option<Strength> {
         Some((end, _)) => &password[..end],
         None => password,
     };
-    let mut inputs: Vec<&str> = SPANISH_WORDS.to_vec();
-    inputs.extend(context.iter().copied().filter(|w| !w.is_empty()));
-    let entropy = zxcvbn::zxcvbn(password, &inputs);
-    let level = Level::from_guesses_log10(entropy.guesses_log10());
+    // zxcvbn da a cada palabra el puesto en que aparece (si se repite, el último): el
+    // nombre del baúl va primero y no se repite más abajo.
+    let context: Vec<String> = context
+        .iter()
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut inputs: Vec<&str> = Vec::with_capacity(context.len() + DICTIONARY.len());
+    inputs.extend(context.iter().map(String::as_str));
+    inputs.extend(
+        DICTIONARY
+            .iter()
+            .map(String::as_str)
+            .filter(|w| !context.iter().any(|c| c == w)),
+    );
+    let mut entropy = zxcvbn::zxcvbn(password, &inputs);
+    let mut guesses_log10 = entropy.guesses_log10();
+    // Si sin los separadores todo son palabras, fechas o patrones que zxcvbn reconoce (nada
+    // al azar), se mide también así y vale la estimación más baja. Con algo al azar no:
+    // quitar los separadores de "k7-Qp_9z" la haría parecer más débil de lo que es.
+    let joined = Zeroizing::new(
+        password
+            .chars()
+            .filter(|&c| !is_separator(c))
+            .collect::<String>(),
+    );
+    if !joined.is_empty() && joined.len() < password.len() {
+        let without = zxcvbn::zxcvbn(&joined, &inputs);
+        let recognized = without
+            .sequence()
+            .iter()
+            .all(|m| !matches!(m.pattern, MatchPattern::BruteForce));
+        let log10 = without.guesses_log10() + SEPARATOR_GUESSES_LOG10;
+        if recognized && log10 < guesses_log10 {
+            guesses_log10 = log10;
+            entropy = without;
+        }
+    }
+    let level = Level::from_guesses_log10(guesses_log10);
 
     let hint = (level < Level::Good).then(|| {
         let feedback = entropy.feedback();
-        let warning = feedback.and_then(|f| f.warning()).map(warning_text);
+        // zxcvbn solo avisa de una palabra suelta si es de su diccionario inglés.
+        let sole_word = matches!(
+            entropy.sequence(),
+            [m] if matches!(m.pattern, MatchPattern::Dictionary(_))
+        );
+        let warning = feedback
+            .and_then(|f| f.warning())
+            .map(warning_text)
+            .or(sole_word.then_some("Una palabra sola se adivina fácil."));
         let suggestion = feedback
             .and_then(|f| f.suggestions().first().copied())
             .map(suggestion_text)
@@ -236,6 +338,52 @@ mod tests {
                 .hint
                 .is_none()
         );
+    }
+
+    #[test]
+    fn spanish_dictionary_loads_with_and_without_accents() {
+        assert!(DICTIONARY.len() > 30_000);
+        for w in [
+            "gato",
+            "cántaro",
+            "cantaro",
+            "españa",
+            "espana",
+            "contraseña",
+        ] {
+            assert!(DICTIONARY.iter().any(|d| d == w), "{w}");
+        }
+        let unique: HashSet<&String> = DICTIONARY.iter().collect();
+        assert_eq!(unique.len(), DICTIONARY.len());
+    }
+
+    #[test]
+    fn common_spanish_phrases_are_not_strong() {
+        // Antes del diccionario español, las tres salían "Muy buena".
+        assert_eq!(level("gato azul mesa"), Level::Good);
+        assert_eq!(level("gato-azul-mesa"), Level::Good);
+        assert_eq!(level("casa perro amor"), Level::Fair);
+        assert!(measure("casa perro amor", &[]).unwrap().hint.is_some());
+    }
+
+    #[test]
+    fn a_spanish_word_alone_is_very_weak_with_or_without_accent() {
+        for p in ["camión", "camion"] {
+            let s = measure(p, &[]).unwrap();
+            assert_eq!(s.level, Level::VeryWeak, "{p}");
+            assert!(s.hint.unwrap().starts_with("Una palabra sola"), "{p}");
+        }
+    }
+
+    #[test]
+    fn separators_in_random_passwords_still_count() {
+        // Sin los separadores quedaría "k7Qp9zLm4", más corta: no se mide así.
+        assert_eq!(level("k7-Qp_9z.Lm4"), Level::Strong);
+    }
+
+    #[test]
+    fn four_common_spanish_words_are_strong() {
+        assert_eq!(level("gato azul mesa perro"), Level::Strong);
     }
 
     #[test]

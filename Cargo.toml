@@ -20,3 +20,8 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# El medidor de contraseñas pasa a zxcvbn unas 35.000 palabras en cada tecla: sin optimizar
+# tarda más de 100 ms y se nota al escribir.
+[profile.dev.package.zxcvbn]
+opt-level = 3

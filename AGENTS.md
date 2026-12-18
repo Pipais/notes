@@ -39,8 +39,10 @@ crates/notes-core/   Formato del baúl y cifrado. Sin interfaz ni código de pla
                        (`prueba-v4`). No los regeneres.
 crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   dictionaries/        Diccionarios Hunspell comprimidos (`es_ES` y `en_US`) incrustados
-                       en el binario y sus licencias completas (`LICENSE-es.txt`,
-                       `LICENSE-en.txt`).
+                       en el binario, las 30.000 palabras más usadas en español para el
+                       medidor de contraseñas (`frecuentes-es.txt`, de Google Books
+                       Ngram) y sus licencias (`LICENSE-es.txt`, `LICENSE-en.txt`,
+                       `LICENSE-frecuentes-es.txt`).
   macos/               `Info.plist` (con `CFBundleDocumentTypes` para `.vault`), icono
                        (1024 px) y plantilla de los avisos de licencia
                        (`licencias-terceros.hbs`) de `notes.app`.
@@ -89,8 +91,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
   src/clipboard.rs     Portapapeles protegido con borrado al minuto: en macOS solo local
                        y confidencial; en Linux solo `CLIPBOARD` (nunca `PRIMARY`), con
                        `x-kde-passwordManagerHint=secret` en Wayland y X11.
-  src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn, con
-                       textos en español y niveles pensados para Argon2).
+  src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn con las
+                       palabras más usadas en español, sin premiar los separadores entre
+                       palabras, con textos en español y niveles pensados para Argon2).
   src/import.rs        Importar notas de archivos Markdown o de texto (y de carpetas).
   src/markdown_editor/ Editor Markdown propio en GPUI con Live Preview:
     mod.rs               Fachada pública (`MarkdownEditor`, `MarkdownEditorEvent`).
@@ -135,6 +138,8 @@ scripts/
   empaquetar-debian.sh Crea `notes_<VERSION>_<ARCH>.deb` (`amd64`/`arm64`) para Debian 13
                        con iconos, `.desktop`, página de manual, `copyright` y
                        dependencias (`dpkg-shlibdeps` + librerías `dlopen`).
+  palabras-frecuentes.py  Genera `dictionaries/frecuentes-es.txt` a partir de los
+                       1-gramas en español de Google Books Ngram (CC BY 3.0).
   novedades.sh         Saca de `CHANGELOG.md` la sección de una versión (falla si no
                        está); el flujo de releases la pone en las notas de la release.
 CHANGELOG.md         Novedades de cada versión, para usuarios y en español.
