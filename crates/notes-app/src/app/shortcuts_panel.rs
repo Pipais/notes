@@ -54,6 +54,7 @@ impl NotesApp {
                     panel.recording = None;
                     let taken = self.shortcuts.set(command, Some(shortcut));
                     panel.message = save_shortcuts(&self.shortcuts, self.vaults.dir()).or(taken
+                        .filter(|c| c.available())
                         .map(|c| {
                             format!(
                                 "Se lo ha quitado a «{}», que se queda sin atajo.",
@@ -70,6 +71,17 @@ impl NotesApp {
                         )
                         .into(),
                     );
+                }
+                // Acabada la grabación, vuelve el atajo global (quizá con otra combinación).
+                if panel.recording.is_none() {
+                    self.hotkey_problem = self
+                        .global_hotkey
+                        .set(self.shortcuts.get(Command::QuickNote))
+                        .err()
+                        .map(Into::into);
+                    if let Some(problem) = &self.hotkey_problem {
+                        panel.message = Some(problem.clone());
+                    }
                 }
                 cx.notify();
                 return true;
@@ -121,6 +133,8 @@ impl NotesApp {
         match command {
             Command::Lock => self.lock(window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(cx),
+            // Solo llega aquí si el sistema no se quedó con el atajo (otra app lo usa).
+            Command::QuickNote => self.open_quick_note(cx),
             _ if busy => return false,
             Command::SearchAll => self.focus_filter(window, cx),
             Command::NewNote => self.new_note(self.current_folder(), window, cx),
@@ -148,13 +162,17 @@ impl NotesApp {
         u.share_panel = None;
         u.viewer = None;
         u.search = None;
-        u.shortcuts_panel = Some(ShortcutsPanel::default());
+        u.shortcuts_panel = Some(ShortcutsPanel {
+            recording: None,
+            message: self.hotkey_problem.clone(),
+        });
         // Que el foco salga del editor: lo que se teclee aquí no debe ir a la nota.
         window.blur(cx);
         cx.notify();
     }
 
     fn close_shortcuts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_global_hotkey();
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
@@ -171,13 +189,26 @@ impl NotesApp {
         {
             panel.recording = Some(command);
             panel.message = None;
+            // Mientras se graba, el atajo global no se lleva la pulsación.
+            let _ = self.global_hotkey.set(None);
             cx.notify();
         }
     }
 
+    /// Registra en el sistema el atajo de la nota rápida. Devuelve el aviso si no se pudo.
+    pub(super) fn sync_global_hotkey(&mut self) -> Option<SharedString> {
+        self.hotkey_problem = self
+            .global_hotkey
+            .set(self.shortcuts.get(Command::QuickNote))
+            .err()
+            .map(Into::into);
+        self.hotkey_problem.clone()
+    }
+
     fn reset_shortcuts(&mut self, cx: &mut Context<Self>) {
         self.shortcuts = Shortcuts::default();
-        let error = save_shortcuts(&self.shortcuts, self.vaults.dir());
+        let error =
+            save_shortcuts(&self.shortcuts, self.vaults.dir()).or(self.sync_global_hotkey());
         if let Screen::Unlocked(u) = &mut self.screen
             && let Some(panel) = &mut u.shortcuts_panel
         {
@@ -192,33 +223,37 @@ impl NotesApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
-        let rows = Command::ALL.into_iter().map(|command| {
-            let recording = panel.recording == Some(command);
-            let label = if recording {
-                "Pulsa la combinación…".to_string()
-            } else {
-                self.shortcuts
-                    .get(command)
-                    .map_or("Sin atajo".to_string(), Shortcut::display)
-            };
-            div()
-                .h_flex()
-                .justify_between()
-                .items_center()
-                .gap_4()
-                .child(div().text_sm().child(command.label()))
-                .child(
-                    Button::new(SharedString::from(format!("shortcut-{command:?}")))
-                        .tab_stop(false)
-                        .small()
-                        .min_w(px(150.))
-                        .map(|b| if recording { b.primary() } else { b.outline() })
-                        .label(label)
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.record_shortcut(command, cx)),
-                        ),
-                )
-        });
+        let rows =
+            Command::ALL
+                .into_iter()
+                .filter(|c| c.available())
+                .map(|command| {
+                    let recording = panel.recording == Some(command);
+                    let label = if recording {
+                        "Pulsa la combinación…".to_string()
+                    } else {
+                        self.shortcuts
+                            .get(command)
+                            .map_or("Sin atajo".to_string(), Shortcut::display)
+                    };
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .child(div().text_sm().child(command.label()))
+                        .child(
+                            Button::new(SharedString::from(format!("shortcut-{command:?}")))
+                                .tab_stop(false)
+                                .small()
+                                .min_w(px(150.))
+                                .map(|b| if recording { b.primary() } else { b.outline() })
+                                .label(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.record_shortcut(command, cx)
+                                })),
+                        )
+                });
         let mut card = div()
             .v_flex()
             .gap_3()

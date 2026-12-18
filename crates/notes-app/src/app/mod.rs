@@ -6,6 +6,7 @@ mod editor;
 mod import_panel;
 mod lock;
 mod password;
+mod quick_note;
 mod share;
 mod shortcuts_panel;
 mod sidebar;
@@ -34,10 +35,11 @@ use crate::appearance::{self, AppTheme, Appearance, settings_path, theme_path};
 use crate::auto_lock;
 use crate::clipboard::{self, Copied};
 use crate::glass::{GlassMode, WindowGlass};
+use crate::global_hotkey::GlobalHotkey;
 use crate::hardening::Hardening;
 use crate::password_strength::{Level, Strength};
 use crate::secure_input::SecureInput;
-use crate::shortcuts::Shortcuts;
+use crate::shortcuts::{Command, Shortcuts};
 use crate::spellcheck::{self, IgnoredWords, SpellLang};
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
@@ -49,6 +51,7 @@ use self::editor::{Editor, SearchBar};
 use self::import_panel::ImportPanel;
 use self::lock::Locked;
 use self::password::PasswordForm;
+use self::quick_note::QuickNote;
 use self::share::SharePanel;
 use self::shortcuts_panel::ShortcutsPanel;
 use self::sidebar::{
@@ -123,6 +126,17 @@ pub struct NotesApp {
     _appearance_changed: Subscription,
     /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
     secure_input: SecureInput,
+    /// Si la ventana principal o la de la nota rápida están delante (entrada segura).
+    main_active: bool,
+    quick_note_active: bool,
+    /// Ventana de la nota rápida abierta, y si hay que abrirla al desbloquear (ver
+    /// quick_note.rs).
+    quick_note: Option<(AnyWindowHandle, Entity<QuickNote>)>,
+    pending_quick_note: bool,
+    /// Atajo de la nota rápida en todo el sistema, y por qué no se pudo registrar.
+    global_hotkey: GlobalHotkey,
+    hotkey_problem: Option<SharedString>,
+    _global_hotkey_events: Task<()>,
     _activation_changed: Subscription,
     /// Lo último copiado desde la app y la tarea que lo borrará (ver clipboard.rs).
     copied: Option<Copied>,
@@ -263,7 +277,12 @@ impl NotesApp {
         // mientras se escribe (ver shortcuts.rs).
         let shortcuts = Shortcuts::load(&Shortcuts::path(vaults.dir()));
         let this = cx.entity().downgrade();
+        let main_window = window.window_handle();
         let shortcut_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            // En la nota rápida no: ⌘N o ⌘V actuarían sobre la ventana principal.
+            if window.window_handle() != main_window {
+                return;
+            }
             let handled = this.upgrade().is_some_and(|this| {
                 this.update(cx, |this, cx| {
                     this.handle_keystroke(&event.keystroke, window, cx)
@@ -271,6 +290,23 @@ impl NotesApp {
             });
             if handled {
                 cx.stop_propagation();
+            }
+        });
+
+        // Nota rápida desde cualquier app (ver global_hotkey.rs y quick_note.rs).
+        let (hotkey_tx, hotkey_rx) = async_channel::bounded(1);
+        let mut global_hotkey = GlobalHotkey::new(hotkey_tx);
+        let hotkey_problem = global_hotkey
+            .set(shortcuts.get(Command::QuickNote))
+            .err()
+            .map(SharedString::from);
+        let global_hotkey_events = cx.spawn_in(window, async move |this, cx| {
+            while hotkey_rx.recv().await.is_ok() {
+                let alive =
+                    this.update_in(cx, |this, window, cx| this.quick_note_requested(window, cx));
+                if alive.is_err() {
+                    break;
+                }
             }
         });
 
@@ -401,6 +437,13 @@ impl NotesApp {
             _shortcut_interceptor: shortcut_interceptor,
             _appearance_changed: appearance_changed,
             secure_input,
+            main_active: false,
+            quick_note_active: false,
+            quick_note: None,
+            pending_quick_note: false,
+            global_hotkey,
+            hotkey_problem,
+            _global_hotkey_events: global_hotkey_events,
             _activation_changed: activation_changed,
             copied: None,
             _clipboard_clear: None,
@@ -414,6 +457,7 @@ impl NotesApp {
     /// segura y borra el baúl de memoria antes de cerrar el proceso. Idempotente: puede
     /// ejecutarse al cerrar la ventana y de nuevo en `on_app_quit`.
     fn prepare_to_quit(&mut self, cx: &mut Context<Self>) {
+        self.close_quick_note(cx);
         self.flush(cx);
         self.finish_undo();
         self.clear_clipboard();
@@ -630,13 +674,22 @@ impl NotesApp {
         if text.is_empty() {
             return;
         }
+        if self.copy_protected(&text, cx) && cut {
+            // Borrar la selección como lo haría el propio campo.
+            window.dispatch_action(Box::new(Backspace), cx);
+        }
+    }
+
+    /// Copia `text` con las protecciones de `clipboard.rs` (también desde la nota rápida)
+    /// y programa su borrado. Devuelve si se copió.
+    fn copy_protected(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let Screen::Unlocked(u) = &mut self.screen else {
-            return;
+            return false;
         };
-        let Some(copied) = clipboard::copy(&text) else {
+        let Some(copied) = clipboard::copy(text) else {
             u.status = "No se pudo copiar".into();
             cx.notify();
-            return;
+            return false;
         };
         u.status = format!(
             "Copiado. Se borrará del portapapeles en {} segundos",
@@ -649,11 +702,8 @@ impl NotesApp {
             cx.background_executor().timer(clipboard::CLEAR_AFTER).await;
             this.update(cx, |this, _| this.clear_clipboard()).ok();
         }));
-        if cut {
-            // Borrar la selección como lo haría el propio campo.
-            window.dispatch_action(Box::new(Backspace), cx);
-        }
         cx.notify();
+        true
     }
 
     /// Texto seleccionado en el campo con el foco, si es uno de los de la nota.
@@ -691,7 +741,14 @@ impl NotesApp {
     }
 
     fn update_secure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(warning) = self.secure_input.set(window.is_window_active()) {
+        self.main_active = window.is_window_active();
+        self.apply_secure_input(cx);
+    }
+
+    /// Entrada segura mientras la ventana principal o la de la nota rápida están delante.
+    fn apply_secure_input(&mut self, cx: &mut Context<Self>) {
+        let on = self.main_active || self.quick_note_active;
+        if let Some(warning) = self.secure_input.set(on) {
             let warning: SharedString = warning.into();
             if !self.warnings.contains(&warning) {
                 self.warnings.push(warning);

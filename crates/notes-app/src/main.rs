@@ -11,6 +11,7 @@ mod capture;
 mod clipboard;
 mod dates;
 mod glass;
+mod global_hotkey;
 mod hardening;
 mod import;
 mod markdown_editor;
@@ -99,8 +100,14 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
 
-        // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva).
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // Cerrar la ventana cierra la app (en macOS, por defecto, seguiría viva). La de la
+        // nota rápida no cuenta: al cerrar la principal, se cierra también.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         #[cfg(target_os = "macos")]
         let titlebar = Some(TitlebarOptions {

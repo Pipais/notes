@@ -40,10 +40,12 @@ pub enum Command {
     DeleteNote,
     ToggleSidebar,
     Lock,
+    /// Abre la nota rápida desde cualquier app (ver global_hotkey.rs). Solo en macOS.
+    QuickNote,
 }
 
 impl Command {
-    pub const ALL: [Command; 9] = [
+    pub const ALL: [Command; 10] = [
         Command::SearchAll,
         Command::NewNote,
         Command::NewFolder,
@@ -53,7 +55,13 @@ impl Command {
         Command::DeleteNote,
         Command::ToggleSidebar,
         Command::Lock,
+        Command::QuickNote,
     ];
+
+    /// Si esta orden existe en este sistema (la nota rápida necesita un atajo global).
+    pub fn available(self) -> bool {
+        self != Command::QuickNote || crate::global_hotkey::GlobalHotkey::supported()
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -66,6 +74,7 @@ impl Command {
             Command::DeleteNote => "Mandar la nota a la papelera",
             Command::ToggleSidebar => "Mostrar u ocultar la barra lateral",
             Command::Lock => "Bloquear",
+            Command::QuickNote => "Nota rápida, desde cualquier app",
         }
     }
 
@@ -81,6 +90,7 @@ impl Command {
             Command::DeleteNote => "eliminar-nota",
             Command::ToggleSidebar => "barra-lateral",
             Command::Lock => "bloquear",
+            Command::QuickNote => "nota-rapida",
         }
     }
 
@@ -102,6 +112,9 @@ impl Command {
                 // teclado español la barra invertida ya lleva ⌥.
                 Command::ToggleSidebar => "cmd-ctrl-s",
                 Command::Lock => "cmd-l",
+                // ⌃⌥N: no lo usa macOS ni las apps habituales, y en un teclado español
+                // la N no lleva ⌥ para escribir nada.
+                Command::QuickNote => "ctrl-alt-n",
             }
         } else {
             match self {
@@ -116,6 +129,7 @@ impl Command {
                 // Convención habitual en Linux/Windows y sin AltGr en teclado español.
                 Command::ToggleSidebar => "ctrl-b",
                 Command::Lock => "ctrl-l",
+                Command::QuickNote => "ctrl-alt-n",
             }
         }
     }
@@ -302,6 +316,18 @@ impl Shortcut {
         parts.join("+")
     }
 
+    /// Nombre de la tecla como lo da GPUI, en minúsculas.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Modificadores: ⌘/Super, Ctrl, Alt y Mayús.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn modifiers(&self) -> (bool, bool, bool, bool) {
+        (self.cmd, self.ctrl, self.alt, self.shift)
+    }
+
     /// Si la pulsación es esta combinación. La tecla fn no cuenta: solo cambia qué tecla
     /// llega (fn + ↑ llega como Re Pág).
     fn matches(&self, k: &Keystroke) -> bool {
@@ -393,10 +419,11 @@ impl Shortcuts {
         taken_from
     }
 
-    /// La orden de esta pulsación, si tiene una.
+    /// La orden de esta pulsación, si tiene una (y existe en este sistema).
     pub fn find(&self, k: &Keystroke) -> Option<Command> {
         self.bindings
             .iter()
+            .filter(|(c, _)| c.available())
             .find(|(_, s)| s.as_ref().is_some_and(|s| s.matches(k)))
             .map(|(c, _)| *c)
     }

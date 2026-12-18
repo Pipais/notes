@@ -519,6 +519,36 @@ ejecutados: [docs/debian.md](debian.md).
   memoria del proceso. Si otro programa edita `ortografia`, solo cambia el idioma del
   corrector o lo activa/desactiva.
 
+## 20. Nota rápida desde cualquier app (macOS)
+
+- **Qué protege:** que apuntar algo deprisa no acabe en una app sin cifrar (Notas de
+  Apple, un `.txt` en el escritorio) porque abrir `notes` cuesta más.
+- **Cómo:**
+  - Un atajo en todo el sistema (⌃⌥N de fábrica; se cambia en Ajustes → Atajos de
+    teclado) abre una ventana pequeña para escribir. Cada vez es una nota nueva, suelta,
+    que se guarda cifrada en el baúl abierto mientras se escribe y al cerrarla. Si el
+    baúl está bloqueado, sale la pantalla de bloqueo y la nota rápida se abre al
+    desbloquear.
+  - El atajo usa `RegisterEventHotKey` de Carbon: **no escucha el teclado** ni pide
+    permisos (ni Accesibilidad ni Monitorización de entrada). El sistema avisa a la app
+    solo cuando se pulsa esa combinación exacta.
+  - La ventana tiene las mismas protecciones que la principal: fuera de las capturas
+    (punto 3), sin accesibilidad (punto 4), sin entrada sintética con el baúl abierto
+    (punto 5), entrada segura mientras está delante (punto 6), copiar y cortar por el
+    portapapeles protegido (punto 7) y cuenta como actividad para el autobloqueo. Al
+    bloquear (a mano, por inactividad o al suspender) se guarda y se cierra.
+  - Los atajos de la app (⌘N, ⌘V con imágenes…) no actúan desde ella: solo los atiende
+    la ventana principal.
+- **Coste:** la combinación queda reservada para `notes` mientras está abierta; si otra
+  app ya la usa, el panel de atajos lo avisa y hay que elegir otra. La nota rápida usa
+  el mismo editor (texto en `Zeroizing`), pero no adjuntos ni carpetas: se ordena
+  después desde la ventana principal.
+- **No cubre:** otro programa puede pulsar la combinación con teclas sintéticas (el
+  sistema no distingue su origen en los atajos globales). Como mucho abre la ventana de
+  la nota rápida o la pantalla de bloqueo: con el baúl abierto, lo que teclee después
+  se ignora (punto 5) y la ventana empieza vacía, así que no enseña nada. En Linux
+  todavía no hay atajo global (en Wayland haría falta el portal `GlobalShortcuts`).
+
 ## Excepciones para desarrollo
 
 Para probar la interfaz con herramientas automáticas, algunas protecciones se pueden

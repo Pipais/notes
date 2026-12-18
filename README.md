@@ -195,6 +195,10 @@ Debian 13: [docs/debian.md](docs/debian.md).
   arriba y de abajo (fn⌃↑ y fn⌃↓ / Ctrl+RePág y Ctrl+AvPág), mandar la nota a la papelera
   (⇧⌘⌫ / Ctrl+Mayús+Retroceso), mostrar u ocultar la barra lateral (⌃⌘S / Ctrl+B) y
   bloquear (⌘L / Ctrl+L).
+- Nota rápida desde cualquier app en macOS (⌃⌥N): abre una ventana pequeña para apuntar
+  algo, con las mismas protecciones que la principal; cada vez es una nota nueva que se
+  guarda cifrada mientras escribes. Si el baúl está bloqueado, primero pide la
+  contraseña. El atajo no escucha el teclado ni pide permisos.
 - Modo claro, oscuro o el del sistema, temas visuales en Ajustes → Tema (**Clásico**,
   **Liquid Glass** con `NSGlassEffectView` nativo en macOS 26+ y **Papel**) y corrector
   ortográfico 100% local y sin autocorrección en Ajustes → Ortografía (**Español e inglés**
