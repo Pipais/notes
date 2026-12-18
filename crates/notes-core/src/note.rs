@@ -60,8 +60,8 @@ pub struct Folder {
     #[zeroize(skip)]
     pub(crate) id: FolderId,
     pub(crate) created: u64,
-    /// Reservado para subcarpetas. De momento siempre `None`: el formato ya lo guarda
-    /// para poder añadirlas sin cambiar de versión.
+    /// Carpeta madre, o `None` si está en el primer nivel. Las versiones del formato
+    /// anteriores a las subcarpetas ya lo guardaban (siempre `None`).
     #[zeroize(skip)]
     pub(crate) parent: Option<FolderId>,
     pub(crate) name: String,
@@ -76,6 +76,10 @@ impl Folder {
     }
     pub fn name(&self) -> &str {
         &self.name
+    }
+    /// Carpeta madre, o `None` si está en el primer nivel.
+    pub fn parent(&self) -> Option<FolderId> {
+        self.parent
     }
 }
 

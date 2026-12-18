@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,17 +47,19 @@ fn decode_vault_bytes(bytes: &[u8], password: &[u8]) -> Result<DecodedVault, Err
     let plain = crypto::open(&master, &raw.payload_nonce, raw.payload, raw.prefix)?;
     let codec::Content {
         settings,
-        folders,
+        mut folders,
         mut notes,
         included,
     } = codec::decode(&plain, raw.version)?;
-    // Una nota que apunta a una carpeta que no existe queda suelta: mejor eso que no
+    // Una nota que apunta a una carpeta que no existe queda suelta, y una carpeta cuya
+    // madre no existe (o que formaría un ciclo), en el primer nivel: mejor eso que no
     // poder abrir el baúl.
     for n in &mut notes {
         if n.folder.is_some_and(|f| !folders.iter().any(|x| x.id == f)) {
             n.folder = None;
         }
     }
+    repair_folder_tree(&mut folders);
 
     // Baúl de una versión anterior: la cabecera (que incluye la versión) autentica la
     // clave envuelta, así que se vuelve a envolver con la cabecera actual. Se usa la
@@ -80,6 +83,37 @@ fn decode_vault_bytes(bytes: &[u8], password: &[u8]) -> Result<DecodedVault, Err
         notes,
         included,
     })
+}
+
+/// Deja las carpetas en un árbol: la que apunta a una madre que no existe, a sí misma o
+/// a una de sus subcarpetas (un ciclo) pasa al primer nivel. Un baúl guardado por esta
+/// app nunca los tiene; esto es por si el archivo viene de otra versión o de un fallo.
+fn repair_folder_tree(folders: &mut [Folder]) {
+    for i in 0..folders.len() {
+        let id = folders[i].id;
+        let mut seen = HashSet::from([id]);
+        let mut next = folders[i].parent;
+        while let Some(p) = next {
+            let Some(parent) = folders.iter().find(|f| f.id == p) else {
+                // La madre de esta carpeta, o de una de sus antepasadas, no existe: se
+                // arregla aquí si es la suya y, si no, al llegar a esa carpeta.
+                if folders[i].parent == Some(p) {
+                    folders[i].parent = None;
+                }
+                break;
+            };
+            if p == id {
+                folders[i].parent = None;
+                break;
+            }
+            if !seen.insert(p) {
+                // Un ciclo más arriba que no pasa por esta carpeta: se corta al llegar a
+                // una de las suyas.
+                break;
+            }
+            next = parent.parent;
+        }
+    }
 }
 
 /// Un baúl abierto. Mientras existe, la clave maestra y las notas están en memoria;
@@ -535,16 +569,61 @@ impl Vault {
         self.folders.iter().find(|f| f.id == id)
     }
 
-    /// Crea una carpeta en memoria. Llama a [`Vault::save`] para persistirla.
-    pub fn add_folder(&mut self, name: String) -> Result<FolderId, Error> {
+    /// Crea una carpeta en memoria, en el primer nivel (`parent` `None`) o dentro de otra.
+    /// Llama a [`Vault::save`] para persistirla.
+    pub fn add_folder(
+        &mut self,
+        name: String,
+        parent: Option<FolderId>,
+    ) -> Result<FolderId, Error> {
+        if parent.is_some_and(|p| self.folder(p).is_none()) {
+            return Err(Error::FolderNotFound);
+        }
         let id = FolderId::random()?;
         self.folders.push(Folder {
             id,
             created: note::now(),
-            parent: None,
+            parent,
             name,
         });
         Ok(id)
+    }
+
+    /// Las subcarpetas de una carpeta, de todos los niveles por debajo (sin ella).
+    pub fn subfolders(&self, id: FolderId) -> Vec<FolderId> {
+        let mut found: Vec<FolderId> = Vec::new();
+        let mut pending = vec![id];
+        while let Some(current) = pending.pop() {
+            for f in &self.folders {
+                // El árbol no tiene ciclos (`repair_folder_tree`, `move_folder`); aun así,
+                // no se vuelve a una carpeta ya vista.
+                if f.parent == Some(current) && f.id != id && !found.contains(&f.id) {
+                    found.push(f.id);
+                    pending.push(f.id);
+                }
+            }
+        }
+        found
+    }
+
+    /// Mueve una carpeta, con sus subcarpetas y notas, dentro de otra o al primer nivel
+    /// (`None`). No puede ir dentro de sí misma ni de una de sus subcarpetas.
+    pub fn move_folder(&mut self, id: FolderId, parent: Option<FolderId>) -> Result<(), Error> {
+        if self.folder(id).is_none() || parent.is_some_and(|p| self.folder(p).is_none()) {
+            return Err(Error::FolderNotFound);
+        }
+        if let Some(p) = parent
+            && (p == id || self.subfolders(id).contains(&p))
+        {
+            return Err(Error::FolderInsideItself);
+        }
+        let f = self
+            .folders
+            .iter_mut()
+            .find(|f| f.id == id)
+            .ok_or(Error::FolderNotFound)?;
+        f.parent = parent;
+        Ok(())
     }
 
     /// Cambia el nombre de una carpeta. El nombre anterior se borra de memoria.
@@ -559,21 +638,25 @@ impl Vault {
         Ok(())
     }
 
-    /// Elimina una carpeta. Sus notas van a la papelera y quedan sueltas: si se
-    /// restauran, ya no tienen carpeta a la que volver.
+    /// Elimina una carpeta con todas sus subcarpetas. Sus notas van a la papelera y
+    /// quedan sueltas: si se restauran, ya no tienen carpeta a la que volver.
     pub fn delete_folder(&mut self, id: FolderId) -> Result<(), Error> {
-        let i = self
-            .folders
-            .iter()
-            .position(|f| f.id == id)
-            .ok_or(Error::FolderNotFound)?;
+        if self.folder(id).is_none() {
+            return Err(Error::FolderNotFound);
+        }
+        let mut gone = self.subfolders(id);
+        gone.push(id);
         let t = note::now();
-        for n in self.notes.iter_mut().filter(|n| n.folder == Some(id)) {
+        for n in self
+            .notes
+            .iter_mut()
+            .filter(|n| n.folder.is_some_and(|f| gone.contains(&f)))
+        {
             n.folder = None;
             n.deleted.get_or_insert(t);
         }
         // `Folder` se borra al soltarse (ZeroizeOnDrop).
-        self.folders.remove(i);
+        self.folders.retain(|f| !gone.contains(&f.id));
         Ok(())
     }
 
@@ -1351,7 +1434,7 @@ mod tests {
                 .all(|n| n.folder().is_none() && !n.in_trash())
         );
 
-        let f = v.add_folder("Nueva".into()).unwrap();
+        let f = v.add_folder("Nueva".into(), None).unwrap();
         let id = v.notes()[0].id();
         v.move_note(id, Some(f)).unwrap();
         v.save().unwrap();
@@ -1468,7 +1551,7 @@ mod tests {
     fn share_note_has_only_that_note_and_its_own_password() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vault::create_with_params(tmp_vault(&dir), b"mia", fast()).unwrap();
-        let f = v.add_folder("Privado".into()).unwrap();
+        let f = v.add_folder("Privado".into(), None).unwrap();
         let id = v.add("Compartida".into(), "texto".into()).unwrap();
         v.add("Secreta".into(), "no".into()).unwrap();
         v.move_note(id, Some(f)).unwrap();
@@ -1765,7 +1848,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = tmp_vault(&dir);
         let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
-        let f = v.add_folder("Viajes".into()).unwrap();
+        let f = v.add_folder("Viajes".into(), None).unwrap();
         let a = v.add("a".into(), String::new()).unwrap();
         let b = v.add("b".into(), String::new()).unwrap();
         v.move_note(a, Some(f)).unwrap();
@@ -1785,7 +1868,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
         let a = v.add("a".into(), String::new()).unwrap();
-        let f = v.add_folder("x".into()).unwrap();
+        let f = v.add_folder("x".into(), None).unwrap();
         v.delete_folder(f).unwrap();
         assert!(matches!(
             v.move_note(a, Some(f)),
@@ -1797,7 +1880,7 @@ mod tests {
     fn deleting_folder_sends_notes_to_trash() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
-        let f = v.add_folder("Viajes".into()).unwrap();
+        let f = v.add_folder("Viajes".into(), None).unwrap();
         let a = v.add("a".into(), String::new()).unwrap();
         let b = v.add("b".into(), String::new()).unwrap();
         v.move_note(a, Some(f)).unwrap();
@@ -1811,11 +1894,136 @@ mod tests {
     }
 
     #[test]
+    fn subfolders_persist_and_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let viajes = v.add_folder("Viajes".into(), None).unwrap();
+        let japon = v.add_folder("Japón".into(), Some(viajes)).unwrap();
+        let tokio = v.add_folder("Tokio".into(), Some(japon)).unwrap();
+        let recetas = v.add_folder("Recetas".into(), None).unwrap();
+        assert!(matches!(
+            v.add_folder("x".into(), Some(FolderId([7; 16]))),
+            Err(Error::FolderNotFound)
+        ));
+        v.save().unwrap();
+        drop(v);
+
+        let mut v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.folder(viajes).unwrap().parent(), None);
+        assert_eq!(v.folder(japon).unwrap().parent(), Some(viajes));
+        assert_eq!(v.folder(tokio).unwrap().parent(), Some(japon));
+        let mut below = v.subfolders(viajes);
+        below.sort();
+        let mut expected = vec![japon, tokio];
+        expected.sort();
+        assert_eq!(below, expected);
+        assert!(v.subfolders(recetas).is_empty());
+
+        // Ni dentro de sí misma ni de una de sus subcarpetas.
+        for target in [viajes, japon, tokio] {
+            assert!(matches!(
+                v.move_folder(viajes, Some(target)),
+                Err(Error::FolderInsideItself)
+            ));
+        }
+        assert!(matches!(
+            v.move_folder(viajes, Some(FolderId([7; 16]))),
+            Err(Error::FolderNotFound)
+        ));
+        // Se lleva sus subcarpetas: Tokio sigue dentro de Japón.
+        v.move_folder(japon, Some(recetas)).unwrap();
+        v.move_folder(recetas, Some(viajes)).unwrap();
+        v.move_folder(tokio, None).unwrap();
+        v.save().unwrap();
+        drop(v);
+
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.folder(recetas).unwrap().parent(), Some(viajes));
+        assert_eq!(v.folder(japon).unwrap().parent(), Some(recetas));
+        assert_eq!(v.folder(tokio).unwrap().parent(), None);
+    }
+
+    #[test]
+    fn deleting_folder_deletes_subfolders_and_trashes_their_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::create_with_params(tmp_vault(&dir), b"pw", fast()).unwrap();
+        let viajes = v.add_folder("Viajes".into(), None).unwrap();
+        let japon = v.add_folder("Japón".into(), Some(viajes)).unwrap();
+        let tokio = v.add_folder("Tokio".into(), Some(japon)).unwrap();
+        let otra = v.add_folder("Otra".into(), None).unwrap();
+        let a = v.add("a".into(), String::new()).unwrap();
+        let b = v.add("b".into(), String::new()).unwrap();
+        let c = v.add("c".into(), String::new()).unwrap();
+        v.move_note(a, Some(viajes)).unwrap();
+        v.move_note(b, Some(tokio)).unwrap();
+        v.move_note(c, Some(otra)).unwrap();
+
+        v.delete_folder(japon).unwrap();
+        assert!(v.folder(japon).is_none() && v.folder(tokio).is_none());
+        assert!(v.folder(viajes).is_some());
+        let b = v.get(b).unwrap();
+        assert!(b.in_trash() && b.folder().is_none());
+        assert!(!v.get(a).unwrap().in_trash());
+
+        v.delete_folder(viajes).unwrap();
+        assert_eq!(v.folders().len(), 1);
+        assert!(v.get(a).unwrap().in_trash());
+        assert_eq!(v.get(c).unwrap().folder(), Some(otra));
+    }
+
+    #[test]
+    fn broken_folder_tree_is_repaired_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tmp_vault(&dir);
+        let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
+        let a = v.add_folder("a".into(), None).unwrap();
+        let b = v.add_folder("b".into(), Some(a)).unwrap();
+        let c = v.add_folder("c".into(), Some(b)).unwrap();
+        let solo = v.add_folder("sola".into(), None).unwrap();
+        let huerfana = v.add_folder("huérfana".into(), None).unwrap();
+        let bien = v.add_folder("bien".into(), Some(c)).unwrap();
+        // Estados imposibles con la API pública, simulando un fallo: un ciclo
+        // a → c → b → a, una carpeta dentro de sí misma y otra con la madre borrada.
+        v.folders.iter_mut().find(|f| f.id == a).unwrap().parent = Some(c);
+        v.folders.iter_mut().find(|f| f.id == solo).unwrap().parent = Some(solo);
+        v.folders
+            .iter_mut()
+            .find(|f| f.id == huerfana)
+            .unwrap()
+            .parent = Some(FolderId([3; 16]));
+        v.save().unwrap();
+        drop(v);
+
+        let v = Vault::open(&path, b"pw").unwrap();
+        assert_eq!(v.folders().len(), 6);
+        assert_eq!(v.folder(solo).unwrap().parent(), None);
+        assert_eq!(v.folder(huerfana).unwrap().parent(), None);
+        assert_eq!(v.folder(bien).unwrap().parent(), Some(c));
+        // El ciclo se corta por una sola carpeta, que pasa al primer nivel.
+        let roots = [a, b, c]
+            .iter()
+            .filter(|&&f| v.folder(f).unwrap().parent().is_none())
+            .count();
+        assert_eq!(roots, 1);
+        // Y desde cualquier carpeta se llega al primer nivel.
+        for f in v.folders() {
+            let mut steps = 0;
+            let mut next = f.parent();
+            while let Some(p) = next {
+                steps += 1;
+                assert!(steps <= v.folders().len());
+                next = v.folder(p).unwrap().parent();
+            }
+        }
+    }
+
+    #[test]
     fn trash_restore_and_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = tmp_vault(&dir);
         let mut v = Vault::create_with_params(&path, b"pw", fast()).unwrap();
-        let f = v.add_folder("Viajes".into()).unwrap();
+        let f = v.add_folder("Viajes".into(), None).unwrap();
         let a = v.add("a".into(), String::new()).unwrap();
         let b = v.add("b".into(), String::new()).unwrap();
         v.move_note(a, Some(f)).unwrap();

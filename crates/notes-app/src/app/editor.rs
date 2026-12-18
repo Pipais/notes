@@ -16,7 +16,7 @@ use crate::markdown_editor::{MarkdownEditor, MarkdownEditorEvent};
 use crate::system_lock::Clock;
 
 use super::attachments::load_images;
-use super::sidebar::{first_note, sort_label, sorted_folders};
+use super::sidebar::{first_note, folder_tree, indented, sort_label};
 use super::{NotesApp, SAVE_DELAY, Screen, TRASH_MAX_AGE, Unlocked, icon_button};
 
 /// Barra para buscar dentro de la nota. Usa el motor de búsqueda del campo de texto
@@ -515,9 +515,9 @@ impl NotesApp {
         let open_note = u.editor.as_ref().and_then(|e| u.vault.get(e.id));
         let current = open_note.and_then(|n| n.folder());
         let pinned = open_note.is_some_and(|n| n.pinned());
-        let folders: Vec<(FolderId, SharedString)> = sorted_folders(&u.vault)
+        let folders: Vec<(FolderId, SharedString)> = folder_tree(&u.vault)
             .into_iter()
-            .map(|f| (f.id(), f.name().to_string().into()))
+            .map(|(f, depth)| (f.id(), indented(f.name(), depth)))
             .collect();
         let trash_icon = move || Icon::new(IconName::Trash).text_color(theme.danger);
 

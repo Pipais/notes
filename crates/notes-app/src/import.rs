@@ -1,9 +1,8 @@
 //! Importar notas desde archivos de texto o Markdown.
 //!
 //! Se eligen archivos sueltos o carpetas. Cada archivo `.md`, `.markdown` o `.txt` es una
-//! nota. Una carpeta elegida se convierte en una carpeta del baúl, y cada subcarpeta suya
-//! con notas, en otra (el baúl tiene un solo nivel, así que quedan una al lado de otra con
-//! el nombre de cada una).
+//! nota. Una carpeta elegida se convierte en una carpeta del baúl, con las mismas
+//! subcarpetas (las que tienen notas, aunque sea más abajo).
 //!
 //! El título es el primer encabezado de Markdown (`# Título`) si el archivo empieza por
 //! uno; si no, el nombre del archivo, y el texto entero va al cuerpo.
@@ -28,11 +27,28 @@ pub struct ImportedNote {
     pub body: String,
 }
 
-/// Qué importar: grupos de archivos, cada uno con la carpeta del baúl que le toca
-/// (`None`: la carpeta elegida en la barra lateral, o ninguna).
+/// Una carpeta del disco que se convierte en carpeta del baúl.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirFolder {
+    /// Para no crear dos veces la misma al importar varios grupos de debajo de ella.
+    pub dir: PathBuf,
+    pub name: String,
+}
+
+/// Archivos que van a la misma carpeta del baúl.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Group {
+    /// Las carpetas desde la elegida hasta la de los archivos, cada una dentro de la
+    /// anterior. Vacía para los archivos sueltos: van a la carpeta elegida en la barra
+    /// lateral, o a ninguna.
+    pub folders: Vec<DirFolder>,
+    pub files: Vec<PathBuf>,
+}
+
+/// Qué importar: grupos de archivos, cada uno con la carpeta del baúl que le toca.
 #[derive(Debug, Default)]
 pub struct Plan {
-    pub groups: Vec<(Option<String>, Vec<PathBuf>)>,
+    pub groups: Vec<Group>,
     /// Lo que se deja fuera y por qué.
     pub skipped: Vec<(PathBuf, String)>,
 }
@@ -40,8 +56,14 @@ pub struct Plan {
 #[cfg(test)]
 impl Plan {
     pub fn files(&self) -> usize {
-        self.groups.iter().map(|(_, f)| f.len()).sum()
+        self.groups.iter().map(|g| g.files.len()).sum()
     }
+}
+
+fn dir_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Importadas".into())
 }
 
 /// Reparte lo elegido en grupos. Las carpetas se recorren; los archivos que no son de
@@ -59,8 +81,8 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
                     .push((path.clone(), "no tiene archivos de texto".into()));
                 continue;
             }
-            // Una carpeta del baúl por cada carpeta con notas: primero la elegida y luego
-            // sus subcarpetas, por orden.
+            // Un grupo por cada carpeta con notas: primero la elegida y luego sus
+            // subcarpetas, por orden; cada una con el camino de carpetas desde la elegida.
             let mut by_dir: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> = Default::default();
             for file in files {
                 let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -68,11 +90,23 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
             }
             for (dir, mut files) in by_dir {
                 files.sort();
-                let name = dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Importadas".into());
-                plan.groups.push((Some(name), files));
+                let mut folders = vec![DirFolder {
+                    dir: path.clone(),
+                    name: dir_name(path),
+                }];
+                let mut current = path.clone();
+                for part in dir
+                    .strip_prefix(path)
+                    .into_iter()
+                    .flat_map(Path::components)
+                {
+                    current.push(part);
+                    folders.push(DirFolder {
+                        dir: current.clone(),
+                        name: part.as_os_str().to_string_lossy().into_owned(),
+                    });
+                }
+                plan.groups.push(Group { folders, files });
             }
         } else if is_text_file(path) {
             if total < MAX_FILES {
@@ -88,7 +122,13 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
     }
     if !loose.is_empty() {
         loose.sort();
-        plan.groups.insert(0, (None, loose));
+        plan.groups.insert(
+            0,
+            Group {
+                folders: Vec::new(),
+                files: loose,
+            },
+        );
     }
     plan
 }
@@ -209,12 +249,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("notes-importar-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let recetas = dir.join("Recetas");
-        std::fs::create_dir_all(recetas.join("postres")).unwrap();
+        std::fs::create_dir_all(recetas.join("postres/frios")).unwrap();
+        std::fs::create_dir_all(recetas.join("vacia")).unwrap();
         for (p, t) in [
             (dir.join("suelta.md"), "# Suelta"),
             (dir.join("foto.jpg"), "x"),
             (recetas.join("tortilla.txt"), "huevos"),
-            (recetas.join("postres/flan.md"), "# Flan"),
+            (recetas.join("postres/frios/flan.md"), "# Flan"),
             (recetas.join(".oculto.md"), "no"),
             (recetas.join("imagen.png"), "x"),
         ] {
@@ -222,23 +263,42 @@ mod tests {
         }
         let plan = plan(&[dir.join("suelta.md"), dir.join("foto.jpg"), recetas.clone()]);
         assert_eq!(plan.files(), 3);
-        assert_eq!(plan.groups[0], (None, vec![dir.join("suelta.md")]));
-        // Cada subcarpeta, su propia carpeta del baúl.
+        assert_eq!(
+            plan.groups[0],
+            Group {
+                folders: vec![],
+                files: vec![dir.join("suelta.md")]
+            }
+        );
+        let folder = |dir: PathBuf, name: &str| DirFolder {
+            dir,
+            name: name.into(),
+        };
         assert_eq!(
             plan.groups[1],
-            (Some("Recetas".into()), vec![recetas.join("tortilla.txt")])
+            Group {
+                folders: vec![folder(recetas.clone(), "Recetas")],
+                files: vec![recetas.join("tortilla.txt")]
+            }
         );
+        // Las subcarpetas, dentro: también "postres", aunque solo tenga notas más abajo.
+        // "vacia" no tiene notas y no se crea.
         assert_eq!(
             plan.groups[2],
-            (
-                Some("postres".into()),
-                vec![recetas.join("postres/flan.md")]
-            )
+            Group {
+                folders: vec![
+                    folder(recetas.clone(), "Recetas"),
+                    folder(recetas.join("postres"), "postres"),
+                    folder(recetas.join("postres/frios"), "frios"),
+                ],
+                files: vec![recetas.join("postres/frios/flan.md")]
+            }
         );
+        assert_eq!(plan.groups.len(), 3);
         assert_eq!(plan.skipped.len(), 1);
 
         assert_eq!(
-            read(&recetas.join("postres/flan.md")).unwrap().title,
+            read(&recetas.join("postres/frios/flan.md")).unwrap().title,
             "Flan"
         );
         std::fs::write(dir.join("binario.txt"), [0xff, 0xfe, 0x00]).unwrap();

@@ -58,8 +58,8 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                          desbloqueada, menú de Ajustes, portapapeles y cierre limpio.
     lock.rs              Pantalla de bloqueo, abrir/crear, recuperación desde `.bak` y
                          selector/importación de baúles.
-    sidebar.rs           Barra lateral: árbol de carpetas, notas, papelera, filtro y
-                         arrastrar.
+    sidebar.rs           Barra lateral: árbol de carpetas y subcarpetas, notas,
+                         papelera, filtro y arrastrar (notas y carpetas).
     editor.rs            Editor de la nota abierta, autoguardado, búsqueda en la nota y
                          papelera.
     attachments.rs       Adjuntos de la nota abierta y visor de imágenes.

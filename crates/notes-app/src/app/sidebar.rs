@@ -22,6 +22,7 @@ const FOLDER_ANIM_TICK: Duration = Duration::from_millis(16);
 const NOTE_ROW_HEIGHT: f32 = 48.0;
 const NOTE_ROW_GAP: f32 = 4.0;
 const EMPTY_ROW_HEIGHT: f32 = 28.0;
+const FOLDER_ROW_HEIGHT: f32 = 32.0;
 
 /// Transición interrumpible `0.0` (plegado) ↔ `1.0` (desplegado) para carpetas y papelera.
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +62,14 @@ pub(super) struct DraggedNote {
     title: SharedString,
 }
 
-/// La etiqueta que sigue al puntero mientras se arrastra una nota.
+/// Lo que se lleva al arrastrar una carpeta (con sus subcarpetas y notas).
+#[derive(Clone)]
+pub(super) struct DraggedFolder {
+    pub(super) id: FolderId,
+    name: SharedString,
+}
+
+/// La etiqueta que sigue al puntero mientras se arrastra una nota o una carpeta.
 struct DragPreview {
     title: SharedString,
 }
@@ -188,27 +196,73 @@ impl NotesApp {
             _ => {}
         }
     }
+    /// Una carpeta soltada en otra (`Some`) o en el hueco de la lista (`None`, al primer
+    /// nivel), o elegida en su menú «Mover a». No hace nada si ya estaba ahí o si el
+    /// destino es ella misma o una de sus subcarpetas.
+    pub(super) fn move_folder_to(
+        &mut self,
+        id: FolderId,
+        target: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.password_change_running() {
+            return;
+        }
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        let Some(folder) = u.vault.folder(id) else {
+            return;
+        };
+        if folder.parent() == target
+            || target.is_some_and(|t| t == id || u.vault.subfolders(id).contains(&t))
+        {
+            return;
+        }
+        let done = match target.and_then(|t| u.vault.folder(t)) {
+            Some(t) => format!("Carpeta movida a «{}»", t.name()),
+            None => "Carpeta movida al primer nivel".to_string(),
+        };
+        if self.change_vault(done, |v| v.move_folder(id, target), cx)
+            && let Some(t) = target
+        {
+            self.expand_folder(t, cx);
+        }
+    }
+
     // ---------- Carpetas ----------
 
-    /// Despliega una carpeta (si estaba plegada) animando su apertura.
+    /// Despliega una carpeta y las que la contienen (las que estaban plegadas), animando
+    /// su apertura.
     pub(super) fn expand_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
-        if self.collapsed_folders.remove(&id) {
-            self.start_folder_anim(id, false, true, cx);
+        let mut chain = vec![id];
+        if let Screen::Unlocked(u) = &self.screen {
+            chain.extend(ancestors(&u.vault, id));
+        }
+        for f in chain {
+            if self.collapsed_folders.remove(&f) {
+                self.start_folder_anim(f, false, true, cx);
+            }
         }
     }
 
     /// Abre o cierra una carpeta con un solo clic (igual que la papelera). Al abrirla la
-    /// marca como carpeta activa para `⌘N`; al cerrarla limpia esa selección si era suya.
+    /// marca como carpeta activa para `⌘N`; al cerrarla limpia esa selección si era suya o
+    /// de una de sus subcarpetas (que dejan de verse).
     fn toggle_folder(&mut self, id: FolderId, cx: &mut Context<Self>) {
-        if let Screen::Unlocked(u) = &self.screen
-            && u.renaming.as_ref().is_some_and(|r| r.folder == id)
-        {
+        let Screen::Unlocked(u) = &self.screen else {
+            return;
+        };
+        if u.renaming.as_ref().is_some_and(|r| r.folder == id) {
             return;
         }
+        let hidden_selection = self
+            .selected_folder
+            .is_some_and(|s| s == id || ancestors(&u.vault, s).contains(&id));
         let was_open = !self.collapsed_folders.contains(&id);
         let now_open = if was_open {
             self.collapsed_folders.insert(id);
-            if self.selected_folder == Some(id) {
+            if hidden_selection {
                 self.selected_folder = None;
             }
             false
@@ -293,18 +347,45 @@ impl NotesApp {
         }));
     }
 
-    /// Crea una carpeta y deja su nombre listo para escribir.
+    /// Crea una carpeta en el primer nivel y deja su nombre listo para escribir.
     pub(super) fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_folder(None, window, cx);
+    }
+
+    /// Crea una subcarpeta dentro de `parent` y deja su nombre listo para escribir.
+    fn new_subfolder(&mut self, parent: FolderId, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_folder(Some(parent), window, cx);
+    }
+
+    fn create_folder(
+        &mut self,
+        parent: Option<FolderId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.password_change_running() {
+            return;
+        }
+        // El nombre se escribe en el árbol, que no se ve mientras se busca.
+        self.clear_filter(window, cx);
         let mut created = None;
+        let done = if parent.is_some() {
+            "Subcarpeta creada"
+        } else {
+            "Carpeta creada"
+        };
         self.change_vault(
-            "Carpeta creada",
+            done,
             |v| {
-                created = Some(v.add_folder("Nueva carpeta".into())?);
+                created = Some(v.add_folder("Nueva carpeta".into(), parent)?);
                 Ok(())
             },
             cx,
         );
         if let Some(id) = created {
+            if let Some(p) = parent {
+                self.expand_folder(p, cx);
+            }
             self.selected_folder = Some(id);
             self.start_rename(id, window, cx);
         }
@@ -364,27 +445,38 @@ impl NotesApp {
         cx.notify();
     }
 
-    /// Elimina una carpeta; sus notas van a la papelera.
+    /// Elimina una carpeta con sus subcarpetas; sus notas van a la papelera.
     fn delete_folder(&mut self, id: FolderId, window: &mut Window, cx: &mut Context<Self>) {
-        let count = match &self.screen {
-            Screen::Unlocked(u) => u
-                .vault
-                .notes()
-                .iter()
-                .filter(|n| n.folder() == Some(id) && !n.in_trash())
-                .count(),
+        let (mut gone, count) = match &self.screen {
+            Screen::Unlocked(u) => (u.vault.subfolders(id), notes_inside(&u.vault, id)),
             Screen::Locked(_) | Screen::Closing => return,
         };
-        let done = match count {
+        let folder = match gone.len() {
             0 => "Carpeta eliminada".to_string(),
-            1 => "Carpeta eliminada; su nota está en la papelera".to_string(),
-            n => format!("Carpeta eliminada; sus {n} notas están en la papelera"),
+            1 => "Carpeta eliminada con su subcarpeta".to_string(),
+            n => format!("Carpeta eliminada con sus {n} subcarpetas"),
         };
+        let done = match count {
+            0 => folder,
+            1 => format!("{folder}; su nota está en la papelera"),
+            n => format!("{folder}; sus {n} notas están en la papelera"),
+        };
+        gone.push(id);
         if self.change_vault(done, |v| v.delete_folder(id), cx) {
-            self.collapsed_folders.remove(&id);
-            self.folder_anims.remove(&id);
-            if self.selected_folder == Some(id) {
+            for f in &gone {
+                self.collapsed_folders.remove(f);
+                self.folder_anims.remove(f);
+            }
+            if self.selected_folder.is_some_and(|s| gone.contains(&s)) {
                 self.selected_folder = None;
+            }
+            // Si se estaba cambiando el nombre de una de ellas, ya no hay nada que guardar.
+            if let Screen::Unlocked(u) = &mut self.screen
+                && u.renaming
+                    .as_ref()
+                    .is_some_and(|r| gone.contains(&r.folder))
+            {
+                u.renaming = None;
             }
             // Si la nota abierta estaba en la carpeta, ahora está en la papelera.
             if let Screen::Unlocked(u) = &self.screen
@@ -480,15 +572,8 @@ impl NotesApp {
             return found.iter().chain(&trashed).map(|n| n.id()).collect();
         }
         let mut order = Vec::new();
-        for folder in sorted_folders(&u.vault) {
-            let id = folder.id();
-            if !self.collapsed_folders.contains(&id) {
-                order.extend(
-                    sorted_notes(&u.vault, |n| !n.in_trash() && n.folder() == Some(id))
-                        .iter()
-                        .map(|n| n.id()),
-                );
-            }
+        for folder in child_folders(&u.vault, None) {
+            self.push_visible_notes(&u.vault, folder.id(), &mut order);
         }
         order.extend(
             sorted_notes(&u.vault, |n| !n.in_trash() && n.folder().is_none())
@@ -502,43 +587,32 @@ impl NotesApp {
         }
         order
     }
+
+    /// Añade a `order` las notas que se ven de una carpeta desplegada: primero las de sus
+    /// subcarpetas desplegadas y luego las suyas (el orden de `render_folder`).
+    fn push_visible_notes(&self, vault: &Vault, id: FolderId, order: &mut Vec<NoteId>) {
+        if self.collapsed_folders.contains(&id) {
+            return;
+        }
+        for sub in child_folders(vault, Some(id)) {
+            self.push_visible_notes(vault, sub.id(), order);
+        }
+        order.extend(
+            sorted_notes(vault, |n| !n.in_trash() && n.folder() == Some(id))
+                .iter()
+                .map(|n| n.id()),
+        );
+    }
     // ---------- Árbol de la barra lateral ----------
 
-    /// Carpetas (desplegables) con sus notas, luego las notas sueltas y al final la
-    /// papelera.
+    /// Carpetas (desplegables, con sus subcarpetas y notas), luego las notas sueltas y al
+    /// final la papelera.
     pub(super) fn render_tree(&self, u: &Unlocked, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = Instant::now();
         let mut rows = Vec::new();
-        for (fix, folder) in sorted_folders(&u.vault).into_iter().enumerate() {
-            let id = folder.id();
-            let notes = sorted_notes(&u.vault, |n| !n.in_trash() && n.folder() == Some(id));
-            let open = !self.collapsed_folders.contains(&id);
-            let progress = self.folder_progress(id, open, now);
-            rows.push(self.render_folder_row(u, folder, fix, notes.len(), open, progress, cx));
-            if open || progress > 0.0 {
-                let count = notes.len();
-                let children: Vec<AnyElement> = notes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(nix, note)| {
-                        self.render_note_row(
-                            u,
-                            note,
-                            ElementId::from(("folder-note", fix * 100_000 + nix)),
-                            true,
-                            cx,
-                        )
-                    })
-                    .collect();
-                rows.push(self.render_collapsible_group(
-                    children,
-                    count,
-                    progress,
-                    "Sin notas",
-                    Some(DropTarget::Folder(id)),
-                    cx,
-                ));
-            }
+        let mut next_ix = 0;
+        for folder in child_folders(&u.vault, None) {
+            rows.extend(self.render_folder(u, folder, &mut next_ix, now, cx));
         }
         for (nix, note) in sorted_notes(&u.vault, |n| !n.in_trash() && n.folder().is_none())
             .into_iter()
@@ -567,7 +641,7 @@ impl NotesApp {
                 .collect();
             rows.push(self.render_collapsible_group(
                 children,
-                count,
+                folder_body_height(count),
                 trash_progress,
                 "Papelera vacía",
                 Some(DropTarget::Trash),
@@ -577,19 +651,104 @@ impl NotesApp {
         rows
     }
 
-    /// Contenedor animado con línea guía vertical para las notas dentro de una carpeta o
-    /// de la papelera. En reposo (`progress >= 1.0`) deja la altura en automático.
+    /// La fila de una carpeta y, si está desplegada (o animándose), su contenido: sus
+    /// subcarpetas (cada una igual, más adentro) y luego sus notas. `next_ix` numera las
+    /// carpetas en el orden del árbol, contando también las de las plegadas, para que los
+    /// identificadores de los elementos no cambien al plegar una.
+    fn render_folder(
+        &self,
+        u: &Unlocked,
+        folder: &Folder,
+        next_ix: &mut usize,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let fix = *next_ix;
+        *next_ix += 1;
+        let id = folder.id();
+        let open = !self.collapsed_folders.contains(&id);
+        let progress = self.folder_progress(id, open, now);
+        let count = notes_inside(&u.vault, id);
+        let mut rows = vec![self.render_folder_row(u, folder, fix, count, open, progress, cx)];
+        if !(open || progress > 0.0) {
+            *next_ix += u.vault.subfolders(id).len();
+            return rows;
+        }
+        let subfolders = child_folders(&u.vault, Some(id));
+        let notes = sorted_notes(&u.vault, |n| !n.in_trash() && n.folder() == Some(id));
+        let mut children = Vec::new();
+        for sub in subfolders {
+            children.extend(self.render_folder(u, sub, next_ix, now, cx));
+        }
+        for (nix, note) in notes.into_iter().enumerate() {
+            children.push(self.render_note_row(
+                u,
+                note,
+                ElementId::from(("folder-note", fix * 100_000 + nix)),
+                true,
+                cx,
+            ));
+        }
+        let full_h = self.folder_body_full_height(&u.vault, id, now);
+        rows.push(self.render_collapsible_group(
+            children,
+            full_h,
+            progress,
+            "Sin notas",
+            Some(DropTarget::Folder(id)),
+            cx,
+        ));
+        rows
+    }
+
+    /// La carpeta y las que la contienen: soltar en ella una de estas no tiene sentido
+    /// (una carpeta no puede ir dentro de sí misma ni de sus subcarpetas).
+    fn folder_chain(&self, f: FolderId) -> Vec<FolderId> {
+        let mut chain = vec![f];
+        if let Screen::Unlocked(u) = &self.screen {
+            chain.extend(ancestors(&u.vault, f));
+        }
+        chain
+    }
+
+    /// Alto del contenido de una carpeta desplegada del todo, con el de sus subcarpetas
+    /// según lo desplegadas que estén ahora: sirve para animar su apertura sin saltos.
+    fn folder_body_full_height(&self, vault: &Vault, id: FolderId, now: Instant) -> f32 {
+        let notes = vault
+            .notes()
+            .iter()
+            .filter(|n| !n.in_trash() && n.folder() == Some(id))
+            .count();
+        let mut rows: Vec<f32> = Vec::new();
+        for sub in child_folders(vault, Some(id)) {
+            rows.push(FOLDER_ROW_HEIGHT);
+            let open = !self.collapsed_folders.contains(&sub.id());
+            let p = self.folder_progress(sub.id(), open, now);
+            if open || p > 0.0 {
+                rows.push(self.folder_body_full_height(vault, sub.id(), now) * p.clamp(0.0, 1.0));
+            }
+        }
+        if rows.is_empty() {
+            return folder_body_height(notes);
+        }
+        rows.extend(std::iter::repeat_n(NOTE_ROW_HEIGHT, notes));
+        rows.iter().sum::<f32>() + (rows.len() - 1) as f32 * NOTE_ROW_GAP
+    }
+
+    /// Contenedor animado con línea guía vertical para lo que hay dentro de una carpeta o
+    /// de la papelera. `full_h` es su alto desplegado del todo. En reposo
+    /// (`progress >= 1.0`) deja la altura en automático.
     fn render_collapsible_group(
         &self,
         children: Vec<AnyElement>,
-        count: usize,
+        full_h: f32,
         progress: f32,
         empty_label: &'static str,
         drop_target: Option<DropTarget>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let full_h = folder_body_height(count);
+        let empty = children.is_empty();
         let p = progress.clamp(0.0, 1.0);
         let inner = div()
             .v_flex()
@@ -598,7 +757,7 @@ impl NotesApp {
             .pl(px(10.))
             .border_l_1()
             .border_color(theme.border.opacity(0.85))
-            .when(count == 0, |d| {
+            .when(empty, |d| {
                 d.child(
                     div()
                         .h(px(EMPTY_ROW_HEIGHT))
@@ -618,6 +777,28 @@ impl NotesApp {
                                     },
                                 ))
                         })
+                        .when_some(
+                            match drop_target {
+                                Some(DropTarget::Folder(f)) => Some(f),
+                                _ => None,
+                            },
+                            |d, f| {
+                                let accent = theme.sidebar_accent.opacity(0.55);
+                                let chain = self.folder_chain(f);
+                                d.drag_over::<DraggedFolder>(move |s, dragged, _, _| {
+                                    if chain.contains(&dragged.id) {
+                                        s
+                                    } else {
+                                        s.bg(accent)
+                                    }
+                                })
+                                .on_drop(cx.listener(
+                                    move |this, dragged: &DraggedFolder, _, cx| {
+                                        this.move_folder_to(dragged.id, Some(f), cx)
+                                    },
+                                ))
+                            },
+                        )
                         .child(empty_label),
                 )
             })
@@ -682,9 +863,7 @@ impl NotesApp {
         let place = if note.in_trash() {
             Some("En la papelera".to_string())
         } else {
-            note.folder()
-                .and_then(|f| u.vault.folder(f))
-                .map(|f| f.name().to_string())
+            note.folder().map(|f| folder_path(&u.vault, f))
         };
         let snippet = query
             .snippet(note.body())
@@ -722,9 +901,12 @@ impl NotesApp {
                             })
                             .child(title),
                     )
+                    // La carpeta (con las que la contienen) también se acorta, para que
+                    // una ruta larga no deje sin sitio al título.
                     .children(place.map(|p| {
                         div()
-                            .flex_none()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!("· {p}"))
@@ -824,6 +1006,23 @@ impl NotesApp {
             .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
                 this.drop_note(dragged.id, place, window, cx)
             }))
+            // Una carpeta soltada encima va a donde está la nota (no a la papelera).
+            .when(!note.in_trash(), |d| {
+                let target = note.folder();
+                let chain = target.map(|f| self.folder_chain(f)).unwrap_or_default();
+                d.drag_over::<DraggedFolder>(move |s, dragged, _, _| {
+                    if chain.contains(&dragged.id) {
+                        s
+                    } else {
+                        s.bg(accent)
+                    }
+                })
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedFolder, _, cx| {
+                        this.move_folder_to(dragged.id, target, cx)
+                    },
+                ))
+            })
             .child(
                 div()
                     .h_flex()
@@ -878,29 +1077,78 @@ impl NotesApp {
                 .child(folder.name().to_string())
                 .into_any_element(),
         };
+        // Destinos de «Mover a»: el primer nivel y las carpetas que no son ella ni están
+        // dentro de ella.
+        let parent = folder.parent();
+        let inside = u.vault.subfolders(id);
+        let targets: Vec<(FolderId, SharedString)> = folder_tree(&u.vault)
+            .into_iter()
+            .filter(|(f, _)| f.id() != id && !inside.contains(&f.id()))
+            .map(|(f, depth)| (f.id(), indented(f.name(), depth)))
+            .collect();
         let this = cx.entity().downgrade();
         let menu = icon_button(
             ("folder-menu", fix),
             IconName::Ellipsis,
             "Opciones de la carpeta",
         )
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
             let on = |f: fn(&mut NotesApp, FolderId, &mut Window, &mut Context<NotesApp>)| {
                 let this = this.clone();
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     this.update(cx, |this, cx| f(this, id, window, cx)).ok();
                 }
             };
-            menu.item(
-                PopupMenuItem::new("Nueva nota aquí")
-                    .icon(Icon::new(IconName::SquarePen))
-                    .on_click(on(|this, id, window, cx| {
-                        this.new_note(Some(id), window, cx)
-                    })),
-            )
-            .item(PopupMenuItem::new("Cambiar nombre").on_click(on(Self::start_rename)))
-            .separator()
-            .item(
+            let mut menu = menu
+                .item(
+                    PopupMenuItem::new("Nueva nota aquí")
+                        .icon(Icon::new(IconName::SquarePen))
+                        .on_click(on(|this, id, window, cx| {
+                            this.new_note(Some(id), window, cx)
+                        })),
+                )
+                .item(
+                    PopupMenuItem::new("Nueva subcarpeta")
+                        .icon(Icon::new(IconName::FolderPlus))
+                        .on_click(on(Self::new_subfolder)),
+                )
+                .item(PopupMenuItem::new("Cambiar nombre").on_click(on(Self::start_rename)));
+            if parent.is_some() || !targets.is_empty() {
+                let targets = targets.clone();
+                let this = this.clone();
+                menu = menu.submenu_with_icon(
+                    Some(Icon::new(IconName::Folder)),
+                    "Mover a",
+                    window,
+                    cx,
+                    move |sub, _, _| {
+                        let move_to = |target: Option<FolderId>| {
+                            let this = this.clone();
+                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                this.update(cx, |this, cx| this.move_folder_to(id, target, cx))
+                                    .ok();
+                            }
+                        };
+                        let mut sub = sub.item(
+                            PopupMenuItem::new("Primer nivel")
+                                .checked(parent.is_none())
+                                .on_click(move_to(None)),
+                        );
+                        if !targets.is_empty() {
+                            sub = sub.separator();
+                        }
+                        for (target, name) in &targets {
+                            sub = sub.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(parent == Some(*target))
+                                    .on_click(move_to(Some(*target))),
+                            );
+                        }
+                        sub
+                    },
+                );
+            }
+            menu.separator().item(
                 PopupMenuItem::new("Eliminar carpeta")
                     .icon(Icon::new(IconName::Trash).text_color(danger))
                     .danger()
@@ -915,13 +1163,14 @@ impl NotesApp {
             accent.opacity(0.55)
         };
         let angle = radians(progress.clamp(0.0, 1.0) * FRAC_PI_2);
+        let chain = self.folder_chain(id);
         div()
             .id(("folder", fix))
             .group(group.clone())
             .h_flex()
             .items_center()
             .gap_1p5()
-            .h(px(32.))
+            .h(px(FOLDER_ROW_HEIGHT))
             .pl_2()
             .pr_1()
             .rounded_md()
@@ -934,6 +1183,30 @@ impl NotesApp {
             .drag_over::<DraggedNote>(move |s, _, _, _| s.bg(accent))
             .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
                 this.drop_note(dragged.id, DropTarget::Folder(id), window, cx)
+            }))
+            // Arrastrar la carpeta (con lo que tiene dentro) a otra o al hueco de la lista.
+            .when(renaming.is_none(), |d| {
+                d.on_drag(
+                    DraggedFolder {
+                        id,
+                        name: folder.name().to_string().into(),
+                    },
+                    |dragged, _, _, cx| {
+                        cx.new(|_| DragPreview {
+                            title: dragged.name.clone(),
+                        })
+                    },
+                )
+            })
+            .drag_over::<DraggedFolder>(move |s, dragged, _, _| {
+                if chain.contains(&dragged.id) {
+                    s
+                } else {
+                    s.bg(accent)
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedFolder, _, cx| {
+                this.move_folder_to(dragged.id, Some(id), cx)
             }))
             .when(renaming.is_some(), |d| {
                 d.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
@@ -1166,11 +1439,78 @@ pub(super) fn search_notes<'a>(u: &'a Unlocked, query: &Query) -> (Vec<&'a Note>
     (found, trashed)
 }
 
-/// Carpetas por orden alfabético.
-pub(super) fn sorted_folders(vault: &Vault) -> Vec<&Folder> {
-    let mut v: Vec<&Folder> = vault.folders().iter().collect();
+/// Las subcarpetas directas de `parent` (con `None`, las del primer nivel), por orden
+/// alfabético.
+pub(super) fn child_folders(vault: &Vault, parent: Option<FolderId>) -> Vec<&Folder> {
+    let mut v: Vec<&Folder> = vault
+        .folders()
+        .iter()
+        .filter(|f| f.parent() == parent)
+        .collect();
     v.sort_by_cached_key(|f| f.name().to_lowercase());
     v
+}
+
+/// Todas las carpetas en el orden del árbol (cada una seguida de sus subcarpetas), con
+/// su nivel: 0 en el primero.
+pub(super) fn folder_tree(vault: &Vault) -> Vec<(&Folder, usize)> {
+    let mut tree = Vec::new();
+    let mut pending: Vec<(&Folder, usize)> = child_folders(vault, None)
+        .into_iter()
+        .rev()
+        .map(|f| (f, 0))
+        .collect();
+    while let Some((folder, depth)) = pending.pop() {
+        tree.push((folder, depth));
+        pending.extend(
+            child_folders(vault, Some(folder.id()))
+                .into_iter()
+                .rev()
+                .map(|f| (f, depth + 1)),
+        );
+    }
+    tree
+}
+
+/// Las carpetas que contienen a `id`, de la madre hacia arriba.
+pub(super) fn ancestors(vault: &Vault, id: FolderId) -> Vec<FolderId> {
+    let mut chain = Vec::new();
+    let mut next = vault.folder(id).and_then(|f| f.parent());
+    // El baúl no tiene ciclos (lo arregla al abrirse); el límite es por si acaso.
+    while let Some(p) = next
+        && chain.len() < vault.folders().len()
+    {
+        chain.push(p);
+        next = vault.folder(p).and_then(|f| f.parent());
+    }
+    chain
+}
+
+/// Dónde está una carpeta: "Viajes › Japón".
+pub(super) fn folder_path(vault: &Vault, id: FolderId) -> String {
+    let names: Vec<&str> = ancestors(vault, id)
+        .into_iter()
+        .rev()
+        .chain([id])
+        .filter_map(|f| vault.folder(f).map(|f| f.name()))
+        .collect();
+    names.join(" › ")
+}
+
+/// Las notas que hay en una carpeta, contando las de sus subcarpetas (sin la papelera).
+fn notes_inside(vault: &Vault, id: FolderId) -> usize {
+    let mut folders = vault.subfolders(id);
+    folders.push(id);
+    vault
+        .notes()
+        .iter()
+        .filter(|n| !n.in_trash() && n.folder().is_some_and(|f| folders.contains(&f)))
+        .count()
+}
+
+/// El nombre de una carpeta sangrado según su nivel, para los menús «Mover a».
+pub(super) fn indented(name: &str, depth: usize) -> SharedString {
+    format!("{}{name}", "\u{2003}".repeat(depth)).into()
 }
 
 /// La nota más reciente que no está en la papelera.
@@ -1184,10 +1524,66 @@ pub(super) fn first_note(vault: &Vault) -> Option<NoteId> {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use notes_core::{KdfParams, Vault};
+
     use super::{
         EMPTY_ROW_HEIGHT, FOLDER_ANIM_DURATION, NOTE_ROW_GAP, NOTE_ROW_HEIGHT, ToggleAnim,
-        folder_body_height,
+        ancestors, child_folders, folder_body_height, folder_path, folder_tree, indented,
+        notes_inside,
     };
+
+    #[test]
+    fn folder_tree_orders_subfolders_under_their_parent() {
+        let dir = std::env::temp_dir().join(format!("notes-arbol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut v = Vault::create_with_params(
+            dir.join("prueba.vault"),
+            b"pw",
+            KdfParams::with_costs(8, 1, 1).unwrap(),
+        )
+        .unwrap();
+        let viajes = v.add_folder("Viajes".into(), None).unwrap();
+        let recetas = v.add_folder("recetas".into(), None).unwrap();
+        let japon = v.add_folder("Japón".into(), Some(viajes)).unwrap();
+        let tokio = v.add_folder("Tokio".into(), Some(japon)).unwrap();
+        let espana = v.add_folder("España".into(), Some(viajes)).unwrap();
+        for (title, folder) in [("a", Some(viajes)), ("b", Some(tokio)), ("c", Some(tokio))] {
+            let id = v.add(title.into(), String::new()).unwrap();
+            v.move_note(id, folder).unwrap();
+        }
+        let trashed = v.add("d".into(), String::new()).unwrap();
+        v.move_note(trashed, Some(japon)).unwrap();
+        v.trash(trashed).unwrap();
+
+        let roots: Vec<&str> = child_folders(&v, None).iter().map(|f| f.name()).collect();
+        assert_eq!(roots, ["recetas", "Viajes"]);
+        let tree: Vec<(&str, usize)> = folder_tree(&v)
+            .into_iter()
+            .map(|(f, depth)| (f.name(), depth))
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("recetas", 0),
+                ("Viajes", 0),
+                ("España", 1),
+                ("Japón", 1),
+                ("Tokio", 2)
+            ]
+        );
+        assert_eq!(ancestors(&v, tokio), [japon, viajes]);
+        assert!(ancestors(&v, recetas).is_empty());
+        assert_eq!(folder_path(&v, tokio), "Viajes › Japón › Tokio");
+        assert_eq!(folder_path(&v, espana), "Viajes › España");
+        // Cuenta las de las subcarpetas, sin la papelera.
+        assert_eq!(notes_inside(&v, viajes), 3);
+        assert_eq!(notes_inside(&v, japon), 2);
+        assert_eq!(notes_inside(&v, recetas), 0);
+        assert_eq!(indented("Tokio", 2).as_ref(), "\u{2003}\u{2003}Tokio");
+        drop(v);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn toggle_anim_eases_out_and_reverses_without_jumping() {
