@@ -17,9 +17,6 @@ del resto de distribuciones Linux queda al final, en "Más adelante".
   Para recuperarlos sin abrir la puerta, gpui-kit tendría que permitir publicar los
   controles sin el texto de los campos (hoy solo lo oculta en los de contraseña).
 
-- **Subcarpetas.** El formato ya guarda la carpeta madre (siempre vacía de momento),
-  así que no hace falta otra versión del formato para añadirlas.
-
 ## A muy largo plazo
 
 - **Probar en macOS anteriores (12–15) e Intel.** `Info.plist` declara macOS 12 como

@@ -50,7 +50,9 @@ use self::lock::Locked;
 use self::password::PasswordForm;
 use self::share::SharePanel;
 use self::shortcuts_panel::ShortcutsPanel;
-use self::sidebar::{DraggedNote, DropTarget, Renaming, ToggleAnim, filter_query, sort_label};
+use self::sidebar::{
+    DraggedFolder, DraggedNote, DropTarget, Renaming, ToggleAnim, filter_query, sort_label,
+};
 use self::vault_panel::VaultPanel;
 
 /// Espera tras la última pulsación antes de cifrar y guardar.
@@ -962,10 +964,14 @@ impl NotesApp {
                     .gap_1()
                     .px_2()
                     .overflow_y_scroll()
-                    // Soltar una nota en el hueco de la lista la deja sin carpeta (lo que
-                    // cae sobre una fila lo atiende esa fila).
+                    // Soltar una nota en el hueco de la lista la deja sin carpeta, y una
+                    // carpeta, en el primer nivel (lo que cae sobre una fila lo atiende
+                    // esa fila).
                     .on_drop(cx.listener(|this, dragged: &DraggedNote, window, cx| {
                         this.drop_note(dragged.id, DropTarget::Loose, window, cx)
+                    }))
+                    .on_drop(cx.listener(|this, dragged: &DraggedFolder, _, cx| {
+                        this.move_folder_to(dragged.id, None, cx)
                     }))
                     .children(list),
             )

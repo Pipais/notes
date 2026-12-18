@@ -172,12 +172,14 @@ Debian 13: [docs/debian.md](docs/debian.md).
   macOS), o como Markdown sin cifrar, con aviso.
 - Importar notas de archivos Markdown o de texto (Ajustes → Importar notas…): cada
   archivo es una nota (el título, su primer encabezado `#` o el nombre del archivo) y
-  cada carpeta elegida, con sus subcarpetas, una carpeta del baúl. Los originales no se
+  cada carpeta elegida, una carpeta del baúl con las mismas subcarpetas. Los originales no se
   tocan: siguen sin cifrar en el disco y la app avisa de que conviene borrarlos.
-- Carpetas para organizarlas, y una papelera: lo eliminado se puede restaurar durante
-  30 días; después se borra del todo. Las notas se arrastran a una carpeta, a la
-  papelera o al hueco de la lista (sin carpeta); sacarlas de la papelera así las
-  restaura.
+- Carpetas y subcarpetas para organizarlas (⋯ → Nueva subcarpeta), y una papelera: lo
+  eliminado se puede restaurar durante 30 días; después se borra del todo. Las notas se
+  arrastran a una carpeta, a la papelera o al hueco de la lista (sin carpeta); sacarlas
+  de la papelera así las restaura. Las carpetas se arrastran dentro de otra o al hueco
+  de la lista (primer nivel), o se mueven con ⋯ → Mover a; eliminar una manda a la
+  papelera las notas de todas sus subcarpetas.
 - Cada nota muestra cuándo se cambió ("hace 5 min", "ayer", "3 dic"). Se pueden fijar
   arriba (⋯ → Fijar arriba) y ordenar por última modificación, fecha de creación o
   título (Ajustes → Ordenar notas); el orden se guarda cifrado dentro del baúl.

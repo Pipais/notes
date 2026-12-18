@@ -1,17 +1,21 @@
 //! Importar notas desde archivos de texto/Markdown o carpetas y mostrar el resumen.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
 use gpui_kit::*;
 
+use notes_core::FolderId;
+
 use super::{NotesApp, Screen, centered_panel};
+use crate::import::DirFolder;
 
 pub(super) struct ImportPanel {
     /// Notas importadas.
     pub(super) imported: usize,
-    /// Carpetas del baúl creadas para las carpetas elegidas.
+    /// Carpetas del baúl creadas para las carpetas elegidas ("Recetas › Postres").
     pub(super) folders: Vec<String>,
     /// Archivos que no se importaron, con el motivo.
     pub(super) skipped: Vec<(PathBuf, String)>,
@@ -65,21 +69,35 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        for (folder_name, files) in &plan.groups {
-            let folder = match folder_name {
-                Some(name) => match u.vault.add_folder(name.clone()) {
+        // Cada carpeta del disco, una vez: la elegida va dentro de la carpeta elegida en
+        // la barra lateral (o en el primer nivel) y sus subcarpetas, dentro de ella.
+        let mut created: HashMap<PathBuf, FolderId> = HashMap::new();
+        'groups: for group in &plan.groups {
+            let mut folder = target;
+            let mut path = String::new();
+            for DirFolder { dir, name } in &group.folders {
+                path = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path} › {name}")
+                };
+                if let Some(id) = created.get(dir) {
+                    folder = Some(*id);
+                    continue;
+                }
+                match u.vault.add_folder(name.clone(), folder) {
                     Ok(id) => {
-                        folders.push(name.clone());
-                        Some(id)
+                        created.insert(dir.clone(), id);
+                        folders.push(path.clone());
+                        folder = Some(id);
                     }
                     Err(e) => {
                         error = Some(e.to_string());
-                        break;
+                        break 'groups;
                     }
-                },
-                None => target,
-            };
-            for file in files {
+                }
+            }
+            for file in &group.files {
                 match crate::import::read(file) {
                     Ok(note) => {
                         let added = u.vault.add(note.title, note.body).and_then(|id| {
