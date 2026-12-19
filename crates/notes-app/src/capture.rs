@@ -9,6 +9,8 @@
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::i18n::Text;
+
 /// Servidor gráfico real de la ventana en Linux, comprobado por su `RawWindowHandle`.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,45 +70,61 @@ pub fn linux_display(window: &gpui_kit::Window) -> LinuxDisplay {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_capture_warning(display: LinuxDisplay) -> Option<&'static str> {
+fn linux_capture_warning(display: LinuxDisplay) -> Option<Text> {
     match display {
         LinuxDisplay::Wayland => None,
-        LinuxDisplay::X11 => {
-            Some("en X11 cualquier programa puede capturar la pantalla; usa Wayland")
-        }
-        LinuxDisplay::XWayland => Some(
+        LinuxDisplay::X11 => Some(x11_warning()),
+        LinuxDisplay::XWayland => Some(Text::new(
             "en XWayland (X11) cualquier programa puede capturar la pantalla; ejecuta notes en \
              Wayland nativo",
-        ),
-        LinuxDisplay::Unknown => Some("no se pudo comprobar si la ventana usa Wayland o X11"),
+            "on XWayland (X11) any program can capture the screen; run notes on native Wayland",
+        )),
+        LinuxDisplay::Unknown => Some(Text::new(
+            "no se pudo comprobar si la ventana usa Wayland o X11",
+            "could not check whether the window uses Wayland or X11",
+        )),
     }
 }
 
-pub fn exclude_from_capture(window: &gpui_kit::Window) -> Result<(), String> {
+fn x11_warning() -> Text {
+    Text::new(
+        "en X11 cualquier programa puede capturar la pantalla; usa Wayland",
+        "on X11 any program can capture the screen; use Wayland",
+    )
+}
+
+/// Excluye la ventana de las capturas. Si no se puede, devuelve el motivo (para el aviso
+/// «La ventana puede aparecer en capturas: …»).
+pub fn exclude_from_capture(window: &gpui_kit::Window) -> Result<(), Text> {
     // Solo en builds de desarrollo: permite capturas para probar la interfaz.
     if cfg!(debug_assertions) && std::env::var_os("NOTES_ALLOW_CAPTURE").is_some() {
-        return Err("capturas permitidas (NOTES_ALLOW_CAPTURE, solo desarrollo)".into());
+        return Err(Text::new(
+            "capturas permitidas (NOTES_ALLOW_CAPTURE, solo desarrollo)",
+            "captures allowed (NOTES_ALLOW_CAPTURE, development only)",
+        ));
     }
     #[cfg(target_os = "linux")]
     {
         match linux_capture_warning(linux_display(window)) {
             None => Ok(()),
-            Some(msg) => Err(msg.into()),
+            Some(msg) => Err(msg),
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?;
+        let handle = HasWindowHandle::window_handle(window)
+            .map_err(|e| Text::new(e.to_string(), e.to_string()))?;
         match handle.as_raw() {
             #[cfg(target_os = "macos")]
             RawWindowHandle::AppKit(h) => macos::exclude(h.ns_view.as_ptr()),
             #[cfg(windows)]
             RawWindowHandle::Win32(h) => windows::exclude(h.hwnd.get()),
             RawWindowHandle::Wayland(_) => Ok(()),
-            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_) => {
-                Err("en X11 cualquier programa puede capturar la pantalla; usa Wayland".into())
-            }
-            other => Err(format!("plataforma no soportada: {other:?}")),
+            RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_) => Err(x11_warning()),
+            other => Err(crate::text!(
+                "plataforma no soportada: {other:?}",
+                "unsupported platform: {other:?}"
+            )),
         }
     }
 }
@@ -119,14 +137,17 @@ mod macos {
     /// `NSWindowSharingNone`
     const NS_WINDOW_SHARING_NONE: usize = 0;
 
-    pub fn exclude(ns_view: *mut std::ffi::c_void) -> Result<(), String> {
+    pub fn exclude(ns_view: *mut std::ffi::c_void) -> Result<(), crate::i18n::Text> {
         // SAFETY: GPUI nos da un puntero válido a su NSView mientras la ventana existe,
         // y estamos en el hilo principal.
         unsafe {
             let view = ns_view.cast::<AnyObject>();
             let ns_window: *mut AnyObject = msg_send![view, window];
             if ns_window.is_null() {
-                return Err("la NSView todavía no está en una NSWindow".into());
+                return Err(crate::i18n::Text::new(
+                    "la NSView todavía no está en una NSWindow",
+                    "the NSView is not in an NSWindow yet",
+                ));
             }
             let _: () = msg_send![ns_window, setSharingType: NS_WINDOW_SHARING_NONE];
         }
@@ -140,11 +161,14 @@ mod windows {
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
 
-    pub fn exclude(hwnd: isize) -> Result<(), String> {
+    pub fn exclude(hwnd: isize) -> Result<(), crate::i18n::Text> {
         // SAFETY: GPUI nos da un HWND válido de nuestra propia ventana.
         let ok = unsafe { SetWindowDisplayAffinity(hwnd as _, WDA_EXCLUDEFROMCAPTURE) };
         if ok == 0 {
-            Err("SetWindowDisplayAffinity falló (requiere Windows 10 2004 o posterior)".into())
+            Err(crate::i18n::Text::new(
+                "SetWindowDisplayAffinity falló (requiere Windows 10 2004 o posterior)",
+                "SetWindowDisplayAffinity failed (requires Windows 10 2004 or later)",
+            ))
         } else {
             Ok(())
         }
@@ -203,11 +227,13 @@ mod tests {
         assert!(
             linux_capture_warning(LinuxDisplay::X11)
                 .unwrap()
+                .get()
                 .contains("Wayland")
         );
         assert!(
             linux_capture_warning(LinuxDisplay::XWayland)
                 .unwrap()
+                .get()
                 .contains("XWayland")
         );
         assert!(linux_capture_warning(LinuxDisplay::Unknown).is_some());

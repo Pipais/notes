@@ -22,6 +22,7 @@ icon_assets!(
         Heading3,
         Italic,
         Keyboard,
+        Languages,
         Link,
         List,
         ListChecks,

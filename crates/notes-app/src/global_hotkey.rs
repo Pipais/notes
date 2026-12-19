@@ -224,10 +224,12 @@ mod macos {
 
     pub fn register(shortcut: &Shortcut) -> Result<Registration, String> {
         let Some(code) = super::key_code(shortcut.key()) else {
-            return Err(format!(
-                "La nota rápida no puede usar {}: elige una letra, un número, el espacio o \
-                 una tecla F",
-                shortcut.display()
+            let keys = shortcut.display();
+            return Err(crate::trf!(
+                "La nota rápida no puede usar {keys}: elige una letra, un número, el espacio \
+                 o una tecla F",
+                "The quick note cannot use {keys}: choose a letter, a number, the space bar \
+                 or an F key"
             ));
         };
         let (cmd, ctrl, alt, shift) = shortcut.modifiers();
@@ -253,15 +255,22 @@ mod macos {
         };
         match status {
             0 if !hot_key.is_null() => Ok(Registration(hot_key)),
-            HOT_KEY_EXISTS => Err(format!(
-                "Otra app ya usa {} en todo el sistema: elige otra combinación para la nota \
-                 rápida",
-                shortcut.display()
-            )),
-            e => Err(format!(
-                "No se pudo activar {} para la nota rápida (error {e})",
-                shortcut.display()
-            )),
+            HOT_KEY_EXISTS => {
+                let keys = shortcut.display();
+                Err(crate::trf!(
+                    "Otra app ya usa {keys} en todo el sistema: elige otra combinación para la \
+                     nota rápida",
+                    "Another app already uses {keys} system-wide: choose another combination \
+                     for the quick note"
+                ))
+            }
+            e => {
+                let keys = shortcut.display();
+                Err(crate::trf!(
+                    "No se pudo activar {keys} para la nota rápida (error {e})",
+                    "Could not enable {keys} for the quick note (error {e})"
+                ))
+            }
         }
     }
 }

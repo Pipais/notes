@@ -29,6 +29,8 @@
 
 use std::time::Duration;
 
+use crate::i18n::tr;
+
 /// Por qué se bloquea el baúl sin que lo pida el usuario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
@@ -43,11 +45,23 @@ impl Reason {
     pub fn message(self) -> &'static str {
         match self {
             #[cfg(target_os = "macos")]
-            Reason::Sleep => "Se bloqueó al suspenderse el Mac.",
+            Reason::Sleep => tr(
+                "Se bloqueó al suspenderse el Mac.",
+                "Locked when the Mac went to sleep.",
+            ),
             #[cfg(not(target_os = "macos"))]
-            Reason::Sleep => "Se bloqueó al suspenderse el equipo.",
-            Reason::ScreenLocked => "Se bloqueó al bloquearse la pantalla.",
-            Reason::SessionSwitched => "Se bloqueó al cambiar de usuario.",
+            Reason::Sleep => tr(
+                "Se bloqueó al suspenderse el equipo.",
+                "Locked when the computer went to sleep.",
+            ),
+            Reason::ScreenLocked => tr(
+                "Se bloqueó al bloquearse la pantalla.",
+                "Locked when the screen was locked.",
+            ),
+            Reason::SessionSwitched => tr(
+                "Se bloqueó al cambiar de usuario.",
+                "Locked when switching users.",
+            ),
         }
     }
 }

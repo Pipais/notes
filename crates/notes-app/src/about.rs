@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::SharedString;
 
+use crate::i18n::tr;
+use crate::trf;
+
 /// Licencia de `notes` (MIT), la misma que `LICENSE` en la raíz del repositorio.
 pub const NOTES_LICENSE: &str = include_str!("../../../LICENSE");
 
@@ -60,20 +63,35 @@ fn third_party_path_for(exe: &Path) -> Option<PathBuf> {
 /// Lee los avisos de terceros y los corta en líneas para enseñarlos.
 pub fn third_party_lines() -> Result<Vec<SharedString>, String> {
     let Some(path) = third_party_path() else {
-        return Err(
-            "Esta compilación no trae los avisos de licencia de terceros: se \
-                    añaden al empaquetar notes (notes.app o el paquete .deb)."
-                .into(),
-        );
+        return Err(tr(
+            "Esta compilación no trae los avisos de licencia de terceros: se añaden al \
+             empaquetar notes (notes.app o el paquete .deb).",
+            "This build does not include the third-party license notices: they are added \
+             when packaging notes (notes.app or the .deb package).",
+        )
+        .into());
     };
     let size = std::fs::metadata(&path)
-        .map_err(|e| format!("No se pudieron leer los avisos de licencia: {e}"))?
+        .map_err(|e| {
+            trf!(
+                "No se pudieron leer los avisos de licencia: {e}",
+                "Could not read the license notices: {e}"
+            )
+        })?
         .len();
     if size > MAX_NOTICES_BYTES {
-        return Err("Los avisos de licencia ocupan demasiado para enseñarlos.".into());
+        return Err(tr(
+            "Los avisos de licencia ocupan demasiado para enseñarlos.",
+            "The license notices are too long to show.",
+        )
+        .into());
     }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("No se pudieron leer los avisos de licencia: {e}"))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        trf!(
+            "No se pudieron leer los avisos de licencia: {e}",
+            "Could not read the license notices: {e}"
+        )
+    })?;
     Ok(wrap_lines(&text, WRAP_COLUMNS))
 }
 

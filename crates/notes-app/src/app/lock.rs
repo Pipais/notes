@@ -13,10 +13,12 @@ use gpui_kit::*;
 use notes_core::{Error as VaultError, Recovery, Vault, Zeroizing};
 
 use crate::glass::WindowGlass;
+use crate::i18n::{self, Language, tr};
 use crate::password_strength::Strength;
 use crate::spellcheck::IgnoredWords;
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
+use crate::trf;
 use crate::vaults;
 
 use super::sidebar::first_note;
@@ -72,23 +74,19 @@ impl NotesApp {
             vault_path.map(inspect_vault_health).unwrap_or_default()
         };
         let name = cx.new(|cx| {
-            let s = InputState::new(window, cx).placeholder("Nombre del baúl");
+            let s = InputState::new(window, cx).placeholder(tr("Nombre del baúl", "Vault name"));
             if first {
                 s.default_value(vaults::DEFAULT_NAME)
             } else {
                 s
             }
         });
-        let password = password_input(
-            if creating {
-                "Elige una contraseña"
-            } else {
-                "Contraseña"
-            },
+        let password = password_input(password_placeholder(creating), window, cx);
+        let confirm = password_input(
+            tr("Repite la contraseña", "Repeat the password"),
             window,
             cx,
         );
-        let confirm = password_input("Repite la contraseña", window, cx);
         let on_enter = |this: &mut Self,
                         _: &Entity<InputState>,
                         ev: &InputEvent,
@@ -171,14 +169,25 @@ impl NotesApp {
         }
         if creating {
             if password.chars().count() < MIN_PASSWORD_CHARS {
-                locked.error =
-                    Some(format!("Usa al menos {MIN_PASSWORD_CHARS} caracteres.").into());
+                locked.error = Some(
+                    trf!(
+                        "Usa al menos {MIN_PASSWORD_CHARS} caracteres.",
+                        "Use at least {MIN_PASSWORD_CHARS} characters."
+                    )
+                    .into(),
+                );
                 cx.notify();
                 return;
             }
             let confirm = Zeroizing::new(locked.confirm.read(cx).value().to_string());
             if *confirm != *password {
-                locked.error = Some("Las contraseñas no coinciden.".into());
+                locked.error = Some(
+                    tr(
+                        "Las contraseñas no coinciden.",
+                        "The passwords do not match.",
+                    )
+                    .into(),
+                );
                 cx.notify();
                 return;
             }
@@ -226,13 +235,17 @@ impl NotesApp {
                     UnlockOutcome::Opened(v) => (v, None),
                     UnlockOutcome::MainWasValid(v) => (
                         v,
-                        Some(
+                        Some(tr(
                             "El baúl principal estaba sano y se ha abierto sin tocar la copia .bak",
-                        ),
+                            "The main vault was fine and was opened without touching the .bak copy",
+                        )),
                     ),
                     UnlockOutcome::RestoredFromBackup(v) => (
                         v,
-                        Some("Baúl restaurado desde la copia de seguridad (.bak)"),
+                        Some(tr(
+                            "Baúl restaurado desde la copia de seguridad (.bak)",
+                            "Vault restored from the backup copy (.bak)",
+                        )),
                     ),
                 };
                 self.last_activity = Clock::now();
@@ -251,14 +264,22 @@ impl NotesApp {
                 let purge_status = match vault.purge_trash(TRASH_MAX_AGE.as_secs()) {
                     0 => None,
                     n => Some(match vault.save() {
-                        Ok(()) if n == 1 => {
-                            "Se ha borrado del todo 1 nota que llevaba 30 días en la papelera"
-                                .to_string()
-                        }
-                        Ok(()) => format!(
-                            "Se han borrado del todo {n} notas que llevaban 30 días en la papelera"
+                        Ok(()) if n == 1 => tr(
+                            "Se ha borrado del todo 1 nota que llevaba 30 días en la papelera",
+                            "1 note that had been in the trash for 30 days was deleted forever",
+                        )
+                        .to_string(),
+                        Ok(()) => trf!(
+                            "Se han borrado del todo {n} notas que llevaban 30 días en la papelera",
+                            "{n} notes that had been in the trash for 30 days were deleted forever"
                         ),
-                        Err(e) => format!("Error al vaciar la papelera: {e}"),
+                        Err(e) => {
+                            let e = i18n::vault_error(&e);
+                            trf!(
+                                "Error al vaciar la papelera: {e}",
+                                "Error emptying the trash: {e}"
+                            )
+                        }
                     }),
                 };
                 let status: SharedString = match (recovery_status, purge_status) {
@@ -269,8 +290,8 @@ impl NotesApp {
                 };
                 let first = first_note(&vault);
                 self.collapsed_folders = vault.collapsed_folders().iter().copied().collect();
-                let filter = cx
-                    .new(|cx| InputState::new(window, cx).placeholder("Buscar en todas las notas"));
+                let filter =
+                    cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder()));
                 let filter_subs = vec![cx.subscribe_in(
                     &filter,
                     window,
@@ -318,24 +339,26 @@ impl NotesApp {
                     _ => (false, false),
                 };
                 let msg = match &e {
-                    VaultError::WrongPasswordOrCorrupted if was_recovering => {
-                        "Contraseña incorrecta, o tanto el baúl como la copia .bak están dañados."
-                            .to_string()
-                    }
-                    VaultError::WrongPasswordOrCorrupted => {
-                        "Contraseña incorrecta o baúl dañado.".to_string()
-                    }
-                    VaultError::AlreadyOpen => {
+                    VaultError::WrongPasswordOrCorrupted if was_recovering => tr(
+                        "Contraseña incorrecta, o tanto el baúl como la copia .bak están \
+                             dañados.",
+                        "Wrong password, or both the vault and the .bak copy are damaged.",
+                    )
+                    .to_string(),
+                    VaultError::WrongPasswordOrCorrupted => tr(
+                        "Contraseña incorrecta o baúl dañado.",
+                        "Wrong password or damaged vault.",
+                    )
+                    .to_string(),
+                    VaultError::AlreadyOpen => tr(
                         "Este baúl ya está abierto en otra ventana de notes. Ciérrala o bloquéala \
-                         allí antes de abrirlo aquí."
-                            .to_string()
-                    }
-                    VaultError::UnsupportedVersion(v) => {
-                        format!(
-                            "Este baúl es de una versión más nueva ({v}). Actualiza notes para abrirlo."
-                        )
-                    }
-                    other => other.to_string(),
+                         allí antes de abrirlo aquí.",
+                        "This vault is already open in another notes window. Close or lock it \
+                         there before opening it here.",
+                    )
+                    .to_string(),
+                    VaultError::UnsupportedVersion(v) => newer_version(*v),
+                    other => i18n::vault_error(other),
                 };
                 let path = self.vaults.path(&name);
                 let can_recover = !creating
@@ -442,7 +465,7 @@ impl NotesApp {
             match &mut self.screen {
                 Screen::Unlocked(u) if self.current.to_lowercase() == name.to_lowercase() => {
                     self.pending_vault_open = None;
-                    u.status = format!("«{name}» ya está abierto").into();
+                    u.status = trf!("«{name}» ya está abierto", "“{name}” is already open").into();
                 }
                 Screen::Unlocked(_) => {
                     self.pending_vault_open = Some(PendingVaultOpen::Existing(name));
@@ -497,7 +520,7 @@ impl NotesApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Abrir".into()),
+            prompt: Some(tr("Abrir", "Open").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else {
@@ -524,8 +547,11 @@ impl NotesApp {
                 self.show_lock_screen(false, window, cx);
                 if let Screen::Locked(locked) = &mut self.screen {
                     locked.notice = Some(
-                        format!("Se ha añadido «{name}» desde la copia. Ábrelo con su contraseña.")
-                            .into(),
+                        trf!(
+                            "Se ha añadido «{name}» desde la copia. Ábrelo con su contraseña.",
+                            "“{name}” was added from the copy. Open it with its password."
+                        )
+                        .into(),
                     );
                 }
             }
@@ -548,10 +574,19 @@ impl NotesApp {
         let mac_chrome = cfg!(target_os = "macos") && !window.is_fullscreen();
         let first = locked.names.is_empty();
         let (heading, button) = match (locked.creating, locked.recovering, first) {
-            (true, _, true) => ("Crea tu baúl", "Crear baúl"),
-            (true, _, false) => ("Crea un baúl nuevo", "Crear baúl"),
-            (false, true, _) => ("Recuperar desde copia (.bak)", "Restaurar y abrir"),
-            (false, false, _) => ("Baúl bloqueado", "Abrir"),
+            (true, _, true) => (
+                tr("Crea tu baúl", "Create your vault"),
+                tr("Crear baúl", "Create vault"),
+            ),
+            (true, _, false) => (
+                tr("Crea un baúl nuevo", "Create a new vault"),
+                tr("Crear baúl", "Create vault"),
+            ),
+            (false, true, _) => (
+                tr("Recuperar desde copia (.bak)", "Recover from copy (.bak)"),
+                tr("Restaurar y abrir", "Restore and open"),
+            ),
+            (false, false, _) => (tr("Baúl bloqueado", "Vault locked"), tr("Abrir", "Open")),
         };
 
         let mut card = div()
@@ -582,12 +617,14 @@ impl NotesApp {
         }
 
         if locked.creating {
-            card = card.child(Input::new(&locked.name)).child(
-                div().text_xs().text_color(theme.muted_foreground).child(
+            card =
+                card.child(Input::new(&locked.name))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
                     "El nombre del baúl se ve sin abrirlo: es el nombre de su archivo. Si no \
                      quieres que se sepa de qué trata, usa uno neutro.",
-                ),
-            );
+                    "The vault name can be seen without opening it: it is its file name. If you \
+                     don't want anyone to know what it is about, use a neutral one.",
+                )));
         } else {
             card = card.child(self.render_vault_picker(locked, cx));
         }
@@ -602,11 +639,14 @@ impl NotesApp {
                     .bg(theme.muted)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(
+                    .child(tr(
                         "Introduce la contraseña del baúl. Si el archivo principal está dañado \
                          y la copia .bak se abre con ella, se restaurará la versión anterior. Si \
                          el baúl principal está sano, se abrirá tal cual sin tocar la copia.",
-                    ),
+                        "Enter the vault password. If the main file is damaged and the .bak copy \
+                         opens with it, the previous version will be restored. If the main vault \
+                         is fine, it will be opened as is without touching the copy.",
+                    )),
             );
         }
 
@@ -615,10 +655,12 @@ impl NotesApp {
             card = card
                 .children(strength_meter(locked.strength.as_ref(), &theme))
                 .child(Input::new(&locked.confirm))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
                     "Si olvidas la contraseña, las notas no se pueden recuperar. \
                      No se guarda en ningún sitio.",
-                ));
+                    "If you forget the password, the notes cannot be recovered. \
+                     It is not stored anywhere.",
+                )));
         }
         if let Some(notice) = &locked.notice
             && !locked.recovering
@@ -649,7 +691,7 @@ impl NotesApp {
                     .child(
                         Button::new("cancel-new-vault")
                             .ghost()
-                            .label("Cancelar")
+                            .label(tr("Cancelar", "Cancel"))
                             .disabled(locked.busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_lock_screen(false, window, cx)
@@ -662,7 +704,7 @@ impl NotesApp {
             card.child(submit).child(
                 Button::new("import-first")
                     .ghost()
-                    .label("Abrir una copia…")
+                    .label(tr("Abrir una copia…", "Open a copy…"))
                     .disabled(locked.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.import_vault(window, cx))),
             )
@@ -675,7 +717,7 @@ impl NotesApp {
                     .child(
                         Button::new("cancel-recovery")
                             .ghost()
-                            .label("Cancelar")
+                            .label(tr("Cancelar", "Cancel"))
                             .disabled(locked.busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_recovery_mode(false, window, cx)
@@ -687,7 +729,10 @@ impl NotesApp {
             card.child(submit).child(
                 Button::new("recover-backup")
                     .ghost()
-                    .label("Recuperar desde copia (.bak)")
+                    .label(tr(
+                        "Recuperar desde copia (.bak)",
+                        "Recover from copy (.bak)",
+                    ))
                     .disabled(locked.busy)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.set_recovery_mode(true, window, cx)),
@@ -749,7 +794,8 @@ impl NotesApp {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(footer),
-                    ),
+                    )
+                    .child(self.render_language_switch(locked, cx)),
             })
             .into_any_element()
     }
@@ -766,17 +812,22 @@ impl NotesApp {
         let label = pending.label();
         let (message, detail, action_label) = match pending {
             PendingVaultOpen::External(path) => (
-                format!(
+                trf!(
                     "¿Añadir una copia cifrada de «{label}» a tus baúles? \
-                     El archivo original no se toca."
+                     El archivo original no se toca.",
+                    "Add an encrypted copy of “{label}” to your vaults? \
+                     The original file is not touched."
                 ),
                 Some(sanitize_display(&path.display().to_string())),
-                "Añadir copia",
+                tr("Añadir copia", "Add copy"),
             ),
             PendingVaultOpen::Existing(_) => (
-                format!("Se ha pedido abrir el baúl «{label}»."),
+                trf!(
+                    "Se ha pedido abrir el baúl «{label}».",
+                    "You asked to open the vault “{label}”."
+                ),
                 None,
-                "Seleccionar",
+                tr("Seleccionar", "Select"),
             ),
         };
         Some(
@@ -808,7 +859,7 @@ impl NotesApp {
                             Button::new("cancel-pending-vault")
                                 .ghost()
                                 .xsmall()
-                                .label("Cancelar")
+                                .label(tr("Cancelar", "Cancel"))
                                 .disabled(locked.busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dismiss_pending_vault_open(cx)
@@ -827,6 +878,23 @@ impl NotesApp {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Cambiar de idioma antes de abrir el baúl: el botón lleva el nombre del otro idioma
+    /// en ese idioma («English» o «Español»), para encontrarlo sin entender el actual.
+    fn render_language_switch(&self, locked: &Locked, cx: &mut Context<Self>) -> AnyElement {
+        let other = match i18n::current() {
+            Language::Spanish => Language::English,
+            Language::English => Language::Spanish,
+        };
+        Button::new("language-switch")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Languages))
+            .label(other.label())
+            .disabled(locked.busy)
+            .on_click(cx.listener(move |this, _, window, cx| this.set_language(other, window, cx)))
+            .into_any_element()
     }
 
     /// Desplegable para elegir el baúl, con la opción de crear uno nuevo.
@@ -858,7 +926,7 @@ impl NotesApp {
                 let for_import = this.clone();
                 menu.separator()
                     .item(
-                        PopupMenuItem::new("Crear baúl nuevo…")
+                        PopupMenuItem::new(tr("Crear baúl nuevo…", "Create new vault…"))
                             .icon(Icon::new(IconName::Plus))
                             .on_click(move |_, window, cx| {
                                 for_create
@@ -867,7 +935,7 @@ impl NotesApp {
                             }),
                     )
                     .item(
-                        PopupMenuItem::new("Abrir una copia…")
+                        PopupMenuItem::new(tr("Abrir una copia…", "Open a copy…"))
                             .icon(Icon::new(IconName::FolderOpen))
                             .on_click(move |_, window, cx| {
                                 for_import
@@ -878,6 +946,28 @@ impl NotesApp {
             })
             .into_any_element()
     }
+}
+
+/// El aviso de un baúl de una versión más nueva del formato.
+fn newer_version(v: u16) -> String {
+    trf!(
+        "Este baúl es de una versión más nueva ({v}). Actualiza notes para abrirlo.",
+        "This vault is from a newer version ({v}). Update notes to open it."
+    )
+}
+
+/// Lo que se ve en el campo de la contraseña de la pantalla de bloqueo.
+pub(super) fn password_placeholder(creating: bool) -> &'static str {
+    if creating {
+        tr("Elige una contraseña", "Choose a password")
+    } else {
+        tr("Contraseña", "Password")
+    }
+}
+
+/// Lo que se ve en el campo de «Buscar en todas las notas».
+pub(super) fn filter_placeholder() -> &'static str {
+    tr("Buscar en todas las notas", "Search all notes")
 }
 
 #[derive(Default)]
@@ -905,12 +995,7 @@ fn inspect_vault_health(path: &FsPath) -> VaultHealth {
             // Nunca ofrecer restaurar `.bak` sobre un baúl de una versión más nueva.
             has_valid_backup: false,
             notice: None,
-            error: Some(
-                format!(
-                    "Este baúl es de una versión más nueva ({v}). Actualiza notes para abrirlo."
-                )
-                .into(),
-            ),
+            error: Some(newer_version(v).into()),
         },
         Err(
             VaultError::NotAVault
@@ -923,9 +1008,13 @@ fn inspect_vault_health(path: &FsPath) -> VaultHealth {
                     damaged: true,
                     has_valid_backup: true,
                     notice: Some(
-                        "El archivo del baúl parece dañado, pero existe una copia anterior (.bak) \
-                         válida."
-                            .into(),
+                        tr(
+                            "El archivo del baúl parece dañado, pero existe una copia anterior \
+                             (.bak) válida.",
+                            "The vault file looks damaged, but there is a valid earlier copy \
+                             (.bak).",
+                        )
+                        .into(),
                     ),
                     error: None,
                 }
@@ -935,9 +1024,13 @@ fn inspect_vault_health(path: &FsPath) -> VaultHealth {
                     has_valid_backup: false,
                     notice: None,
                     error: Some(
-                        "El archivo del baúl parece dañado y no hay ninguna copia de seguridad \
-                         (.bak) válida."
-                            .into(),
+                        tr(
+                            "El archivo del baúl parece dañado y no hay ninguna copia de \
+                             seguridad (.bak) válida.",
+                            "The vault file looks damaged and there is no valid backup copy \
+                             (.bak).",
+                        )
+                        .into(),
                     ),
                 }
             }

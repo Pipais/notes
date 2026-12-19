@@ -12,7 +12,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{Folder, FolderId, Note, NoteId, SortOrder, Vault};
 
+use crate::i18n::{self, tr};
 use crate::note_search::{Query, Snippet};
+use crate::trf;
 
 use super::undo::UndoAction;
 use super::{GLASS_INSET, NotesApp, SIDEBAR_WIDTH, Screen, Unlocked, icon_button};
@@ -178,7 +180,7 @@ impl NotesApp {
                 if trashed {
                     return;
                 }
-                done = "Nota movida a la papelera".into();
+                done = tr("Nota movida a la papelera", "Note moved to the trash").into();
                 self.change_vault(done, |v| v.trash(id), cx)
             }
             DropTarget::Folder(f) => {
@@ -188,9 +190,9 @@ impl NotesApp {
                 let name = u.vault.folder(f).map(|f| f.name().to_string());
                 let name = name.unwrap_or_default();
                 done = if trashed {
-                    format!("Nota restaurada en «{name}»")
+                    trf!("Nota restaurada en «{name}»", "Note restored to “{name}”")
                 } else {
-                    format!("Nota movida a «{name}»")
+                    trf!("Nota movida a «{name}»", "Note moved to “{name}”")
                 };
                 self.expand_folder(f, cx);
                 self.change_vault(
@@ -207,9 +209,9 @@ impl NotesApp {
                     return;
                 }
                 done = if trashed {
-                    "Nota restaurada".into()
+                    tr("Nota restaurada", "Note restored").into()
                 } else {
-                    "Nota sacada de su carpeta".into()
+                    tr("Nota sacada de su carpeta", "Note taken out of its folder").into()
                 };
                 self.change_vault(
                     done,
@@ -229,7 +231,11 @@ impl NotesApp {
                 notes: vec![id],
                 open: was_open.then_some(id),
             };
-            self.offer_undo(action, "Nota movida a la papelera", cx);
+            self.offer_undo(
+                action,
+                tr("Nota movida a la papelera", "Note moved to the trash"),
+                cx,
+            );
         }
         match target {
             // La nota abierta se fue a la papelera: abrir otra.
@@ -263,8 +269,12 @@ impl NotesApp {
             return;
         }
         let done = match target.and_then(|t| u.vault.folder(t)) {
-            Some(t) => format!("Carpeta movida a «{}»", t.name()),
-            None => "Carpeta movida al primer nivel".to_string(),
+            Some(t) => trf!("Carpeta movida a «{}»", "Folder moved to “{}”", t.name()),
+            None => tr(
+                "Carpeta movida al primer nivel",
+                "Folder moved to the top level",
+            )
+            .to_string(),
         };
         if self.change_vault(done, |v| v.move_folder(id, target), cx)
             && let Some(t) = target
@@ -317,7 +327,8 @@ impl NotesApp {
             return;
         }
         if let Err(e) = u.vault.save() {
-            u.status = format!("Error al guardar: {e}").into();
+            let e = i18n::vault_error(&e);
+            u.status = trf!("Error al guardar: {e}", "Error saving: {e}").into();
             cx.notify();
         }
     }
@@ -509,14 +520,14 @@ impl NotesApp {
         self.clear_filter(window, cx);
         let mut created = None;
         let done = if parent.is_some() {
-            "Subcarpeta creada"
+            tr("Subcarpeta creada", "Subfolder created")
         } else {
-            "Carpeta creada"
+            tr("Carpeta creada", "Folder created")
         };
         self.change_vault(
             done,
             |v| {
-                created = Some(v.add_folder("Nueva carpeta".into(), parent)?);
+                created = Some(v.add_folder(tr("Nueva carpeta", "New folder").into(), parent)?);
                 Ok(())
             },
             cx,
@@ -579,7 +590,11 @@ impl NotesApp {
         let name = renaming.input.read(cx).value().trim().to_string();
         let unchanged = u.vault.folder(id).is_some_and(|f| f.name() == name);
         if commit && !name.is_empty() && !unchanged {
-            self.change_vault("Nombre cambiado", |v| v.rename_folder(id, name), cx);
+            self.change_vault(
+                tr("Nombre cambiado", "Name changed"),
+                |v| v.rename_folder(id, name),
+                cx,
+            );
         }
         cx.notify();
     }
@@ -591,14 +606,27 @@ impl NotesApp {
             Screen::Locked(_) | Screen::Closing => return,
         };
         let folder = match gone.len() {
-            0 => "Carpeta eliminada".to_string(),
-            1 => "Carpeta eliminada con su subcarpeta".to_string(),
-            n => format!("Carpeta eliminada con sus {n} subcarpetas"),
+            0 => tr("Carpeta eliminada", "Folder deleted").to_string(),
+            1 => tr(
+                "Carpeta eliminada con su subcarpeta",
+                "Folder deleted with its subfolder",
+            )
+            .to_string(),
+            n => trf!(
+                "Carpeta eliminada con sus {n} subcarpetas",
+                "Folder deleted with its {n} subfolders"
+            ),
         };
         let done = match count {
             0 => folder,
-            1 => format!("{folder}; su nota está en la papelera"),
-            n => format!("{folder}; sus {n} notas están en la papelera"),
+            1 => trf!(
+                "{folder}; su nota está en la papelera",
+                "{folder}; its note is in the trash"
+            ),
+            n => trf!(
+                "{folder}; sus {n} notas están en la papelera",
+                "{folder}; its {n} notes are in the trash"
+            ),
         };
         gone.push(id);
         let mut removal = None;
@@ -798,7 +826,7 @@ impl NotesApp {
                 children,
                 folder_body_height(count),
                 trash_progress,
-                "Papelera vacía",
+                tr("Papelera vacía", "Trash is empty"),
                 Some(DropTarget::Trash),
                 cx,
             ));
@@ -849,7 +877,7 @@ impl NotesApp {
             children,
             full_h,
             progress,
-            "Sin notas",
+            tr("Sin notas", "No notes"),
             Some(DropTarget::Folder(id)),
             cx,
         ));
@@ -980,9 +1008,9 @@ impl NotesApp {
         let total = found.len() + trashed.len();
         let mut rows = Vec::new();
         let summary = match total {
-            0 => "Ninguna nota coincide".to_string(),
-            1 => "1 nota".to_string(),
-            n => format!("{n} notas"),
+            0 => tr("Ninguna nota coincide", "No notes match").to_string(),
+            1 => tr("1 nota", "1 note").to_string(),
+            n => trf!("{n} notas", "{n} notes"),
         };
         rows.push(
             div()
@@ -1011,12 +1039,12 @@ impl NotesApp {
         let id = note.id();
         let open = u.editor.as_ref().is_some_and(|e| e.id == id);
         let title = if note.title().trim().is_empty() {
-            "Sin título".to_string()
+            tr("Sin título", "Untitled").to_string()
         } else {
             note.title().to_string()
         };
         let place = if note.in_trash() {
-            Some("En la papelera".to_string())
+            Some(tr("En la papelera", "In the trash").to_string())
         } else {
             note.folder().map(|f| folder_path(&u.vault, f))
         };
@@ -1110,7 +1138,10 @@ impl NotesApp {
             None => note.title().to_string(),
         };
         let (title, color) = if title.trim().is_empty() {
-            ("Sin título".to_string(), theme.muted_foreground)
+            (
+                tr("Sin título", "Untitled").to_string(),
+                theme.muted_foreground,
+            )
         } else if note.in_trash() {
             (title, theme.muted_foreground)
         } else {
@@ -1245,7 +1276,7 @@ impl NotesApp {
         let menu = icon_button(
             ("folder-menu", fix),
             IconName::Ellipsis,
-            "Opciones de la carpeta",
+            tr("Opciones de la carpeta", "Folder options"),
         )
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
             let on = |f: fn(&mut NotesApp, FolderId, &mut Window, &mut Context<NotesApp>)| {
@@ -1256,24 +1287,27 @@ impl NotesApp {
             };
             let mut menu = menu
                 .item(
-                    PopupMenuItem::new("Nueva nota aquí")
+                    PopupMenuItem::new(tr("Nueva nota aquí", "New note here"))
                         .icon(Icon::new(IconName::SquarePen))
                         .on_click(on(|this, id, window, cx| {
                             this.new_note(Some(id), window, cx)
                         })),
                 )
                 .item(
-                    PopupMenuItem::new("Nueva subcarpeta")
+                    PopupMenuItem::new(tr("Nueva subcarpeta", "New subfolder"))
                         .icon(Icon::new(IconName::FolderPlus))
                         .on_click(on(Self::new_subfolder)),
                 )
-                .item(PopupMenuItem::new("Cambiar nombre").on_click(on(Self::start_rename)));
+                .item(
+                    PopupMenuItem::new(tr("Cambiar nombre", "Rename"))
+                        .on_click(on(Self::start_rename)),
+                );
             if parent.is_some() || !targets.is_empty() {
                 let targets = targets.clone();
                 let this = this.clone();
                 menu = menu.submenu_with_icon(
                     Some(Icon::new(IconName::Folder)),
-                    "Mover a",
+                    tr("Mover a", "Move to"),
                     window,
                     cx,
                     move |sub, _, _| {
@@ -1285,7 +1319,7 @@ impl NotesApp {
                             }
                         };
                         let mut sub = sub.item(
-                            PopupMenuItem::new("Primer nivel")
+                            PopupMenuItem::new(tr("Primer nivel", "Top level"))
                                 .checked(parent.is_none())
                                 .on_click(move_to(None)),
                         );
@@ -1304,7 +1338,7 @@ impl NotesApp {
                 );
             }
             menu.separator().item(
-                PopupMenuItem::new("Eliminar carpeta")
+                PopupMenuItem::new(tr("Eliminar carpeta", "Delete folder"))
                     .icon(Icon::new(IconName::Trash).text_color(danger))
                     .danger()
                     .on_click(on(Self::delete_folder)),
@@ -1427,19 +1461,23 @@ impl NotesApp {
         let theme = cx.theme().clone();
         let danger = theme.danger;
         let this = cx.entity().downgrade();
-        let menu = icon_button("trash-menu", IconName::Ellipsis, "Opciones de la papelera")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let this = this.clone();
-                menu.item(
-                    PopupMenuItem::new("Vaciar papelera")
-                        .icon(Icon::new(IconName::Trash).text_color(danger))
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| this.empty_trash(window, cx))
-                                .ok();
-                        }),
-                )
-            });
+        let menu = icon_button(
+            "trash-menu",
+            IconName::Ellipsis,
+            tr("Opciones de la papelera", "Trash options"),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let this = this.clone();
+            menu.item(
+                PopupMenuItem::new(tr("Vaciar papelera", "Empty trash"))
+                    .icon(Icon::new(IconName::Trash).text_color(danger))
+                    .danger()
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.empty_trash(window, cx))
+                            .ok();
+                    }),
+            )
+        });
         let accent = theme.sidebar_accent;
         let hover_bg = accent.opacity(0.55);
         let angle = radians(progress.clamp(0.0, 1.0) * FRAC_PI_2);
@@ -1483,7 +1521,7 @@ impl NotesApp {
                     .small()
                     .text_color(theme.muted_foreground),
             )
-            .child(div().flex_1().child("Papelera"))
+            .child(div().flex_1().child(tr("Papelera", "Trash")))
             .when(count > 0, |d| {
                 d.child(
                     div()
@@ -1540,9 +1578,9 @@ pub(super) fn sorted_notes(vault: &Vault, keep: impl Fn(&Note) -> bool) -> Vec<&
 
 pub(super) fn sort_label(sort: SortOrder) -> &'static str {
     match sort {
-        SortOrder::Modified => "Última modificación",
-        SortOrder::Created => "Fecha de creación",
-        SortOrder::Title => "Título",
+        SortOrder::Modified => tr("Última modificación", "Last modified"),
+        SortOrder::Created => tr("Fecha de creación", "Date created"),
+        SortOrder::Title => tr("Título", "Title"),
     }
 }
 /// Lo que hay escrito en "Buscar en todas las notas", si hay algo.

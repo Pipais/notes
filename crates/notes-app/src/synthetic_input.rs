@@ -17,6 +17,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::i18n::Text;
+
 /// El baúl está abierto: hay que descartar la entrada sintética.
 static VAULT_OPEN: AtomicBool = AtomicBool::new(false);
 /// Eventos descartados desde la última vez que se consultó.
@@ -29,13 +31,14 @@ pub fn allowed() -> bool {
 
 /// Instala o comprueba el filtro de entrada sintética. Llamar una vez en el hilo principal
 /// al abrir la ventana. Devuelve un aviso si no se pudo proteger.
-pub fn install(window: &gpui_kit::Window) -> Option<String> {
+pub fn install(window: &gpui_kit::Window) -> Option<Text> {
     if allowed() {
-        return Some(
+        return Some(Text::new(
             "Entrada sintética permitida (NOTES_ALLOW_SYNTHETIC_INPUT, solo desarrollo): otros \
-             programas pueden pulsar y teclear en la app"
-                .into(),
-        );
+             programas pueden pulsar y teclear en la app",
+            "Synthetic input allowed (NOTES_ALLOW_SYNTHETIC_INPUT, development only): other \
+             programs can click and type in the app",
+        ));
     }
     platform::install(window)
 }
@@ -50,27 +53,32 @@ pub fn take_ignored() -> usize {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<&'static str> {
+fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<Text> {
     use crate::capture::LinuxDisplay;
     match display {
         // Sin aviso propio: el de `secure_input::linux_warning` ya dice que pueden manejarla.
         LinuxDisplay::Wayland => None,
-        LinuxDisplay::X11 => {
-            Some("En X11 otros programas pueden pulsar y teclear en la app; usa Wayland")
-        }
-        LinuxDisplay::XWayland => Some(
+        LinuxDisplay::X11 => Some(Text::new(
+            "En X11 otros programas pueden pulsar y teclear en la app; usa Wayland",
+            "On X11 other programs can click and type in the app; use Wayland",
+        )),
+        LinuxDisplay::XWayland => Some(Text::new(
             "En XWayland (X11) otros programas pueden pulsar y teclear en la app; ejecuta notes \
              en Wayland nativo",
-        ),
-        LinuxDisplay::Unknown => Some(
+            "On XWayland (X11) other programs can click and type in the app; run notes on \
+             native Wayland",
+        )),
+        LinuxDisplay::Unknown => Some(Text::new(
             "No se pudo comprobar el servidor gráfico: otros programas podrían pulsar y teclear \
              en la app",
-        ),
+            "Could not check the display server: other programs might click and type in the app",
+        )),
     }
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use crate::i18n::Text;
     use std::ptr;
     use std::sync::atomic::Ordering;
 
@@ -109,7 +117,7 @@ mod platform {
         matches!(event_type, 1..=4 | 6 | 7 | 10..=12 | 25..=27)
     }
 
-    pub fn install(_window: &gpui_kit::Window) -> Option<String> {
+    pub fn install(_window: &gpui_kit::Window) -> Option<Text> {
         let own_pid = i64::from(std::process::id());
         let block = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
             if event.is_null() || !VAULT_OPEN.load(Ordering::Relaxed) {
@@ -144,7 +152,10 @@ mod platform {
             ]
         };
         if monitor.is_null() {
-            return Some("No se pudo instalar el filtro de entrada sintética".into());
+            return Some(Text::new(
+                "No se pudo instalar el filtro de entrada sintética",
+                "Could not install the synthetic input filter",
+            ));
         }
         // El monitor dura lo que la app: no se retira nunca.
         std::mem::forget(block);
@@ -154,15 +165,20 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    pub fn install(window: &gpui_kit::Window) -> Option<String> {
-        super::linux_warning(crate::capture::linux_display(window)).map(str::to_string)
+    use crate::i18n::Text;
+    pub fn install(window: &gpui_kit::Window) -> Option<Text> {
+        super::linux_warning(crate::capture::linux_display(window))
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
-    pub fn install(_window: &gpui_kit::Window) -> Option<String> {
-        Some("El filtro de entrada sintética aún no existe en este sistema".into())
+    use crate::i18n::Text;
+    pub fn install(_window: &gpui_kit::Window) -> Option<Text> {
+        Some(Text::new(
+            "El filtro de entrada sintética aún no existe en este sistema",
+            "The synthetic input filter does not exist on this system yet",
+        ))
     }
 }
 
@@ -178,11 +194,13 @@ mod tests {
         assert!(
             linux_warning(LinuxDisplay::X11)
                 .unwrap()
+                .get()
                 .contains("Wayland")
         );
         assert!(
             linux_warning(LinuxDisplay::XWayland)
                 .unwrap()
+                .get()
                 .contains("XWayland")
         );
         assert!(linux_warning(LinuxDisplay::Unknown).is_some());

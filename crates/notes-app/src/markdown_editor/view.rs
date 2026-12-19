@@ -11,6 +11,7 @@ use gpui_kit::component::input::{Backspace, Copy as CopyAction, Cut as CutAction
 use gpui_kit::*;
 use notes_core::Zeroizing;
 
+use crate::i18n::tr;
 use crate::spellcheck::{self, IgnoredWords, SpellLang};
 
 use super::buffer::Buffer;
@@ -1734,7 +1735,7 @@ impl MarkdownEditor {
                     .py_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Sin sugerencias"),
+                    .child(tr("Sin sugerencias", "No suggestions")),
             );
         } else {
             let hover_bg = theme.accent;
@@ -1783,7 +1784,7 @@ impl MarkdownEditor {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ignore_spell_word(word_to_ignore.as_str(), cx);
                 }))
-                .child("Ignorar en esta sesión"),
+                .child(tr("Ignorar en esta sesión", "Ignore this session")),
         );
 
         Some(
@@ -2783,7 +2784,7 @@ fn paint_editor(
             } else if line.line_ix == 0 && line.raw_range.is_empty() {
                 // Placeholder del título en línea 0 vacía.
                 paint_placeholder(
-                    "Título",
+                    tr("Título", "Title"),
                     point(line.text_x, line_top),
                     line.metrics.font_size,
                     line.metrics.line_height,
@@ -2796,7 +2797,7 @@ fn paint_editor(
                 || (line.line_ix == 1 && line.raw_range.is_empty() && layout.lines.len() == 2)
             {
                 paint_placeholder(
-                    "Escribe aquí…",
+                    tr("Escribe aquí…", "Write here…"),
                     point(line.text_x, line_top),
                     px(15.),
                     px(24.),
@@ -2820,7 +2821,10 @@ fn paint_editor(
                 + px(2.);
             if hint_y < vis_bottom {
                 paint_placeholder(
-                    "Pulsa Intro para empezar a escribir…",
+                    tr(
+                        "Pulsa Intro para empezar a escribir…",
+                        "Press Enter to start writing…",
+                    ),
                     point(layout.content_left, hint_y),
                     px(15.),
                     px(24.),

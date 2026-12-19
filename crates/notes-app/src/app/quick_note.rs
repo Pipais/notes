@@ -18,8 +18,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{NoteId, Zeroizing};
 
+use crate::i18n::{self, Text, tr};
 use crate::markdown_editor::{MarkdownEditor, MarkdownEditorEvent};
 use crate::system_lock::Clock;
+use crate::trf;
 
 use super::{NotesApp, Screen};
 
@@ -187,7 +189,7 @@ impl Render for QuickNote {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .window_control_area(WindowControlArea::Drag)
-                        .child("Nota rápida"),
+                        .child(tr("Nota rápida", "Quick note")),
                 )
             })
             .child(div().flex_1().min_h_0().child(self.doc.clone()))
@@ -200,9 +202,15 @@ impl Render for QuickNote {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(if cfg!(target_os = "macos") {
-                        "Se guarda sola, cifrada · ⎋ o ⌘↩ para cerrar"
+                        tr(
+                            "Se guarda sola, cifrada · Esc o ⌘↩ para cerrar",
+                            "Saved automatically, encrypted · Esc or ⌘↩ to close",
+                        )
                     } else {
-                        "Se guarda sola, cifrada · Esc o Ctrl+Intro para cerrar"
+                        tr(
+                            "Se guarda sola, cifrada · Esc o Ctrl+Intro para cerrar",
+                            "Saved automatically, encrypted · Esc or Ctrl+Enter to close",
+                        )
                     }),
             )
     }
@@ -242,13 +250,13 @@ impl NotesApp {
         let app = cx.entity().downgrade();
         #[cfg(target_os = "macos")]
         let titlebar = TitlebarOptions {
-            title: Some("Nota rápida".into()),
+            title: Some(tr("Nota rápida", "Quick note").into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.), px(10.))),
         };
         #[cfg(not(target_os = "macos"))]
         let titlebar = TitlebarOptions {
-            title: Some("Nota rápida".into()),
+            title: Some(tr("Nota rápida", "Quick note").into()),
             ..Default::default()
         };
         let options = WindowOptions {
@@ -266,7 +274,11 @@ impl NotesApp {
         let mut warning = None;
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
             if let Err(e) = crate::capture::exclude_from_capture(window) {
-                warning = Some(format!("La nota rápida puede aparecer en capturas: {e}"));
+                warning = Some(Text::after(
+                    "La nota rápida puede aparecer en capturas: ",
+                    "The quick note may appear in screen captures: ",
+                    &e,
+                ));
             }
             let doc =
                 cx.new(|cx| MarkdownEditor::new("", "", false, spell_lang, ignored_words, cx));
@@ -277,13 +289,18 @@ impl NotesApp {
         };
         match opened {
             Ok((handle, view)) => self.quick_note = Some((handle, view)),
-            Err(e) => u.status = format!("No se pudo abrir la nota rápida: {e}").into(),
-        }
-        if let Some(warning) = warning {
-            let warning: SharedString = warning.into();
-            if !self.warnings.contains(&warning) {
-                self.warnings.push(warning);
+            Err(e) => {
+                u.status = trf!(
+                    "No se pudo abrir la nota rápida: {e}",
+                    "Could not open the quick note: {e}"
+                )
+                .into()
             }
+        }
+        if let Some(warning) = warning
+            && !self.warnings.contains(&warning)
+        {
+            self.warnings.push(warning);
         }
         cx.notify();
     }
@@ -312,12 +329,21 @@ impl NotesApp {
         .and_then(|id| u.vault.save().map(|()| id));
         match result {
             Ok(id) => {
-                u.status = "Nota rápida guardada y cifrada".into();
+                u.status = tr(
+                    "Nota rápida guardada y cifrada",
+                    "Quick note saved and encrypted",
+                )
+                .into();
                 cx.notify();
                 Some(id)
             }
             Err(e) => {
-                u.status = format!("Error al guardar la nota rápida: {e}").into();
+                let e = i18n::vault_error(&e);
+                u.status = trf!(
+                    "Error al guardar la nota rápida: {e}",
+                    "Error saving the quick note: {e}"
+                )
+                .into();
                 cx.notify();
                 existing
             }

@@ -28,6 +28,8 @@ use notes_core::Zeroizing;
 use zxcvbn::feedback::{Suggestion, Warning};
 use zxcvbn::matching::patterns::MatchPattern;
 
+use crate::i18n::tr;
+
 /// zxcvbn se vuelve lento con textos muy largos. Pasado este tamaño solo se mide el
 /// principio, lo que puede subestimar la fuerza pero nunca la exagera.
 const MAX_CHARS: usize = 100;
@@ -132,11 +134,11 @@ pub enum Level {
 impl Level {
     pub fn label(self) -> &'static str {
         match self {
-            Level::VeryWeak => "Muy débil",
-            Level::Weak => "Débil",
-            Level::Fair => "Mejorable",
-            Level::Good => "Buena",
-            Level::Strong => "Muy buena",
+            Level::VeryWeak => tr("Muy débil", "Very weak"),
+            Level::Weak => tr("Débil", "Weak"),
+            Level::Fair => tr("Mejorable", "Fair"),
+            Level::Good => tr("Buena", "Good"),
+            Level::Strong => tr("Muy buena", "Very good"),
         }
     }
 
@@ -228,11 +230,14 @@ pub fn measure(password: &str, context: &[&str]) -> Option<Strength> {
         let warning = feedback
             .and_then(|f| f.warning())
             .map(warning_text)
-            .or(sole_word.then_some("Una palabra sola se adivina fácil."));
+            .or(sole_word.then(|| warning_text(Warning::AWordByItselfIsEasyToGuess)));
         let suggestion = feedback
             .and_then(|f| f.suggestions().first().copied())
             .map(suggestion_text)
-            .unwrap_or("Alárgala con más palabras poco comunes.");
+            .unwrap_or(tr(
+                "Alárgala con más palabras poco comunes.",
+                "Make it longer with more uncommon words.",
+            ));
         match warning {
             Some(w) => format!("{w} {suggestion}"),
             None => suggestion.to_string(),
@@ -243,61 +248,105 @@ pub fn measure(password: &str, context: &[&str]) -> Option<Strength> {
 
 fn warning_text(w: Warning) -> &'static str {
     match w {
-        Warning::StraightRowsOfKeysAreEasyToGuess => "Las filas del teclado se adivinan fácil.",
-        Warning::ShortKeyboardPatternsAreEasyToGuess => {
-            "Los dibujos cortos en el teclado se adivinan fácil."
+        Warning::StraightRowsOfKeysAreEasyToGuess => tr(
+            "Las filas del teclado se adivinan fácil.",
+            "Rows of keys on the keyboard are easy to guess.",
+        ),
+        Warning::ShortKeyboardPatternsAreEasyToGuess => tr(
+            "Los dibujos cortos en el teclado se adivinan fácil.",
+            "Short patterns on the keyboard are easy to guess.",
+        ),
+        Warning::RepeatsLikeAaaAreEasyToGuess => tr(
+            "Las repeticiones como «aaa» se adivinan fácil.",
+            "Repeats like “aaa” are easy to guess.",
+        ),
+        Warning::RepeatsLikeAbcAbcAreOnlySlightlyHarderToGuess => tr(
+            "Repetir un trozo («abcabc») apenas cuesta más de adivinar que el trozo solo.",
+            "Repeating a chunk (“abcabc”) is barely harder to guess than the chunk alone.",
+        ),
+        Warning::ThisIsATop10Password | Warning::ThisIsATop100Password => tr(
+            "Es de las contraseñas más usadas.",
+            "It is one of the most used passwords.",
+        ),
+        Warning::ThisIsACommonPassword => tr(
+            "Es una contraseña muy común.",
+            "It is a very common password.",
+        ),
+        Warning::ThisIsSimilarToACommonlyUsedPassword => tr(
+            "Se parece a una contraseña muy usada.",
+            "It looks like a very common password.",
+        ),
+        Warning::SequencesLikeAbcAreEasyToGuess => tr(
+            "Las secuencias como «abc» o «6543» se adivinan fácil.",
+            "Sequences like “abc” or “6543” are easy to guess.",
+        ),
+        Warning::RecentYearsAreEasyToGuess => tr(
+            "Los años recientes se adivinan fácil.",
+            "Recent years are easy to guess.",
+        ),
+        Warning::AWordByItselfIsEasyToGuess => tr(
+            "Una palabra sola se adivina fácil.",
+            "A single word is easy to guess.",
+        ),
+        Warning::DatesAreOftenEasyToGuess => {
+            tr("Las fechas se adivinan fácil.", "Dates are easy to guess.")
         }
-        Warning::RepeatsLikeAaaAreEasyToGuess => "Las repeticiones como «aaa» se adivinan fácil.",
-        Warning::RepeatsLikeAbcAbcAreOnlySlightlyHarderToGuess => {
-            "Repetir un trozo («abcabc») apenas cuesta más de adivinar que el trozo solo."
-        }
-        Warning::ThisIsATop10Password | Warning::ThisIsATop100Password => {
-            "Es de las contraseñas más usadas."
-        }
-        Warning::ThisIsACommonPassword => "Es una contraseña muy común.",
-        Warning::ThisIsSimilarToACommonlyUsedPassword => "Se parece a una contraseña muy usada.",
-        Warning::SequencesLikeAbcAreEasyToGuess => {
-            "Las secuencias como «abc» o «6543» se adivinan fácil."
-        }
-        Warning::RecentYearsAreEasyToGuess => "Los años recientes se adivinan fácil.",
-        Warning::AWordByItselfIsEasyToGuess => "Una palabra sola se adivina fácil.",
-        Warning::DatesAreOftenEasyToGuess => "Las fechas se adivinan fácil.",
         Warning::NamesAndSurnamesByThemselvesAreEasyToGuess
-        | Warning::CommonNamesAndSurnamesAreEasyToGuess => {
-            "Los nombres y apellidos se adivinan fácil."
-        }
+        | Warning::CommonNamesAndSurnamesAreEasyToGuess => tr(
+            "Los nombres y apellidos se adivinan fácil.",
+            "Names and surnames are easy to guess.",
+        ),
     }
 }
 
 fn suggestion_text(s: Suggestion) -> &'static str {
     match s {
-        Suggestion::UseAFewWordsAvoidCommonPhrases => {
-            "Usa varias palabras que no formen una frase hecha."
-        }
-        Suggestion::NoNeedForSymbolsDigitsOrUppercaseLetters => {
-            "No hacen falta símbolos, números ni mayúsculas: basta con más palabras."
-        }
-        Suggestion::AddAnotherWordOrTwo => "Añade una o dos palabras más, mejor poco comunes.",
-        Suggestion::CapitalizationDoesntHelpVeryMuch => "Poner mayúsculas apenas ayuda.",
-        Suggestion::AllUppercaseIsAlmostAsEasyToGuessAsAllLowercase => {
-            "Todo en mayúsculas es casi igual de fácil que todo en minúsculas."
-        }
-        Suggestion::ReversedWordsArentMuchHarderToGuess => {
-            "Escribir una palabra al revés apenas la hace más difícil."
-        }
-        Suggestion::PredictableSubstitutionsDontHelpVeryMuch => {
-            "Cambios previsibles como «@» por «a» apenas ayudan."
-        }
-        Suggestion::UseALongerKeyboardPatternWithMoreTurns => "Evita los dibujos en el teclado.",
-        Suggestion::AvoidRepeatedWordsAndCharacters => "Evita repetir palabras y caracteres.",
-        Suggestion::AvoidSequences => "Evita las secuencias.",
-        Suggestion::AvoidRecentYears => "Evita los años recientes.",
-        Suggestion::AvoidYearsThatAreAssociatedWithYou => {
-            "Evita los años que tengan que ver contigo."
-        }
-        Suggestion::AvoidDatesAndYearsThatAreAssociatedWithYou => {
-            "Evita las fechas y años que tengan que ver contigo."
-        }
+        Suggestion::UseAFewWordsAvoidCommonPhrases => tr(
+            "Usa varias palabras que no formen una frase hecha.",
+            "Use several words that don't form a common phrase.",
+        ),
+        Suggestion::NoNeedForSymbolsDigitsOrUppercaseLetters => tr(
+            "No hacen falta símbolos, números ni mayúsculas: basta con más palabras.",
+            "No need for symbols, digits or capitals: more words are enough.",
+        ),
+        Suggestion::AddAnotherWordOrTwo => tr(
+            "Añade una o dos palabras más, mejor poco comunes.",
+            "Add one or two more words, preferably uncommon ones.",
+        ),
+        Suggestion::CapitalizationDoesntHelpVeryMuch => tr(
+            "Poner mayúsculas apenas ayuda.",
+            "Capital letters barely help.",
+        ),
+        Suggestion::AllUppercaseIsAlmostAsEasyToGuessAsAllLowercase => tr(
+            "Todo en mayúsculas es casi igual de fácil que todo en minúsculas.",
+            "All capitals is almost as easy to guess as all lowercase.",
+        ),
+        Suggestion::ReversedWordsArentMuchHarderToGuess => tr(
+            "Escribir una palabra al revés apenas la hace más difícil.",
+            "Writing a word backwards barely makes it harder.",
+        ),
+        Suggestion::PredictableSubstitutionsDontHelpVeryMuch => tr(
+            "Cambios previsibles como «@» por «a» apenas ayudan.",
+            "Predictable swaps like “@” for “a” barely help.",
+        ),
+        Suggestion::UseALongerKeyboardPatternWithMoreTurns => tr(
+            "Evita los dibujos en el teclado.",
+            "Avoid keyboard patterns.",
+        ),
+        Suggestion::AvoidRepeatedWordsAndCharacters => tr(
+            "Evita repetir palabras y caracteres.",
+            "Avoid repeating words and characters.",
+        ),
+        Suggestion::AvoidSequences => tr("Evita las secuencias.", "Avoid sequences."),
+        Suggestion::AvoidRecentYears => tr("Evita los años recientes.", "Avoid recent years."),
+        Suggestion::AvoidYearsThatAreAssociatedWithYou => tr(
+            "Evita los años que tengan que ver contigo.",
+            "Avoid years that are associated with you.",
+        ),
+        Suggestion::AvoidDatesAndYearsThatAreAssociatedWithYou => tr(
+            "Evita las fechas y años que tengan que ver contigo.",
+            "Avoid dates and years that are associated with you.",
+        ),
     }
 }
 

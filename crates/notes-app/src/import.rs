@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use notes_core::Zeroizing;
 
+use crate::i18n::tr;
+use crate::trf;
+
 /// Más que esto no parece una nota (y el baúl entero tiene un límite de 256 MiB).
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 /// Para no recorrer sin fin una carpeta enorme por error.
@@ -77,8 +80,10 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
             let mut files = Vec::new();
             walk(path, 0, &mut files, &mut total);
             if files.is_empty() {
-                plan.skipped
-                    .push((path.clone(), "no tiene archivos de texto".into()));
+                plan.skipped.push((
+                    path.clone(),
+                    tr("no tiene archivos de texto", "it has no text files").into(),
+                ));
                 continue;
             }
             // Un grupo por cada carpeta con notas: primero la elegida y luego sus
@@ -116,7 +121,11 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
         } else {
             plan.skipped.push((
                 path.clone(),
-                "no es un archivo .md, .markdown ni .txt".into(),
+                tr(
+                    "no es un archivo .md, .markdown ni .txt",
+                    "it is not a .md, .markdown or .txt file",
+                )
+                .into(),
             ));
         }
     }
@@ -173,13 +182,20 @@ fn is_text_file(path: &Path) -> bool {
 /// Lee un archivo y lo convierte en nota.
 pub fn read(path: &Path) -> Result<ImportedNote, String> {
     let len = std::fs::metadata(path)
-        .map_err(|e| format!("no se pudo leer: {e}"))?
+        .map_err(|e| trf!("no se pudo leer: {e}", "could not read: {e}"))?
         .len();
     if len > MAX_FILE_BYTES {
-        return Err("es demasiado grande (más de 5 MB)".into());
+        return Err(tr(
+            "es demasiado grande (más de 5 MB)",
+            "it is too large (over 5 MB)",
+        )
+        .into());
     }
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|e| format!("no se pudo leer: {e}"))?);
-    let text = std::str::from_utf8(&bytes).map_err(|_| "no es texto UTF-8".to_string())?;
+    let bytes = Zeroizing::new(
+        std::fs::read(path).map_err(|e| trf!("no se pudo leer: {e}", "could not read: {e}"))?,
+    );
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| tr("no es texto UTF-8", "it is not UTF-8 text").to_string())?;
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())

@@ -90,6 +90,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        `RegisterEventHotKey` en macOS; sin permisos ni escuchar el teclado).
   src/glass.rs         Vidrio líquido nativo en macOS (`NSGlassEffectView` en macOS 26+,
                        fallback a vibrancia en macOS 12–15).
+  src/i18n.rs          Idioma de la interfaz (español o inglés, archivo `idioma`): `tr("es",
+                       "en")`, `trf!` (con `format!`), `Text` para los avisos que se
+                       guardan y los errores de `notes-core` en inglés (`vault_error`).
   src/hardening.rs     Sin volcados de memoria (`RLIMIT_CORE=0`), sin depurador
                        (`PT_DENY_ATTACH` en macOS, `PR_SET_DUMPABLE=0` en Linux).
   src/capture.rs       Excluir la ventana de capturas de pantalla y detectar Wayland,
@@ -326,7 +329,12 @@ archivo temporal y bórralo al terminar.
 ## Convenciones
 
 - Rust edición 2024, workspace con `resolver = "3"`.
-- Textos de la interfaz, mensajes de error y comentarios en **español**.
+- Comentarios en **español**. Los textos de la interfaz y los mensajes de error van en
+  español y en inglés, juntos en el código: `tr("Nueva nota", "New note")`,
+  `trf!("hace {n} min", "{n} min ago")` y, para lo que se guarda y se enseña más tarde
+  (los avisos amarillos), `Text`/`text!` (ver `src/i18n.rs`). Un texto nuevo sin su
+  traducción se queda en español al cambiar de idioma: no lo dejes así. Los errores de
+  `notes-core` se escriben en español; en la interfaz, pásalos por `i18n::vault_error`.
 - Commits en español, en imperativo o descriptivos, con un cuerpo que explique el porqué.
 - GPUI y gpui-kit son pre-1.0: fija versiones y revisa los cambios al actualizarlos.
 

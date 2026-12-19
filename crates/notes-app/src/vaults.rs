@@ -12,6 +12,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::tr;
+use crate::trf;
+
 /// Nombre del baúl de siempre (el que había antes de que existieran varios).
 pub const DEFAULT_NAME: &str = "notes";
 const EXTENSION: &str = "vault";
@@ -118,8 +121,11 @@ impl VaultDir {
     /// número detrás si ese nombre ya está cogido. Devuelve el nombre.
     pub fn import(&self, src: &Path) -> Result<String, String> {
         notes_core::Vault::check_file(src).map_err(|_| {
-            "Ese archivo no es un baúl de notes, o es de una versión más nueva de la app."
-                .to_string()
+            tr(
+                "Ese archivo no es un baúl de notes, o es de una versión más nueva de la app.",
+                "That file is not a notes vault, or it is from a newer version of the app.",
+            )
+            .to_string()
         })?;
         let stem = src
             .file_stem()
@@ -128,15 +134,27 @@ impl VaultDir {
         let base = if self.validate_new_name(&stem).is_ok() || self.list().contains(&stem) {
             stem
         } else {
-            "Copia".to_string()
+            tr("Copia", "Copy").to_string()
         };
         let name = std::iter::once(base.clone())
             .chain((2..100).map(|n| format!("{base} {n}")))
             .find_map(|n| self.validate_new_name(&n).ok())
-            .ok_or("No se encontró un nombre libre para la copia.")?;
-        let bytes = std::fs::read(src).map_err(|e| format!("No se pudo leer la copia: {e}"))?;
-        write_new(&self.path(&name), &bytes)
-            .map_err(|e| format!("No se pudo guardar la copia: {e}"))?;
+            .ok_or(tr(
+                "No se encontró un nombre libre para la copia.",
+                "Could not find a free name for the copy.",
+            ))?;
+        let bytes = std::fs::read(src).map_err(|e| {
+            trf!(
+                "No se pudo leer la copia: {e}",
+                "Could not read the copy: {e}"
+            )
+        })?;
+        write_new(&self.path(&name), &bytes).map_err(|e| {
+            trf!(
+                "No se pudo guardar la copia: {e}",
+                "Could not save the copy: {e}"
+            )
+        })?;
         Ok(name)
     }
 
@@ -144,22 +162,31 @@ impl VaultDir {
     pub fn validate_new_name(&self, name: &str) -> Result<String, &'static str> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Escribe un nombre para el baúl.");
+            return Err(tr(
+                "Escribe un nombre para el baúl.",
+                "Type a name for the vault.",
+            ));
         }
         if name.chars().count() > MAX_NAME_CHARS {
-            return Err("El nombre es demasiado largo.");
+            return Err(tr("El nombre es demasiado largo.", "The name is too long."));
         }
         if name.starts_with('.')
             || name
                 .chars()
                 .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
         {
-            return Err("El nombre no puede llevar «/», «\\» ni «:», ni empezar por un punto.");
+            return Err(tr(
+                "El nombre no puede llevar «/», «\\» ni «:», ni empezar por un punto.",
+                "The name cannot contain “/”, “\\” or “:”, or start with a dot.",
+            ));
         }
         // Sin distinguir mayúsculas: el disco de macOS tampoco las distingue.
         let lower = name.to_lowercase();
         if self.list().iter().any(|n| n.to_lowercase() == lower) {
-            return Err("Ya hay un baúl con ese nombre.");
+            return Err(tr(
+                "Ya hay un baúl con ese nombre.",
+                "There is already a vault with that name.",
+            ));
         }
         Ok(name.to_string())
     }

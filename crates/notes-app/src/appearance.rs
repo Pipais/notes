@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Window, rgb, rgba, transparent_black};
 
+use crate::i18n::tr;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
     /// Sigue al sistema, también cuando cambia con la app abierta.
@@ -23,9 +25,9 @@ impl Appearance {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "Sistema",
-            Self::Light => "Claro",
-            Self::Dark => "Oscuro",
+            Self::System => tr("Sistema", "System"),
+            Self::Light => tr("Claro", "Light"),
+            Self::Dark => tr("Oscuro", "Dark"),
         }
     }
 
@@ -72,9 +74,9 @@ impl AppTheme {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Classic => "Clásico",
+            Self::Classic => tr("Clásico", "Classic"),
             Self::LiquidGlass => "Liquid Glass",
-            Self::Paper => "Papel",
+            Self::Paper => tr("Papel", "Paper"),
         }
     }
 

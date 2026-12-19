@@ -9,6 +9,8 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use notes_core::Vault;
 
+use crate::i18n::{self, tr};
+use crate::trf;
 use crate::vaults;
 
 use super::{NotesApp, Screen, centered_panel, today};
@@ -31,11 +33,10 @@ impl NotesApp {
         let current = self.current.clone();
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Nombre del baúl")
+                .placeholder(tr("Nombre del baúl", "Vault name"))
                 .default_value(current.clone())
         });
-        let confirm =
-            cx.new(|cx| InputState::new(window, cx).placeholder(format!("Escribe «{current}»")));
+        let confirm = cx.new(|cx| InputState::new(window, cx).placeholder(type_name(&current)));
         let subs = vec![
             cx.subscribe_in(&name, window, |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -103,16 +104,29 @@ impl NotesApp {
                 u.vault
                     .move_to(self.vaults.path(&new))
                     .map(|()| new)
-                    .map_err(|e| format!("No se pudo cambiar el nombre: {e}"))
+                    .map_err(|e| {
+                        let e = i18n::vault_error(&e);
+                        trf!(
+                            "No se pudo cambiar el nombre: {e}",
+                            "Could not change the name: {e}"
+                        )
+                    })
             });
         panel.message = Some(match result {
             Ok(new) => {
                 let _ = self.vaults.remember(&new);
                 let old = std::mem::replace(&mut self.current, new.clone());
-                panel.confirm.update(cx, |s, cx| {
-                    s.set_placeholder(format!("Escribe «{new}»"), window, cx)
-                });
-                (format!("«{old}» ahora se llama «{new}».").into(), false)
+                panel
+                    .confirm
+                    .update(cx, |s, cx| s.set_placeholder(type_name(&new), window, cx));
+                (
+                    trf!(
+                        "«{old}» ahora se llama «{new}».",
+                        "“{old}” is now called “{new}”."
+                    )
+                    .into(),
+                    false,
+                )
             }
             Err(e) => (e.into(), true),
         });
@@ -156,17 +170,26 @@ impl NotesApp {
                     .unwrap_or_else(|| vaults::DEFAULT_NAME.to_string());
                 let creating = names.is_empty();
                 self.show_lock_screen(creating, window, cx);
-                let trash_name = if cfg!(target_os = "macos") {
-                    "la Papelera del Mac"
+                if cfg!(target_os = "macos") {
+                    trf!(
+                        "«{name}» está en la Papelera del Mac, cifrado. Se puede recuperar desde \
+                         allí hasta que la vacíes.",
+                        "“{name}” is in the Mac's Trash, encrypted. It can be recovered from \
+                         there until you empty it."
+                    )
                 } else {
-                    "la Papelera"
-                };
-                format!(
-                    "«{name}» está en {trash_name}, cifrado. Se puede recuperar desde allí hasta \
-                     que la vacíes."
-                )
+                    trf!(
+                        "«{name}» está en la Papelera, cifrado. Se puede recuperar desde allí \
+                         hasta que la vacíes.",
+                        "“{name}” is in the Trash, encrypted. It can be recovered from there \
+                         until you empty it."
+                    )
+                }
             }
-            Err(e) => format!("No se pudo eliminar «{name}»: {e}."),
+            Err(e) => trf!(
+                "No se pudo eliminar «{name}»: {e}.",
+                "Could not delete “{name}”: {e}."
+            ),
         };
         if let Screen::Locked(locked) = &mut self.screen {
             locked.notice = Some(notice.into());
@@ -180,7 +203,12 @@ impl NotesApp {
     pub(super) fn export_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.flush(cx);
         let dir = Self::export_dir();
-        let suggested = format!("{} copia {}.vault", self.current, today());
+        let suggested = trf!(
+            "{} copia {}.vault",
+            "{} copy {}.vault",
+            self.current,
+            today()
+        );
         let answer = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(dest))) = answer.await else {
@@ -201,10 +229,20 @@ impl NotesApp {
         if let Some(panel) = &mut u.vault_panel {
             panel.message = Some(match result {
                 Ok(()) => (
-                    format!("Copia guardada en {}", dest.display()).into(),
+                    trf!("Copia guardada en {}", "Copy saved to {}", dest.display()).into(),
                     false,
                 ),
-                Err(e) => (format!("No se pudo guardar la copia: {e}").into(), true),
+                Err(e) => {
+                    let e = i18n::vault_error(&e);
+                    (
+                        trf!(
+                            "No se pudo guardar la copia: {e}",
+                            "Could not save the copy: {e}"
+                        )
+                        .into(),
+                        true,
+                    )
+                }
             });
         }
         cx.notify();
@@ -220,13 +258,13 @@ impl NotesApp {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Baúl «{}»", self.current)),
+                    .child(trf!("Baúl «{}»", "Vault “{}”", self.current)),
             )
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Nombre"),
+                    .child(tr("Nombre", "Name")),
             )
             .child(
                 div()
@@ -237,16 +275,18 @@ impl NotesApp {
                         Button::new("rename-vault")
                             .tab_stop(false)
                             .outline()
-                            .label("Cambiar nombre")
+                            .label(tr("Cambiar nombre", "Rename"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.rename_vault(window, cx)),
                             ),
                     ),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
+            .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
                 "El nombre del baúl se ve sin abrirlo: es el nombre de su archivo. Si no \
                  quieres que se sepa de qué trata, usa uno neutro.",
-            ));
+                "The vault name can be seen without opening it: it is its file name. If you \
+                 don't want anyone to know what it is about, use a neutral one.",
+            )));
         if let Some((message, error)) = &panel.message {
             card = card.child(
                 div()
@@ -265,19 +305,31 @@ impl NotesApp {
                     .mt_2()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Copia de seguridad"),
+                    .child(tr("Copia de seguridad", "Backup")),
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(
                 if cfg!(target_os = "macos") {
-                    "Guarda una copia cifrada del baúl donde quieras (un USB, iCloud Drive…). \
-                     Se abre con la contraseña de ahora; si la cambias después, la copia sigue \
-                     abriéndose con la anterior. Para recuperarla, en la pantalla de bloqueo: \
-                     desplegable de baúles → Abrir una copia…"
+                    tr(
+                        "Guarda una copia cifrada del baúl donde quieras (un USB, iCloud Drive…). \
+                         Se abre con la contraseña de ahora; si la cambias después, la copia \
+                         sigue abriéndose con la anterior. Para recuperarla, en la pantalla de \
+                         bloqueo: desplegable de baúles → Abrir una copia…",
+                        "Save an encrypted copy of the vault wherever you like (a USB drive, \
+                         iCloud Drive…). It opens with the current password; if you change it \
+                         later, the copy still opens with the old one. To recover it, on the \
+                         lock screen: vault menu → Open a copy…",
+                    )
                 } else {
-                    "Guarda una copia cifrada del baúl donde quieras (un USB, un disco externo, \
-                     la nube…). Se abre con la contraseña de ahora; si la cambias después, la \
-                     copia sigue abriéndose con la anterior. Para recuperarla, en la pantalla de \
-                     bloqueo: desplegable de baúles → Abrir una copia…"
+                    tr(
+                        "Guarda una copia cifrada del baúl donde quieras (un USB, un disco \
+                         externo, la nube…). Se abre con la contraseña de ahora; si la cambias \
+                         después, la copia sigue abriéndose con la anterior. Para recuperarla, \
+                         en la pantalla de bloqueo: desplegable de baúles → Abrir una copia…",
+                        "Save an encrypted copy of the vault wherever you like (a USB drive, an \
+                         external disk, the cloud…). It opens with the current password; if you \
+                         change it later, the copy still opens with the old one. To recover it, \
+                         on the lock screen: vault menu → Open a copy…",
+                    )
                 },
             ))
             .child(
@@ -286,7 +338,7 @@ impl NotesApp {
                         .tab_stop(false)
                         .outline()
                         .icon(Icon::new(IconName::HardDrive))
-                        .label("Exportar copia…")
+                        .label(tr("Exportar copia…", "Export copy…"))
                         .on_click(cx.listener(|this, _, window, cx| this.export_copy(window, cx))),
                 ),
             );
@@ -304,16 +356,26 @@ impl NotesApp {
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.danger)
-                        .child("PELIGRO"),
+                        .child(tr("PELIGRO", "DANGER")),
                 )
                 .child(div().text_sm().child(if cfg!(target_os = "macos") {
-                    "Eliminar el baúl lo manda a la Papelera del Mac junto con su copia .bak. \
-                     Sigue cifrado, y se puede recuperar desde allí hasta que la vacíes. Para \
-                     confirmarlo, escribe su nombre:"
+                    tr(
+                        "Eliminar el baúl lo manda a la Papelera del Mac junto con su copia .bak. \
+                         Sigue cifrado, y se puede recuperar desde allí hasta que la vacíes. \
+                         Para confirmarlo, escribe su nombre:",
+                        "Deleting the vault moves it to the Mac's Trash along with its .bak copy. \
+                         It stays encrypted, and it can be recovered from there until you empty \
+                         it. To confirm, type its name:",
+                    )
                 } else {
-                    "Eliminar el baúl lo manda a la Papelera junto con su copia .bak. Sigue \
-                     cifrado, y se puede recuperar desde allí hasta que la vacíes. Para \
-                     confirmarlo, escribe su nombre:"
+                    tr(
+                        "Eliminar el baúl lo manda a la Papelera junto con su copia .bak. Sigue \
+                         cifrado, y se puede recuperar desde allí hasta que la vacíes. Para \
+                         confirmarlo, escribe su nombre:",
+                        "Deleting the vault moves it to the Trash along with its .bak copy. It \
+                         stays encrypted, and it can be recovered from there until you empty it. \
+                         To confirm, type its name:",
+                    )
                 }))
                 .child(Input::new(&panel.confirm))
                 .child(
@@ -321,7 +383,7 @@ impl NotesApp {
                         Button::new("delete-vault")
                             .tab_stop(false)
                             .danger()
-                            .label("Eliminar baúl")
+                            .label(tr("Eliminar baúl", "Delete vault"))
                             .disabled(!can_delete)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.delete_vault(window, cx)),
@@ -334,7 +396,7 @@ impl NotesApp {
                 Button::new("close-vault-panel")
                     .tab_stop(false)
                     .ghost()
-                    .label("Listo")
+                    .label(tr("Listo", "Done"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_vault_panel(window, cx)),
                     ),
@@ -348,4 +410,9 @@ impl NotesApp {
             },
         ))
     }
+}
+
+/// Lo que se ve en el campo de confirmar el borrado: «Escribe «nombre»».
+fn type_name(name: &str) -> String {
+    trf!("Escribe «{name}»", "Type “{name}”")
 }

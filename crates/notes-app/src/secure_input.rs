@@ -13,6 +13,8 @@
 //! - Linux en X11 o XWayland: cualquier cliente X11 puede escuchar todas las teclas; la app
 //!   muestra un aviso recomendando Wayland.
 
+use crate::i18n::Text;
+
 /// Estado de la protección contra registradores de teclas.
 pub struct SecureInput {
     state: platform::State,
@@ -26,12 +28,12 @@ impl SecureInput {
     }
 
     /// Aviso inicial independiente del foco (p. ej. sesión X11 en Linux).
-    pub fn initial_warning(&self) -> Option<String> {
+    pub fn initial_warning(&self) -> Option<Text> {
         self.state.initial_warning()
     }
 
     /// Activa o desactiva la entrada segura al cambiar el foco. Devuelve un aviso si falla.
-    pub fn set(&mut self, on: bool) -> Option<String> {
+    pub fn set(&mut self, on: bool) -> Option<Text> {
         self.state.set(on)
     }
 }
@@ -43,33 +45,42 @@ impl Drop for SecureInput {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<&'static str> {
+fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<Text> {
     use crate::capture::LinuxDisplay;
-    match display {
+    Some(match display {
         // Comprobado atacando GNOME 48 y KDE Plasma 6.3: un programa cualquiera escuchó las
         // teclas y manejó la app (y en GNOME empezó a grabar la pantalla). Un solo aviso
         // cubre todo.
-        LinuxDisplay::Wayland => Some(
+        LinuxDisplay::Wayland => Text::new(
             "Linux (versión preliminar): cualquier programa de tu usuario puede registrar lo \
              que tecleas, contraseña incluida, manejar la app y, en GNOME, grabar la pantalla. \
              No abras el baúl con programas en marcha en los que no confíes",
+            "Linux (preview): any program running as your user can log what you type, \
+             password included, control the app and, on GNOME, record the screen. Do not open \
+             the vault while programs you don't trust are running",
         ),
-        LinuxDisplay::X11 => {
-            Some("En X11 otros programas pueden registrar lo que tecleas; usa Wayland")
-        }
-        LinuxDisplay::XWayland => Some(
+        LinuxDisplay::X11 => Text::new(
+            "En X11 otros programas pueden registrar lo que tecleas; usa Wayland",
+            "On X11 other programs can log what you type; use Wayland",
+        ),
+        LinuxDisplay::XWayland => Text::new(
             "En XWayland (X11) otros programas pueden registrar lo que tecleas; ejecuta notes en \
              Wayland nativo",
+            "On XWayland (X11) other programs can log what you type; run notes on native \
+             Wayland",
         ),
-        LinuxDisplay::Unknown => Some(
+        LinuxDisplay::Unknown => Text::new(
             "No se pudo comprobar el servidor gráfico: otros programas podrían registrar lo que \
              tecleas",
+            "Could not check the display server: other programs might log what you type",
         ),
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use crate::i18n::Text;
+
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
         fn EnableSecureEventInput() -> i32;
@@ -87,11 +98,11 @@ mod platform {
             Self { enabled: false }
         }
 
-        pub fn initial_warning(&self) -> Option<String> {
+        pub fn initial_warning(&self) -> Option<Text> {
             None
         }
 
-        pub fn set(&mut self, on: bool) -> Option<String> {
+        pub fn set(&mut self, on: bool) -> Option<Text> {
             if on == self.enabled {
                 return None;
             }
@@ -108,9 +119,11 @@ mod platform {
                 self.enabled = on;
                 None
             } else {
-                Some(format!(
+                Some(crate::text!(
                     "No se pudo cambiar la entrada segura (error {status}): otros programas \
-                     podrían registrar lo que tecleas"
+                     podrían registrar lo que tecleas",
+                    "Could not change secure input (error {status}): other programs might log \
+                     what you type"
                 ))
             }
         }
@@ -119,6 +132,8 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use crate::i18n::Text;
+
     use crate::capture::{LinuxDisplay, linux_display};
 
     pub struct State {
@@ -132,11 +147,11 @@ mod platform {
             }
         }
 
-        pub fn initial_warning(&self) -> Option<String> {
-            super::linux_warning(self.display).map(str::to_string)
+        pub fn initial_warning(&self) -> Option<Text> {
+            super::linux_warning(self.display)
         }
 
-        pub fn set(&mut self, _on: bool) -> Option<String> {
+        pub fn set(&mut self, _on: bool) -> Option<Text> {
             None
         }
     }
@@ -144,6 +159,8 @@ mod platform {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
+    use crate::i18n::Text;
+
     pub struct State {
         enabled: bool,
     }
@@ -153,18 +170,19 @@ mod platform {
             Self { enabled: false }
         }
 
-        pub fn initial_warning(&self) -> Option<String> {
+        pub fn initial_warning(&self) -> Option<Text> {
             None
         }
 
-        pub fn set(&mut self, on: bool) -> Option<String> {
+        pub fn set(&mut self, on: bool) -> Option<Text> {
             if on == self.enabled {
                 return None;
             }
             if on {
-                Some(
-                    "La protección contra registradores de teclas no existe en este sistema".into(),
-                )
+                Some(Text::new(
+                    "La protección contra registradores de teclas no existe en este sistema",
+                    "Protection against keyloggers does not exist on this system",
+                ))
             } else {
                 self.enabled = false;
                 None
@@ -184,16 +202,19 @@ mod tests {
         assert!(
             linux_warning(LinuxDisplay::Wayland)
                 .unwrap()
+                .get()
                 .contains("contraseña incluida")
         );
         assert!(
             linux_warning(LinuxDisplay::X11)
                 .unwrap()
+                .get()
                 .contains("Wayland")
         );
         assert!(
             linux_warning(LinuxDisplay::XWayland)
                 .unwrap()
+                .get()
                 .contains("XWayland")
         );
         assert!(linux_warning(LinuxDisplay::Unknown).is_some());

@@ -7,8 +7,10 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::tr;
 use crate::shortcuts::{Command, Shortcut, Shortcuts};
 use crate::system_lock::Clock;
+use crate::trf;
 
 use super::{NotesApp, Screen, centered_panel};
 
@@ -56,18 +58,21 @@ impl NotesApp {
                     panel.message = save_shortcuts(&self.shortcuts, self.vaults.dir()).or(taken
                         .filter(|c| c.available())
                         .map(|c| {
-                            format!(
+                            trf!(
                                 "Se lo ha quitado a «{}», que se queda sin atajo.",
+                                "It was taken from “{}”, which is left without a shortcut.",
                                 c.label()
                             )
                             .into()
                         }));
                 } else {
                     panel.message = Some(
-                        format!(
+                        trf!(
                             "Un atajo tiene que llevar {} además de otra tecla: si no, esa tecla \
                              dejaría de escribirse.",
-                            crate::shortcuts::MODIFIER_NAMES
+                            "A shortcut needs {} plus another key: otherwise that key could no \
+                             longer be typed.",
+                            crate::shortcuts::modifier_names()
                         )
                         .into(),
                     );
@@ -213,7 +218,13 @@ impl NotesApp {
             && let Some(panel) = &mut u.shortcuts_panel
         {
             panel.recording = None;
-            panel.message = error.or(Some("Atajos de fábrica restaurados.".into()));
+            panel.message = error.or(Some(
+                tr(
+                    "Atajos de fábrica restaurados.",
+                    "Default shortcuts restored.",
+                )
+                .into(),
+            ));
         }
         cx.notify();
     }
@@ -230,11 +241,12 @@ impl NotesApp {
                 .map(|command| {
                     let recording = panel.recording == Some(command);
                     let label = if recording {
-                        "Pulsa la combinación…".to_string()
+                        tr("Pulsa la combinación…", "Press the combination…").to_string()
                     } else {
-                        self.shortcuts
-                            .get(command)
-                            .map_or("Sin atajo".to_string(), Shortcut::display)
+                        self.shortcuts.get(command).map_or(
+                            tr("Sin atajo", "No shortcut").to_string(),
+                            Shortcut::display,
+                        )
                     };
                     div()
                         .h_flex()
@@ -262,16 +274,18 @@ impl NotesApp {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Atajos de teclado"),
+                    .child(tr("Atajos de teclado", "Keyboard shortcuts")),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
+                    .child(trf!(
                         "Funcionan también mientras escribes. Pulsa uno para cambiarlo; cada atajo \
-                     tiene que llevar {}.",
-                        crate::shortcuts::MODIFIER_NAMES
+                         tiene que llevar {}.",
+                        "They also work while you type. Click one to change it; each shortcut \
+                         needs {}.",
+                        crate::shortcuts::modifier_names()
                     )),
             )
             .child(div().v_flex().gap_2().children(rows));
@@ -280,9 +294,10 @@ impl NotesApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
+                    .child(trf!(
                         "Esc para cancelar · {} para dejarla sin atajo",
-                        crate::shortcuts::CLEAR_KEY_NAME
+                        "Esc to cancel · {} to leave it without a shortcut",
+                        crate::shortcuts::clear_key_name()
                     )),
             );
         }
@@ -303,14 +318,14 @@ impl NotesApp {
                     Button::new("reset-shortcuts")
                         .tab_stop(false)
                         .ghost()
-                        .label("Restaurar los de fábrica")
+                        .label(tr("Restaurar los de fábrica", "Restore defaults"))
                         .on_click(cx.listener(|this, _, _, cx| this.reset_shortcuts(cx))),
                 )
                 .child(
                     Button::new("close-shortcuts")
                         .tab_stop(false)
                         .primary()
-                        .label("Listo")
+                        .label(tr("Listo", "Done"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_shortcuts_panel(window, cx)
                         })),
@@ -322,8 +337,11 @@ impl NotesApp {
 
 /// Guarda los atajos; si no se puede, devuelve el aviso.
 fn save_shortcuts(shortcuts: &Shortcuts, vault_dir: &FsPath) -> Option<SharedString> {
-    shortcuts
-        .save(&Shortcuts::path(vault_dir))
-        .err()
-        .map(|e| format!("No se pudieron guardar los atajos: {e}").into())
+    shortcuts.save(&Shortcuts::path(vault_dir)).err().map(|e| {
+        trf!(
+            "No se pudieron guardar los atajos: {e}",
+            "Could not save the shortcuts: {e}"
+        )
+        .into()
+    })
 }

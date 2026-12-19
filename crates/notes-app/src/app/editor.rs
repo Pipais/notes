@@ -14,8 +14,10 @@ use notes_core::{
     AttachmentId, DeletedNotes, Error as VaultError, FolderId, NoteId, SortOrder, Vault,
 };
 
+use crate::i18n::{self, tr};
 use crate::markdown_editor::{MarkdownEditor, MarkdownEditorEvent};
 use crate::system_lock::Clock;
+use crate::trf;
 
 use super::attachments::load_images;
 use super::sidebar::{first_note, folder_tree, indented, sort_label};
@@ -116,7 +118,9 @@ impl NotesApp {
             input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar en la nota"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("Buscar en la nota", "Find in note"))
+        });
         let subs =
             vec![
                 cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
@@ -202,7 +206,7 @@ impl NotesApp {
             return;
         };
         editor.dirty = true;
-        u.status = "Sin guardar…".into();
+        u.status = tr("Sin guardar…", "Not saved yet…").into();
         if u.search.is_some() {
             self.run_search(cx);
         }
@@ -238,8 +242,11 @@ impl NotesApp {
             .update(editor.id, title, body)
             .and_then(|()| u.vault.save());
         u.status = match result {
-            Ok(()) => "Guardado y cifrado".into(),
-            Err(e) => format!("Error al guardar: {e}").into(),
+            Ok(()) => tr("Guardado y cifrado", "Saved and encrypted").into(),
+            Err(e) => {
+                let e = i18n::vault_error(&e);
+                trf!("Error al guardar: {e}", "Error saving: {e}").into()
+            }
         };
         cx.notify();
     }
@@ -277,7 +284,12 @@ impl NotesApp {
                 }
             }
             Err(e) => {
-                u.status = format!("Error al crear la nota: {e}").into();
+                let e = i18n::vault_error(&e);
+                u.status = trf!(
+                    "Error al crear la nota: {e}",
+                    "Error creating the note: {e}"
+                )
+                .into();
                 cx.notify();
             }
         }
@@ -307,7 +319,7 @@ impl NotesApp {
         let ok = result.is_ok();
         u.status = match result {
             Ok(()) => done.into(),
-            Err(e) => format!("Error: {e}").into(),
+            Err(e) => format!("Error: {}", i18n::vault_error(&e)).into(),
         };
         cx.notify();
         ok
@@ -323,7 +335,10 @@ impl NotesApp {
             } else {
                 "Ctrl"
             };
-            SharedString::from(format!("{mod_key}+clic para abrir {url}"))
+            SharedString::from(trf!(
+                "{mod_key}+clic para abrir {url}",
+                "{mod_key}+click to open {url}"
+            ))
         });
         if u.hovered_link != next {
             u.hovered_link = next;
@@ -365,7 +380,7 @@ impl NotesApp {
         let Some(id) = self.open_id() else {
             return;
         };
-        let done = "Nota movida a la papelera";
+        let done = tr("Nota movida a la papelera", "Note moved to the trash");
         if self.change_vault(done, |v| v.trash(id), cx) {
             self.open_first(window, cx);
             let action = UndoAction::Trashed {
@@ -380,7 +395,11 @@ impl NotesApp {
         let Some(id) = self.open_id() else {
             return;
         };
-        if self.change_vault("Nota restaurada", |v| v.restore(id), cx) {
+        if self.change_vault(
+            tr("Nota restaurada", "Note restored"),
+            |v| v.restore(id),
+            cx,
+        ) {
             // Volver a abrirla la hace editable.
             self.open_note(id, window, cx);
         }
@@ -392,7 +411,7 @@ impl NotesApp {
             return;
         };
         let mut deleted = None;
-        let done = "Nota borrada del todo";
+        let done = tr("Nota borrada del todo", "Note deleted forever");
         let ok = self.change_vault(
             done,
             |v| {
@@ -410,7 +429,7 @@ impl NotesApp {
             _ => return,
         };
         let mut deleted = None;
-        let done = "Papelera vaciada";
+        let done = tr("Papelera vaciada", "Trash emptied");
         let ok = self.change_vault(
             done,
             |v| {
@@ -462,16 +481,17 @@ impl NotesApp {
         };
         let pinned = u.vault.get(id).is_some_and(|n| n.pinned());
         let done = if pinned {
-            "Nota sin fijar"
+            tr("Nota sin fijar", "Note unpinned")
         } else {
-            "Nota fijada arriba"
+            tr("Nota fijada arriba", "Note pinned to the top")
         };
         self.change_vault(done, |v| v.set_pinned(id, !pinned), cx);
     }
 
     /// Cambia el orden de la lista; se guarda en el baúl.
     pub(super) fn set_sort_order(&mut self, sort: SortOrder, cx: &mut Context<Self>) {
-        let done = format!("Notas ordenadas por {}", sort_label(sort).to_lowercase());
+        let by = sort_label(sort).to_lowercase();
+        let done = trf!("Notas ordenadas por {by}", "Notes sorted by {by}");
         self.change_vault(
             done,
             |v| {
@@ -487,8 +507,8 @@ impl NotesApp {
             return;
         };
         let done = match folder {
-            Some(_) => "Nota movida de carpeta",
-            None => "Nota sacada de la carpeta",
+            Some(_) => tr("Nota movida de carpeta", "Note moved to another folder"),
+            None => tr("Nota sacada de la carpeta", "Note taken out of the folder"),
         };
         if self.change_vault(done, |v| v.move_note(id, folder), cx)
             && let Some(f) = folder
@@ -512,9 +532,9 @@ impl NotesApp {
         let label = if query_empty {
             String::new()
         } else if total > 0 {
-            format!("{current} de {total}")
+            trf!("{current} de {total}", "{current} of {total}")
         } else {
-            "Sin resultados".to_string()
+            tr("Sin resultados", "No results").to_string()
         };
         div()
             .h_flex()
@@ -540,18 +560,30 @@ impl NotesApp {
                     .child(label),
             )
             .child(
-                icon_button("search-prev", IconName::ChevronUp, "Anterior")
-                    .disabled(total == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_search(false, cx))),
+                icon_button(
+                    "search-prev",
+                    IconName::ChevronUp,
+                    tr("Anterior", "Previous"),
+                )
+                .disabled(total == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.step_search(false, cx))),
             )
             .child(
-                icon_button("search-next", IconName::ChevronDown, "Siguiente")
-                    .disabled(total == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.step_search(true, cx))),
+                icon_button(
+                    "search-next",
+                    IconName::ChevronDown,
+                    tr("Siguiente", "Next"),
+                )
+                .disabled(total == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.step_search(true, cx))),
             )
             .child(
-                icon_button("search-close", IconName::Close, "Cerrar búsqueda")
-                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+                icon_button(
+                    "search-close",
+                    IconName::Close,
+                    tr("Cerrar búsqueda", "Close search"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
             )
             .into_any_element()
     }
@@ -571,104 +603,108 @@ impl NotesApp {
             .collect();
         let trash_icon = move || Icon::new(IconName::Trash).text_color(theme.danger);
 
-        icon_button("note-menu", IconName::Ellipsis, "Opciones de la nota")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                let on = |f: fn(&mut NotesApp, &mut Window, &mut Context<NotesApp>)| {
-                    let this = this.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        this.update(cx, |this, cx| f(this, window, cx)).ok();
-                    }
-                };
-                if trashed {
-                    return menu
-                        .item(
-                            PopupMenuItem::new("Ver Markdown sin formato")
-                                .icon(Icon::new(IconName::FileCode))
-                                .checked(raw_mode)
-                                .on_click(on(Self::toggle_raw_mode)),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("Restaurar")
-                                .icon(Icon::new(IconName::Undo2))
-                                .on_click(on(Self::restore_current)),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("Borrar del todo")
-                                .icon(trash_icon())
-                                .danger()
-                                .on_click(on(Self::delete_current_forever)),
-                        );
+        icon_button(
+            "note-menu",
+            IconName::Ellipsis,
+            tr("Opciones de la nota", "Note options"),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+            let on = |f: fn(&mut NotesApp, &mut Window, &mut Context<NotesApp>)| {
+                let this = this.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| f(this, window, cx)).ok();
                 }
-                let mut menu = menu
-                    .item(if pinned {
-                        PopupMenuItem::new("Dejar de fijar")
-                            .icon(Icon::new(IconName::PinOff))
-                            .on_click(on(Self::toggle_pin_current))
-                    } else {
-                        PopupMenuItem::new("Fijar arriba")
-                            .icon(Icon::new(IconName::Pin))
-                            .on_click(on(Self::toggle_pin_current))
-                    })
+            };
+            if trashed {
+                return menu
                     .item(
-                        PopupMenuItem::new("Ver Markdown sin formato")
+                        PopupMenuItem::new(tr("Ver Markdown sin formato", "Show raw Markdown"))
                             .icon(Icon::new(IconName::FileCode))
                             .checked(raw_mode)
                             .on_click(on(Self::toggle_raw_mode)),
                     )
+                    .separator()
                     .item(
-                        PopupMenuItem::new("Adjuntar archivo…")
-                            .icon(Icon::new(IconName::Paperclip))
-                            .on_click(on(Self::attach_files_dialog)),
+                        PopupMenuItem::new(tr("Restaurar", "Restore"))
+                            .icon(Icon::new(IconName::Undo2))
+                            .on_click(on(Self::restore_current)),
                     )
+                    .separator()
                     .item(
-                        PopupMenuItem::new("Compartir…")
-                            .icon(Icon::new(IconName::Share2))
-                            .on_click(on(Self::open_share_panel)),
+                        PopupMenuItem::new(tr("Borrar del todo", "Delete forever"))
+                            .icon(trash_icon())
+                            .danger()
+                            .on_click(on(Self::delete_current_forever)),
                     );
-                if !folders.is_empty() {
-                    let folders = folders.clone();
-                    let this = this.clone();
-                    menu = menu.submenu_with_icon(
-                        Some(Icon::new(IconName::Folder)),
-                        "Mover a",
-                        window,
-                        cx,
-                        move |sub, _, _| {
-                            let move_to = |folder: Option<FolderId>| {
-                                let this = this.clone();
-                                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                                    this.update(cx, |this, cx| this.move_current(folder, cx))
-                                        .ok();
-                                }
-                            };
-                            let mut sub = sub
-                                .item(
-                                    PopupMenuItem::new("Sin carpeta")
-                                        .checked(current.is_none())
-                                        .on_click(move_to(None)),
-                                )
-                                .separator();
-                            for (id, name) in &folders {
-                                sub = sub.item(
-                                    PopupMenuItem::new(name.clone())
-                                        .checked(current == Some(*id))
-                                        .on_click(move_to(Some(*id))),
-                                );
-                            }
-                            sub
-                        },
-                    );
-                }
-                menu.separator().item(
-                    PopupMenuItem::new("Eliminar nota")
-                        .icon(trash_icon())
-                        .danger()
-                        .on_click(on(Self::trash_current)),
+            }
+            let mut menu = menu
+                .item(if pinned {
+                    PopupMenuItem::new(tr("Dejar de fijar", "Unpin"))
+                        .icon(Icon::new(IconName::PinOff))
+                        .on_click(on(Self::toggle_pin_current))
+                } else {
+                    PopupMenuItem::new(tr("Fijar arriba", "Pin to the top"))
+                        .icon(Icon::new(IconName::Pin))
+                        .on_click(on(Self::toggle_pin_current))
+                })
+                .item(
+                    PopupMenuItem::new(tr("Ver Markdown sin formato", "Show raw Markdown"))
+                        .icon(Icon::new(IconName::FileCode))
+                        .checked(raw_mode)
+                        .on_click(on(Self::toggle_raw_mode)),
                 )
-            })
-            .into_any_element()
+                .item(
+                    PopupMenuItem::new(tr("Adjuntar archivo…", "Attach file…"))
+                        .icon(Icon::new(IconName::Paperclip))
+                        .on_click(on(Self::attach_files_dialog)),
+                )
+                .item(
+                    PopupMenuItem::new(tr("Compartir…", "Share…"))
+                        .icon(Icon::new(IconName::Share2))
+                        .on_click(on(Self::open_share_panel)),
+                );
+            if !folders.is_empty() {
+                let folders = folders.clone();
+                let this = this.clone();
+                menu = menu.submenu_with_icon(
+                    Some(Icon::new(IconName::Folder)),
+                    tr("Mover a", "Move to"),
+                    window,
+                    cx,
+                    move |sub, _, _| {
+                        let move_to = |folder: Option<FolderId>| {
+                            let this = this.clone();
+                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                this.update(cx, |this, cx| this.move_current(folder, cx))
+                                    .ok();
+                            }
+                        };
+                        let mut sub = sub
+                            .item(
+                                PopupMenuItem::new(tr("Sin carpeta", "No folder"))
+                                    .checked(current.is_none())
+                                    .on_click(move_to(None)),
+                            )
+                            .separator();
+                        for (id, name) in &folders {
+                            sub = sub.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(current == Some(*id))
+                                    .on_click(move_to(Some(*id))),
+                            );
+                        }
+                        sub
+                    },
+                );
+            }
+            menu.separator().item(
+                PopupMenuItem::new(tr("Eliminar nota", "Delete note"))
+                    .icon(trash_icon())
+                    .danger()
+                    .on_click(on(Self::trash_current)),
+            )
+        })
+        .into_any_element()
     }
 
     /// Barra minimalista plegable con botones de formato Markdown (oculta por defecto).
@@ -729,17 +765,32 @@ impl NotesApp {
                     .bg(theme.muted)
                     .border_1()
                     .border_color(theme.border)
-                    .child(heading_btn("fmt-h1", IconName::Heading1, "Encabezado 1", 1))
-                    .child(heading_btn("fmt-h2", IconName::Heading2, "Encabezado 2", 2))
-                    .child(heading_btn("fmt-h3", IconName::Heading3, "Encabezado 3", 3))
+                    .child(heading_btn(
+                        "fmt-h1",
+                        IconName::Heading1,
+                        tr("Encabezado 1", "Heading 1"),
+                        1,
+                    ))
+                    .child(heading_btn(
+                        "fmt-h2",
+                        IconName::Heading2,
+                        tr("Encabezado 2", "Heading 2"),
+                        2,
+                    ))
+                    .child(heading_btn(
+                        "fmt-h3",
+                        IconName::Heading3,
+                        tr("Encabezado 3", "Heading 3"),
+                        3,
+                    ))
                     .child(sep())
                     .child(btn(
                         "fmt-bold",
                         IconName::Bold,
                         if mac {
-                            "Negrita (⌘B)"
+                            tr("Negrita (⌘B)", "Bold (⌘B)")
                         } else {
-                            "Negrita (Ctrl+Mayús+B)"
+                            tr("Negrita (Ctrl+Mayús+B)", "Bold (Ctrl+Shift+B)")
                         },
                         MarkdownEditor::toggle_bold,
                     ))
@@ -747,9 +798,9 @@ impl NotesApp {
                         "fmt-italic",
                         IconName::Italic,
                         if mac {
-                            "Cursiva (⌘I)"
+                            tr("Cursiva (⌘I)", "Italic (⌘I)")
                         } else {
-                            "Cursiva (Ctrl+I)"
+                            tr("Cursiva (Ctrl+I)", "Italic (Ctrl+I)")
                         },
                         MarkdownEditor::toggle_italic,
                     ))
@@ -757,9 +808,9 @@ impl NotesApp {
                         "fmt-strike",
                         IconName::Strikethrough,
                         if mac {
-                            "Tachado (⇧⌘X)"
+                            tr("Tachado (⇧⌘X)", "Strikethrough (⇧⌘X)")
                         } else {
-                            "Tachado (Ctrl+Mayús+X)"
+                            tr("Tachado (Ctrl+Mayús+X)", "Strikethrough (Ctrl+Shift+X)")
                         },
                         MarkdownEditor::toggle_strike,
                     ))
@@ -767,9 +818,9 @@ impl NotesApp {
                         "fmt-code",
                         IconName::Code,
                         if mac {
-                            "Código en línea (⌘E)"
+                            tr("Código en línea (⌘E)", "Inline code (⌘E)")
                         } else {
-                            "Código en línea (Ctrl+E)"
+                            tr("Código en línea (Ctrl+E)", "Inline code (Ctrl+E)")
                         },
                         MarkdownEditor::toggle_inline_code,
                     ))
@@ -777,40 +828,40 @@ impl NotesApp {
                     .child(btn(
                         "fmt-bullet",
                         IconName::List,
-                        "Lista con viñetas",
+                        tr("Lista con viñetas", "Bulleted list"),
                         MarkdownEditor::toggle_bullet_list,
                     ))
                     .child(btn(
                         "fmt-ordered",
                         IconName::ListOrdered,
-                        "Lista numerada",
+                        tr("Lista numerada", "Numbered list"),
                         MarkdownEditor::toggle_ordered_list,
                     ))
                     .child(btn(
                         "fmt-task",
                         IconName::ListChecks,
-                        "Lista de tareas",
+                        tr("Lista de tareas", "Task list"),
                         MarkdownEditor::toggle_task_list,
                     ))
                     .child(btn(
                         "fmt-quote",
                         IconName::Quote,
-                        "Cita",
+                        tr("Cita", "Quote"),
                         MarkdownEditor::toggle_quote,
                     ))
                     .child(btn(
                         "fmt-codeblock",
                         IconName::SquareCode,
-                        "Bloque de código",
+                        tr("Bloque de código", "Code block"),
                         MarkdownEditor::insert_code_block,
                     ))
                     .child(btn(
                         "fmt-link",
                         IconName::Link,
                         if mac {
-                            "Enlace (⌘K)"
+                            tr("Enlace (⌘K)", "Link (⌘K)")
                         } else {
-                            "Enlace (Ctrl+K)"
+                            tr("Enlace (Ctrl+K)", "Link (Ctrl+K)")
                         },
                         MarkdownEditor::insert_link,
                     )),
@@ -849,7 +900,7 @@ impl NotesApp {
                                         .small()
                                         .outline()
                                         .icon(Icon::new(IconName::Undo2))
-                                        .label("Restaurar")
+                                        .label(tr("Restaurar", "Restore"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.restore_current(window, cx)
                                         })),
@@ -884,11 +935,11 @@ impl NotesApp {
                 .justify_center()
                 .gap_2()
                 .text_color(theme.muted_foreground)
-                .child("No hay ninguna nota abierta")
+                .child(tr("No hay ninguna nota abierta", "No note is open"))
                 .child(
                     Button::new("new-empty")
                         .primary()
-                        .label("Crear una nota")
+                        .label(tr("Crear una nota", "Create a note"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.new_note(this.current_folder(), window, cx)
                         })),
@@ -912,8 +963,19 @@ fn trash_notice(deleted: Option<u64>) -> String {
         })
         .unwrap_or(0);
     match left {
-        0 => "En la papelera: se borrará del todo la próxima vez que abras el baúl".into(),
-        1 => "En la papelera: se borrará del todo mañana".into(),
-        n => format!("En la papelera: se borrará del todo dentro de {n} días"),
+        0 => tr(
+            "En la papelera: se borrará del todo la próxima vez que abras el baúl",
+            "In the trash: it will be deleted forever the next time you open the vault",
+        )
+        .into(),
+        1 => tr(
+            "En la papelera: se borrará del todo mañana",
+            "In the trash: it will be deleted forever tomorrow",
+        )
+        .into(),
+        n => trf!(
+            "En la papelera: se borrará del todo dentro de {n} días",
+            "In the trash: it will be deleted forever in {n} days"
+        ),
     }
 }

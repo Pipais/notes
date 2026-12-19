@@ -9,7 +9,9 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use notes_core::{Error as VaultError, NoteId, Zeroizing};
 
+use crate::i18n::{self, tr};
 use crate::password_strength::{self, Strength};
+use crate::trf;
 
 use super::{MIN_PASSWORD_CHARS, NotesApp, Screen, centered_panel, password_input, strength_meter};
 
@@ -35,8 +37,19 @@ impl NotesApp {
         let Some(note) = self.open_id() else {
             return;
         };
-        let password = password_input("Contraseña para quien lo reciba", window, cx);
-        let confirm = password_input("Repite la contraseña", window, cx);
+        let password = password_input(
+            tr(
+                "Contraseña para quien lo reciba",
+                "Password for whoever receives it",
+            ),
+            window,
+            cx,
+        );
+        let confirm = password_input(
+            tr("Repite la contraseña", "Repeat the password"),
+            window,
+            cx,
+        );
         let subs = vec![
             cx.subscribe_in(
                 &password,
@@ -113,9 +126,18 @@ impl NotesApp {
         let password = Zeroizing::new(panel.password.read(cx).value().to_string());
         let confirm = Zeroizing::new(panel.confirm.read(cx).value().to_string());
         let problem = if password.chars().count() < MIN_PASSWORD_CHARS {
-            Some(format!("Usa al menos {MIN_PASSWORD_CHARS} caracteres."))
+            Some(trf!(
+                "Usa al menos {MIN_PASSWORD_CHARS} caracteres.",
+                "Use at least {MIN_PASSWORD_CHARS} characters."
+            ))
         } else if password != confirm {
-            Some("Las contraseñas no coinciden.".to_string())
+            Some(
+                tr(
+                    "Las contraseñas no coinciden.",
+                    "The passwords do not match.",
+                )
+                .to_string(),
+            )
         } else {
             None
         };
@@ -131,7 +153,11 @@ impl NotesApp {
         let shared = match u.vault.prepare_share(panel.note) {
             Ok(shared) => shared,
             Err(e) => {
-                panel.message = Some((format!("No se pudo preparar: {e}").into(), true));
+                let e = i18n::vault_error(&e);
+                panel.message = Some((
+                    trf!("No se pudo preparar: {e}", "Could not prepare it: {e}").into(),
+                    true,
+                ));
                 cx.notify();
                 return;
             }
@@ -195,18 +221,27 @@ impl NotesApp {
                     input.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 panel.strength = None;
+                let dest = dest.display();
                 (
-                    format!(
-                        "Guardado en {}. Mándalo como quieras y da la contraseña por otro \
+                    trf!(
+                        "Guardado en {dest}. Mándalo como quieras y da la contraseña por otro \
                          camino (en persona, por teléfono…). Se abre en notes con «Abrir una \
                          copia…».",
-                        dest.display()
+                        "Saved to {dest}. Send it however you like and give the password some \
+                         other way (in person, by phone…). It opens in notes with “Open a \
+                         copy…”."
                     )
                     .into(),
                     false,
                 )
             }
-            Err(e) => (format!("No se pudo guardar: {e}").into(), true),
+            Err(e) => {
+                let e = i18n::vault_error(&e);
+                (
+                    trf!("No se pudo guardar: {e}", "Could not save: {e}").into(),
+                    true,
+                )
+            }
         });
         cx.notify();
     }
@@ -248,15 +283,21 @@ impl NotesApp {
         };
         let text = crate::share::markdown(note.title(), note.body());
         panel.message = Some(match crate::share::write_markdown(dest, &text) {
-            Ok(()) => (
-                format!(
-                    "Exportada sin cifrar a {}. Bórrala cuando ya no la necesites.",
-                    dest.display()
+            Ok(()) => {
+                let dest = dest.display();
+                (
+                    trf!(
+                        "Exportada sin cifrar a {dest}. Bórrala cuando ya no la necesites.",
+                        "Exported unencrypted to {dest}. Delete it when you no longer need it."
+                    )
+                    .into(),
+                    false,
                 )
-                .into(),
-                false,
+            }
+            Err(e) => (
+                trf!("No se pudo exportar: {e}", "Could not export: {e}").into(),
+                true,
             ),
-            Err(e) => (format!("No se pudo exportar: {e}").into(), true),
         });
         cx.notify();
     }
@@ -268,23 +309,24 @@ impl NotesApp {
                 .get(panel.note)
                 .map(|n| n.title().trim().to_string())
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "Sin título".into()),
+                .unwrap_or_else(|| tr("Sin título", "Untitled").into()),
             Screen::Locked(_) | Screen::Closing => String::new(),
         };
         let mut encrypted = div()
             .v_flex()
             .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Como baúl cifrado (recomendado)"),
-            )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr(
+                "Como baúl cifrado (recomendado)",
+                "As an encrypted vault (recommended)",
+            )))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
                 "Se guarda un archivo .vault con solo esta nota, cifrado con una contraseña \
                  nueva que eliges ahora (no la de tu baúl). Quien lo reciba lo abre en notes \
                  con «Abrir una copia…». Dale la contraseña por otro camino que el archivo.",
-            ))
+                "A .vault file with just this note is saved, encrypted with a new password you \
+                 choose now (not your vault's). Whoever receives it opens it in notes with \
+                 “Open a copy…”. Give them the password some other way than the file.",
+            )))
             .child(Input::new(&panel.password))
             .children(strength_meter(panel.strength.as_ref(), &theme))
             .child(Input::new(&panel.confirm))
@@ -294,7 +336,7 @@ impl NotesApp {
                         .tab_stop(false)
                         .primary()
                         .icon(Icon::new(IconName::Lock))
-                        .label("Guardar baúl cifrado…")
+                        .label(tr("Guardar baúl cifrado…", "Save encrypted vault…"))
                         .loading(panel.busy)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.share_encrypted(window, cx)),
@@ -324,23 +366,33 @@ impl NotesApp {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Como Markdown, sin cifrar"),
+                    .child(tr("Como Markdown, sin cifrar", "As Markdown, unencrypted")),
             )
             .child(div().text_sm().child(if cfg!(target_os = "macos") {
-                "El archivo queda en claro: cualquier programa de tu Mac podrá leerlo, y si lo \
-                 mandas por correo o mensajería, también los servicios por los que pase. Úsalo \
-                 solo para lo que no te importe que se lea."
+                tr(
+                    "El archivo queda en claro: cualquier programa de tu Mac podrá leerlo, y si \
+                     lo mandas por correo o mensajería, también los servicios por los que pase. \
+                     Úsalo solo para lo que no te importe que se lea.",
+                    "The file is left in plain text: any program on your Mac will be able to \
+                     read it, and if you send it by email or messaging, so will the services it \
+                     goes through. Use it only for what you don't mind being read.",
+                )
             } else {
-                "El archivo queda en claro: cualquier programa de tu equipo podrá leerlo, y si lo \
-                 mandas por correo o mensajería, también los servicios por los que pase. Úsalo \
-                 solo para lo que no te importe que se lea."
+                tr(
+                    "El archivo queda en claro: cualquier programa de tu equipo podrá leerlo, y \
+                     si lo mandas por correo o mensajería, también los servicios por los que \
+                     pase. Úsalo solo para lo que no te importe que se lea.",
+                    "The file is left in plain text: any program on your computer will be able \
+                     to read it, and if you send it by email or messaging, so will the services \
+                     it goes through. Use it only for what you don't mind being read.",
+                )
             }))
             .child(
                 div().h_flex().justify_end().child(
                     Button::new("share-markdown")
                         .tab_stop(false)
                         .outline()
-                        .label("Exportar como Markdown…")
+                        .label(tr("Exportar como Markdown…", "Export as Markdown…"))
                         .disabled(panel.busy)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.share_markdown(window, cx)),
@@ -355,7 +407,7 @@ impl NotesApp {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Compartir «{title}»")),
+                    .child(trf!("Compartir «{title}»", "Share “{title}”")),
             )
             .child(encrypted)
             .child(markdown)
@@ -364,7 +416,7 @@ impl NotesApp {
                     Button::new("close-share")
                         .tab_stop(false)
                         .ghost()
-                        .label("Listo")
+                        .label(tr("Listo", "Done"))
                         .disabled(panel.busy)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.close_share_panel(window, cx)),

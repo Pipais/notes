@@ -37,12 +37,14 @@ use crate::clipboard::{self, Copied};
 use crate::glass::{GlassMode, WindowGlass};
 use crate::global_hotkey::GlobalHotkey;
 use crate::hardening::Hardening;
+use crate::i18n::{self, Language, Text, tr};
 use crate::password_strength::{Level, Strength};
 use crate::secure_input::SecureInput;
 use crate::shortcuts::{Command, Shortcuts};
 use crate::spellcheck::{self, IgnoredWords, SpellLang};
 use crate::synthetic_input;
 use crate::system_lock::{self, Clock};
+use crate::trf;
 use crate::updates::{self, CheckOutcome, UpdatePrefs, Version};
 use crate::vaults::VaultDir;
 
@@ -81,7 +83,7 @@ pub struct NotesApp {
     /// Última tecla o clic; con un reloj que cuenta el tiempo dormido (ver system_lock.rs).
     last_activity: Clock,
     /// Avisos de seguridad (protecciones que no se pudieron aplicar).
-    warnings: Vec<SharedString>,
+    warnings: Vec<Text>,
     /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
     sidebar_collapsed: bool,
     /// Ancho de la barra lateral, y el último guardado en su archivo (ver sidebar.rs).
@@ -221,18 +223,21 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut warnings: Vec<SharedString> =
-            hardening.warnings.into_iter().map(Into::into).collect();
+        let mut warnings = hardening.warnings;
         // Con el baúl abierto, ignorar teclas y clics sintéticos (ver synthetic_input.rs).
         if let Some(warning) = synthetic_input::install(window) {
-            warnings.push(warning.into());
+            warnings.push(warning);
         }
         if let Err(e) = crate::capture::exclude_from_capture(window) {
-            warnings.push(format!("La ventana puede aparecer en capturas: {e}").into());
+            warnings.push(Text::after(
+                "La ventana puede aparecer en capturas: ",
+                "The window may appear in screen captures: ",
+                &e,
+            ));
         }
         let secure_input = SecureInput::new(window);
         if let Some(warning) = secure_input.initial_warning() {
-            warnings.push(warning.into());
+            warnings.push(warning);
         }
 
         // Al cerrar la ventana o salir de la app (⌘Q, menú, Dock o cierre de sesión),
@@ -326,9 +331,11 @@ impl NotesApp {
                     if ignored > 0
                         && let Screen::Unlocked(u) = &mut this.screen
                     {
-                        u.status = format!(
+                        u.status = trf!(
                             "Se han ignorado {ignored} pulsaciones o clics que no venían de tu \
-                             teclado o tu ratón"
+                             teclado o tu ratón",
+                            "Ignored {ignored} key presses or clicks that did not come from your \
+                             keyboard or mouse"
                         )
                         .into();
                         cx.notify();
@@ -489,7 +496,11 @@ impl NotesApp {
         if let Err(e) = appearance.save(&settings_path(self.vaults.dir()))
             && let Screen::Unlocked(u) = &mut self.screen
         {
-            u.status = format!("No se pudo guardar la apariencia: {e}").into();
+            u.status = trf!(
+                "No se pudo guardar la apariencia: {e}",
+                "Could not save the appearance: {e}"
+            )
+            .into();
         }
         cx.notify();
     }
@@ -501,8 +512,64 @@ impl NotesApp {
         if let Err(e) = app_theme.save(&theme_path(self.vaults.dir()))
             && let Screen::Unlocked(u) = &mut self.screen
         {
-            u.status = format!("No se pudo guardar el tema: {e}").into();
+            u.status = trf!(
+                "No se pudo guardar el tema: {e}",
+                "Could not save the theme: {e}"
+            )
+            .into();
         }
+        cx.notify();
+    }
+
+    /// Cambia el idioma de la interfaz al momento: los textos, el menú de la app en macOS
+    /// y lo que se ve en los campos vacíos que ya existen.
+    pub(super) fn set_language(
+        &mut self,
+        language: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        i18n::set(language);
+        let saved = language.save(&i18n::settings_path(self.vaults.dir()));
+        crate::set_menus(cx);
+        let error: Option<SharedString> = saved.err().map(|e| {
+            trf!(
+                "No se pudo guardar el idioma: {e}",
+                "Could not save the language: {e}"
+            )
+            .into()
+        });
+        match &mut self.screen {
+            Screen::Unlocked(u) => {
+                u.filter.update(cx, |s, cx| {
+                    s.set_placeholder(lock::filter_placeholder(), window, cx)
+                });
+                u.status = error.unwrap_or_default();
+            }
+            Screen::Locked(l) => {
+                let creating = l.creating;
+                l.name.update(cx, |s, cx| {
+                    s.set_placeholder(tr("Nombre del baúl", "Vault name"), window, cx)
+                });
+                l.password.update(cx, |s, cx| {
+                    s.set_placeholder(lock::password_placeholder(creating), window, cx)
+                });
+                l.confirm.update(cx, |s, cx| {
+                    s.set_placeholder(
+                        tr("Repite la contraseña", "Repeat the password"),
+                        window,
+                        cx,
+                    )
+                });
+                if error.is_some() {
+                    l.error = error;
+                }
+            }
+            Screen::Closing => {}
+        }
+        // Repintar ya (también la nota rápida), sin esperar a otro evento.
+        window.refresh();
+        cx.refresh_windows();
         cx.notify();
     }
 
@@ -511,7 +578,11 @@ impl NotesApp {
         if let Err(e) = spell_lang.save(&spellcheck::settings_path(self.vaults.dir()))
             && let Screen::Unlocked(u) = &mut self.screen
         {
-            u.status = format!("No se pudo guardar la ortografía: {e}").into();
+            u.status = trf!(
+                "No se pudo guardar la ortografía: {e}",
+                "Could not save the spelling setting: {e}"
+            )
+            .into();
         }
         if let Screen::Unlocked(u) = &self.screen
             && let Some(editor) = &u.editor
@@ -551,10 +622,18 @@ impl NotesApp {
                 .save(&updates::settings_path(self.vaults.dir()))
             {
                 if let Screen::Unlocked(u) = &mut self.screen {
-                    u.status = format!("No se pudo guardar la preferencia: {e}").into();
+                    u.status = trf!(
+                        "No se pudo guardar la preferencia: {e}",
+                        "Could not save the setting: {e}"
+                    )
+                    .into();
                 }
             } else if let Screen::Unlocked(u) = &mut self.screen {
-                u.status = "Búsqueda automática de actualizaciones desactivada".into();
+                u.status = tr(
+                    "Búsqueda automática de actualizaciones desactivada",
+                    "Automatic update checks turned off",
+                )
+                .into();
             }
             cx.notify();
         } else {
@@ -564,7 +643,11 @@ impl NotesApp {
                 .save(&updates::settings_path(self.vaults.dir()))
                 && let Screen::Unlocked(u) = &mut self.screen
             {
-                u.status = format!("No se pudo guardar la preferencia: {e}").into();
+                u.status = trf!(
+                    "No se pudo guardar la preferencia: {e}",
+                    "Could not save the setting: {e}"
+                )
+                .into();
             }
             self.start_update_check(true, window, cx);
         }
@@ -577,7 +660,11 @@ impl NotesApp {
         }
         self.checking_updates = true;
         if manual && let Screen::Unlocked(u) = &mut self.screen {
-            u.status = "Comprobando si hay una versión nueva…".into();
+            u.status = tr(
+                "Comprobando si hay una versión nueva…",
+                "Checking for a new version…",
+            )
+            .into();
         }
         cx.notify();
 
@@ -610,7 +697,11 @@ impl NotesApp {
                         .save(&updates::settings_path(self.vaults.dir()));
                 }
                 if manual && let Screen::Unlocked(u) = &mut self.screen {
-                    u.status = format!("Hay una versión nueva ({version})").into();
+                    u.status = trf!(
+                        "Hay una versión nueva ({version})",
+                        "A new version is available ({version})"
+                    )
+                    .into();
                 }
             }
             Ok(CheckOutcome::UpToDate) => {
@@ -623,7 +714,12 @@ impl NotesApp {
                         .save(&updates::settings_path(self.vaults.dir()));
                 }
                 if manual && let Screen::Unlocked(u) = &mut self.screen {
-                    u.status = format!("Estás al día (v{})", Version::current()).into();
+                    let current = Version::current();
+                    u.status = trf!(
+                        "Estás al día (v{current})",
+                        "You are up to date (v{current})"
+                    )
+                    .into();
                 }
             }
             Err(msg) => {
@@ -643,7 +739,8 @@ impl NotesApp {
     /// Cambia el tiempo de autobloqueo de este baúl y lo guarda dentro, cifrado.
     fn set_auto_lock(&mut self, secs: Option<u32>, cx: &mut Context<Self>) {
         self.last_activity = Clock::now();
-        let done = format!("Autobloqueo: {}", auto_lock::label(secs).to_lowercase());
+        let choice = auto_lock::label(secs).to_lowercase();
+        let done = trf!("Autobloqueo: {choice}", "Auto-lock: {choice}");
         self.change_vault(
             done,
             |vault| {
@@ -699,13 +796,14 @@ impl NotesApp {
             return false;
         };
         let Some(copied) = clipboard::copy(text) else {
-            u.status = "No se pudo copiar".into();
+            u.status = tr("No se pudo copiar", "Could not copy").into();
             cx.notify();
             return false;
         };
-        u.status = format!(
-            "Copiado. Se borrará del portapapeles en {} segundos",
-            clipboard::CLEAR_AFTER.as_secs()
+        let secs = clipboard::CLEAR_AFTER.as_secs();
+        u.status = trf!(
+            "Copiado. Se borrará del portapapeles en {secs} segundos",
+            "Copied. It will be cleared from the clipboard in {secs} seconds"
         )
         .into();
         self.copied = Some(copied);
@@ -760,12 +858,11 @@ impl NotesApp {
     /// Entrada segura mientras la ventana principal o la de la nota rápida están delante.
     fn apply_secure_input(&mut self, cx: &mut Context<Self>) {
         let on = self.main_active || self.quick_note_active;
-        if let Some(warning) = self.secure_input.set(on) {
-            let warning: SharedString = warning.into();
-            if !self.warnings.contains(&warning) {
-                self.warnings.push(warning);
-                cx.notify();
-            }
+        if let Some(warning) = self.secure_input.set(on)
+            && !self.warnings.contains(&warning)
+        {
+            self.warnings.push(warning);
+            cx.notify();
         }
     }
 
@@ -795,7 +892,7 @@ impl NotesApp {
                     // Negro sobre amarillo: se lee igual en modo claro y oscuro (el color de texto
                     // de aviso del tema oscuro es amarillo y apenas se distingue).
                     .text_color(gpui_kit::black())
-                    .child(w.clone())
+                    .child(w.get())
                     .into_any_element()
             })
             .collect()
@@ -828,7 +925,10 @@ impl NotesApp {
                                 .xsmall()
                                 .text_color(theme.muted_foreground),
                         )
-                        .child(format!("Hay una versión nueva ({version})")),
+                        .child(trf!(
+                            "Hay una versión nueva ({version})",
+                            "A new version is available ({version})"
+                        )),
                 )
                 .child(
                     div()
@@ -841,14 +941,16 @@ impl NotesApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label("Ver release")
+                                .label(tr("Ver release", "View release"))
                                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
                         )
                         .child(
-                            icon_button("dismiss-update", IconName::Close, "Ocultar aviso")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.dismiss_update_banner(cx)),
-                                ),
+                            icon_button(
+                                "dismiss-update",
+                                IconName::Close,
+                                tr("Ocultar aviso", "Dismiss"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_update_banner(cx))),
                         ),
                 )
                 .into_any_element(),
@@ -862,14 +964,18 @@ impl NotesApp {
         let label = pending.label();
         let (text, action) = match pending {
             PendingVaultOpen::Existing(_) => (
-                format!("Se ha pedido abrir «{label}». Bloquea el baúl actual para cambiar."),
-                "Bloquear y cambiar",
+                trf!(
+                    "Se ha pedido abrir «{label}». Bloquea el baúl actual para cambiar.",
+                    "You asked to open “{label}”. Lock the current vault to switch."
+                ),
+                tr("Bloquear y cambiar", "Lock and switch"),
             ),
             PendingVaultOpen::External(_) => (
-                format!(
-                    "Se ha pedido abrir «{label}». Bloquea el baúl actual para añadir una copia."
+                trf!(
+                    "Se ha pedido abrir «{label}». Bloquea el baúl actual para añadir una copia.",
+                    "You asked to open “{label}”. Lock the current vault to add a copy."
                 ),
-                "Bloquear y revisar",
+                tr("Bloquear y revisar", "Lock and review"),
             ),
         };
         let busy = self.password_change_running();
@@ -919,10 +1025,14 @@ impl NotesApp {
                                 })),
                         )
                         .child(
-                            icon_button("dismiss-pending-vault", IconName::Close, "Cancelar")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dismiss_pending_vault_open(cx)
-                                })),
+                            icon_button(
+                                "dismiss-pending-vault",
+                                IconName::Close,
+                                tr("Cancelar", "Cancel"),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.dismiss_pending_vault_open(cx)),
+                            ),
                         ),
                 )
                 .into_any_element(),
@@ -978,7 +1088,7 @@ impl NotesApp {
                                 icon_button(
                                     "collapse",
                                     IconName::PanelLeftClose,
-                                    "Ocultar barra lateral",
+                                    tr("Ocultar barra lateral", "Hide sidebar"),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                             )
@@ -995,17 +1105,26 @@ impl NotesApp {
                             .h_flex()
                             .gap_1()
                             .child(
-                                icon_button("new-folder", IconName::FolderPlus, "Nueva carpeta")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_folder(window, cx)
-                                    })),
+                                icon_button(
+                                    "new-folder",
+                                    IconName::FolderPlus,
+                                    tr("Nueva carpeta", "New folder"),
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.new_folder(window, cx)),
+                                ),
                             )
                             .child(
-                                icon_button("new", IconName::SquarePen, "Nueva nota").on_click(
-                                    cx.listener(|this, _, window, cx| {
+                                icon_button(
+                                    "new",
+                                    IconName::SquarePen,
+                                    tr("Nueva nota", "New note"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.new_note(this.current_folder(), window, cx)
-                                    }),
-                                ),
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -1064,7 +1183,7 @@ impl NotesApp {
                                     .ghost()
                                     .small()
                                     .flex_1()
-                                    .label("Cambiar contraseña")
+                                    .label(tr("Cambiar contraseña", "Change password"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if !this.password_change_running() {
                                             this.open_password_form(None, window, cx)
@@ -1083,7 +1202,7 @@ impl NotesApp {
                             .outline()
                             .small()
                             .w_full()
-                            .label("Bloquear")
+                            .label(tr("Bloquear", "Lock"))
                             .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
                     ),
             );
@@ -1126,17 +1245,27 @@ impl NotesApp {
                 div().h_flex().gap_1().when(self.sidebar_collapsed, |d| {
                     d.when(mac_chrome, |d| d.pl(if glass { px(70.) } else { px(80.) }))
                         .child(
-                            icon_button("expand", IconName::PanelLeftOpen, "Mostrar barra lateral")
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                            icon_button(
+                                "expand",
+                                IconName::PanelLeftOpen,
+                                tr("Mostrar barra lateral", "Show sidebar"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                         )
                         .child(
-                            icon_button("new-collapsed", IconName::SquarePen, "Nueva nota")
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            icon_button(
+                                "new-collapsed",
+                                IconName::SquarePen,
+                                tr("Nueva nota", "New note"),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.new_note(this.current_folder(), window, cx)
-                                })),
+                                },
+                            )),
                         )
                         .child(
-                            icon_button("lock-collapsed", IconName::Lock, "Bloquear")
+                            icon_button("lock-collapsed", IconName::Lock, tr("Bloquear", "Lock"))
                                 .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
                         )
                 }),
@@ -1157,9 +1286,9 @@ impl NotesApp {
                         .items_center()
                         .when(!trashed, |d| {
                             let label = if self.format_bar_open {
-                                "Ocultar barra de formato"
+                                tr("Ocultar barra de formato", "Hide formatting bar")
                             } else {
-                                "Mostrar barra de formato"
+                                tr("Mostrar barra de formato", "Show formatting bar")
                             };
                             d.child(
                                 icon_button("toggle-format-bar", IconName::Type, label)
@@ -1171,11 +1300,15 @@ impl NotesApp {
                         })
                         .child(match &u.search {
                             Some(search) => self.render_search_bar(u, search, cx),
-                            None => icon_button("search", IconName::Search, "Buscar en la nota")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.open_search(window, cx)),
-                                )
-                                .into_any_element(),
+                            None => icon_button(
+                                "search",
+                                IconName::Search,
+                                tr("Buscar en la nota", "Find in note"),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_search(window, cx)),
+                            )
+                            .into_any_element(),
                         })
                         .child(self.render_note_actions(u, cx)),
                 )
@@ -1286,7 +1419,8 @@ impl NotesApp {
             IconName::Palette
         };
         let this = cx.entity().downgrade();
-        icon_button("settings", IconName::Settings, "Ajustes")
+        let current_language = i18n::current();
+        icon_button("settings", IconName::Settings, tr("Ajustes", "Settings"))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
                 let for_appearance = this.clone();
                 let for_theme = this.clone();
@@ -1298,9 +1432,10 @@ impl NotesApp {
                 let for_spell = this.clone();
                 let for_updates = this.clone();
                 let for_about = this.clone();
+                let for_language = this.clone();
                 menu.submenu_with_icon(
                     Some(Icon::new(appearance_icon)),
-                    "Apariencia",
+                    tr("Apariencia", "Appearance"),
                     window,
                     cx,
                     move |mut sub, _, _| {
@@ -1322,7 +1457,7 @@ impl NotesApp {
                 )
                 .submenu_with_icon(
                     Some(Icon::new(theme_icon)),
-                    "Tema",
+                    tr("Tema", "Theme"),
                     window,
                     cx,
                     move |mut sub, _, _| {
@@ -1344,14 +1479,14 @@ impl NotesApp {
                 )
                 .submenu_with_icon(
                     Some(Icon::new(IconName::Lock)),
-                    "Bloqueo automático",
+                    tr("Bloqueo automático", "Auto-lock"),
                     window,
                     cx,
                     move |sub, _, _| auto_lock_items(sub, &for_lock, auto_lock),
                 )
                 .submenu_with_icon(
                     Some(Icon::new(IconName::ArrowUpDown)),
-                    "Ordenar notas",
+                    tr("Ordenar notas", "Sort notes"),
                     window,
                     cx,
                     move |mut sub, _, _| {
@@ -1371,7 +1506,7 @@ impl NotesApp {
                 )
                 .submenu_with_icon(
                     Some(Icon::new(IconName::SpellCheck)),
-                    "Ortografía",
+                    tr("Ortografía", "Spelling"),
                     window,
                     cx,
                     move |mut sub, _, _| {
@@ -1389,9 +1524,32 @@ impl NotesApp {
                         sub
                     },
                 )
+                // «Idioma / Language»: se encuentra sin entender el idioma actual.
+                .submenu_with_icon(
+                    Some(Icon::new(IconName::Languages)),
+                    "Idioma / Language",
+                    window,
+                    cx,
+                    move |mut sub, _, _| {
+                        for language in Language::ALL {
+                            let this = for_language.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(language.label())
+                                    .checked(language == current_language)
+                                    .on_click(move |_, window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.set_language(language, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        sub
+                    },
+                )
                 .separator()
                 .item(
-                    PopupMenuItem::new("Importar notas…")
+                    PopupMenuItem::new(tr("Importar notas…", "Import notes…"))
                         .icon(Icon::new(IconName::FolderOpen))
                         .on_click(move |_, window, cx| {
                             for_import
@@ -1400,7 +1558,7 @@ impl NotesApp {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Baúl…")
+                    PopupMenuItem::new(tr("Baúl…", "Vault…"))
                         .icon(Icon::new(IconName::Inbox))
                         .on_click(move |_, window, cx| {
                             for_vault
@@ -1409,7 +1567,7 @@ impl NotesApp {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Atajos de teclado…")
+                    PopupMenuItem::new(tr("Atajos de teclado…", "Keyboard shortcuts…"))
                         .icon(Icon::new(IconName::Keyboard))
                         .on_click(move |_, window, cx| {
                             for_shortcuts
@@ -1420,7 +1578,7 @@ impl NotesApp {
                 .separator()
                 .submenu_with_icon(
                     Some(Icon::new(IconName::RefreshCw)),
-                    "Actualizaciones",
+                    tr("Actualizaciones", "Updates"),
                     window,
                     cx,
                     move |mut sub, _, _| {
@@ -1428,26 +1586,33 @@ impl NotesApp {
                         let check = for_updates.clone();
                         sub = sub
                             .item(
-                                PopupMenuItem::new(format!("Versión {}", Version::current()))
-                                    .disabled(true),
+                                PopupMenuItem::new(trf!(
+                                    "Versión {}",
+                                    "Version {}",
+                                    Version::current()
+                                ))
+                                .disabled(true),
                             )
                             .separator()
                             .item(
-                                PopupMenuItem::new("Buscar actualizaciones")
-                                    .checked(updates_enabled)
-                                    .on_click(move |_, window, cx| {
-                                        toggle
-                                            .update(cx, |this, cx| {
-                                                this.toggle_update_checks(window, cx)
-                                            })
-                                            .ok();
-                                    }),
+                                PopupMenuItem::new(tr(
+                                    "Buscar actualizaciones",
+                                    "Check for updates",
+                                ))
+                                .checked(updates_enabled)
+                                .on_click(move |_, window, cx| {
+                                    toggle
+                                        .update(cx, |this, cx| {
+                                            this.toggle_update_checks(window, cx)
+                                        })
+                                        .ok();
+                                }),
                             )
                             .item(
                                 PopupMenuItem::new(if checking_updates {
-                                    "Comprobando…"
+                                    tr("Comprobando…", "Checking…")
                                 } else {
-                                    "Comprobar ahora"
+                                    tr("Comprobar ahora", "Check now")
                                 })
                                 .disabled(checking_updates)
                                 .on_click(move |_, window, cx| {
@@ -1461,16 +1626,19 @@ impl NotesApp {
                         if let Some(version) = available_update {
                             let url = version.release_url();
                             sub = sub.separator().item(
-                                PopupMenuItem::new(format!("Ver versión {version}…"))
-                                    .icon(Icon::new(IconName::ExternalLink))
-                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                                PopupMenuItem::new(trf!(
+                                    "Ver versión {version}…",
+                                    "View version {version}…"
+                                ))
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
                             );
                         }
                         sub
                     },
                 )
                 .item(
-                    PopupMenuItem::new("Acerca de notes…")
+                    PopupMenuItem::new(tr("Acerca de notes…", "About notes…"))
                         .icon(Icon::new(IconName::Info))
                         .on_click(move |_, window, cx| {
                             for_about

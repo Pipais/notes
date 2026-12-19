@@ -19,6 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::{ClipboardEntry, ClipboardItem, ImageFormat};
 use notes_core::{MAX_ATTACHMENT_BYTES, Zeroizing};
 
+use crate::i18n::tr;
+use crate::trf;
+
 /// El formato de imagen según la extensión, si es una que la app sabe mostrar.
 pub fn image_format(name: &str) -> Option<ImageFormat> {
     let ext = Path::new(name)
@@ -167,33 +170,40 @@ pub fn human_size(bytes: u64) -> String {
     } else if b < KB * KB {
         format!("{:.0} KB", b / KB)
     } else {
-        format!("{:.1} MB", b / KB / KB).replace('.', ",")
+        let mb = format!("{:.1} MB", b / KB / KB);
+        match crate::i18n::current() {
+            crate::i18n::Language::Spanish => mb.replace('.', ","),
+            crate::i18n::Language::English => mb,
+        }
     }
 }
 
 /// Lee un archivo para adjuntarlo, comprobando antes el tamaño. El contenido queda en un
 /// búfer que se borra al soltarlo.
 pub fn read_for_attaching(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("no se pudo leer: {e}"))?;
+    let meta =
+        std::fs::metadata(path).map_err(|e| trf!("no se pudo leer: {e}", "could not read: {e}"))?;
     if !meta.is_file() {
-        return Err("no es un archivo".into());
+        return Err(tr("no es un archivo", "not a file").into());
     }
     if meta.len() > MAX_ATTACHMENT_BYTES as u64 {
-        return Err(format!(
-            "pasa de {} (tiene {})",
-            human_size(MAX_ATTACHMENT_BYTES as u64),
-            human_size(meta.len())
+        let max = human_size(MAX_ATTACHMENT_BYTES as u64);
+        let size = human_size(meta.len());
+        return Err(trf!(
+            "pasa de {max} (tiene {size})",
+            "over {max} (it has {size})"
         ));
     }
-    let mut file = std::fs::File::open(path).map_err(|e| format!("no se pudo abrir: {e}"))?;
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| trf!("no se pudo abrir: {e}", "could not open: {e}"))?;
     // Capacidad exacta (y uno más para notar si creció): sin realojar copias sin borrar.
     let mut data = Zeroizing::new(Vec::with_capacity(meta.len() as usize + 1));
     std::io::Read::by_ref(&mut file)
         .take(MAX_ATTACHMENT_BYTES as u64 + 1)
         .read_to_end(&mut data)
-        .map_err(|e| format!("no se pudo leer: {e}"))?;
+        .map_err(|e| trf!("no se pudo leer: {e}", "could not read: {e}"))?;
     if data.len() > MAX_ATTACHMENT_BYTES {
-        return Err("es demasiado grande".into());
+        return Err(tr("es demasiado grande", "it is too large").into());
     }
     Ok(data)
 }

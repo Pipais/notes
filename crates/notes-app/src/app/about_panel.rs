@@ -11,6 +11,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::about;
+use crate::i18n::tr;
+use crate::trf;
 
 use super::{NotesApp, Screen, centered_panel};
 
@@ -86,7 +88,7 @@ impl NotesApp {
 
     fn show_notes_license(&mut self, cx: &mut Context<Self>) {
         self.about = Some(AboutPanel::Text {
-            title: "Licencia de notes",
+            title: tr("Licencia de notes", "notes license"),
             lines: about::wrap_lines(about::NOTES_LICENSE, about::WRAP_COLUMNS).into(),
         });
         cx.notify();
@@ -95,7 +97,7 @@ impl NotesApp {
     fn show_third_party(&mut self, cx: &mut Context<Self>) {
         self.about = Some(match about::third_party_lines() {
             Ok(lines) => AboutPanel::Text {
-                title: "Licencias de terceros",
+                title: tr("Licencias de terceros", "Third-party licenses"),
                 lines: lines.into(),
             },
             Err(message) => AboutPanel::Missing(message.into()),
@@ -116,14 +118,14 @@ impl NotesApp {
         let done = Button::new("about-done")
             .tab_stop(false)
             .primary()
-            .label("Listo")
+            .label(tr("Listo", "Done"))
             .on_click(cx.listener(|this, _, window, cx| this.close_about(window, cx)));
         let back = Button::new("about-back")
             .tab_stop(false)
             .ghost()
             .small()
             .icon(Icon::new(IconName::ChevronLeft))
-            .label("Acerca de notes")
+            .label(tr("Acerca de notes", "About notes"))
             .on_click(cx.listener(|this, _, window, cx| this.about_back(window, cx)));
         let footer = |left: Option<Button>| {
             div()
@@ -157,33 +159,42 @@ impl NotesApp {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(format!("Versión {}", about::version())),
+                            .child(trf!("Versión {}", "Version {}", about::version())),
                     )
-                    .child(div().text_sm().child(
+                    .child(div().text_sm().child(tr(
                         "Notas cifradas que otros programas, como un agente de IA, no pueden \
                          leer.",
-                    ))
+                        "Encrypted notes that other programs, such as an AI agent, cannot read.",
+                    )))
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} · Licencia MIT", about::copyright())),
+                            .child(trf!(
+                                "{} · Licencia MIT",
+                                "{} · MIT License",
+                                about::copyright()
+                            )),
                     )
                     .child(
                         div()
                             .h_flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(link_button("about-license", "Licencia").on_click(
-                                cx.listener(|this, _, _, cx| this.show_notes_license(cx)),
-                            ))
                             .child(
-                                link_button("about-third-party", "Licencias de terceros").on_click(
-                                    cx.listener(|this, _, _, cx| this.show_third_party(cx)),
+                                link_button("about-license", tr("Licencia", "License")).on_click(
+                                    cx.listener(|this, _, _, cx| this.show_notes_license(cx)),
                                 ),
                             )
                             .child(
-                                link_button("about-repo", "Código en GitHub")
+                                link_button(
+                                    "about-third-party",
+                                    tr("Licencias de terceros", "Third-party licenses"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.show_third_party(cx))),
+                            )
+                            .child(
+                                link_button("about-repo", tr("Código en GitHub", "Code on GitHub"))
                                     .icon(Icon::new(IconName::ExternalLink))
                                     .on_click(|_, _, cx| cx.open_url(about::REPOSITORY_URL)),
                             ),
@@ -246,7 +257,7 @@ impl NotesApp {
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Licencias de terceros"),
+                        .child(tr("Licencias de terceros", "Third-party licenses")),
                 )
                 .child(
                     div()

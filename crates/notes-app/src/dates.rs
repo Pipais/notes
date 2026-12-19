@@ -1,9 +1,16 @@
-//! Fechas en la lista de notas: "hace 5 min", "ayer", "3 dic".
+//! Fechas en la lista de notas: "hace 5 min", "ayer", "3 dic" ("5 min ago",
+//! "yesterday", "Dec 3" en inglés).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::i18n::{self, Language};
+
 const MONTHS: [&str; 12] = [
     "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
+];
+
+const MONTHS_EN: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 /// Cuándo fue `secs` (segundos desde la época Unix), contado desde ahora y en la hora
@@ -13,32 +20,40 @@ pub fn relative(secs: u64) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    relative_to(secs, now, local_date)
+    relative_to(secs, now, local_date, i18n::current())
 }
 
 /// `date` da (año, mes 1-12, día) de un instante; aparte para poder probarlo.
-fn relative_to(secs: u64, now: u64, date: impl Fn(u64) -> (i64, u32, u32)) -> String {
+fn relative_to(
+    secs: u64,
+    now: u64,
+    date: impl Fn(u64) -> (i64, u32, u32),
+    language: Language,
+) -> String {
+    let english = language == Language::English;
     let ago = now.saturating_sub(secs);
     let (y, m, d) = date(secs);
     let today = date(now);
     if ago < 60 {
-        return "ahora".into();
+        return if english { "now" } else { "ahora" }.into();
     }
     if (y, m, d) == today {
-        return if ago < 3600 {
-            format!("hace {} min", ago / 60)
-        } else {
-            format!("hace {} h", ago / 3600)
+        return match (ago < 3600, english) {
+            (true, false) => format!("hace {} min", ago / 60),
+            (true, true) => format!("{} min ago", ago / 60),
+            (false, false) => format!("hace {} h", ago / 3600),
+            (false, true) => format!("{} h ago", ago / 3600),
         };
     }
     if (y, m, d) == date(now.saturating_sub(86_400)) {
-        return "ayer".into();
+        return if english { "yesterday" } else { "ayer" }.into();
     }
-    let month = MONTHS[(m.clamp(1, 12) - 1) as usize];
-    if y == today.0 {
-        format!("{d} {month}")
-    } else {
-        format!("{d} {month} {y}")
+    let i = (m.clamp(1, 12) - 1) as usize;
+    match (y == today.0, english) {
+        (true, false) => format!("{d} {}", MONTHS[i]),
+        (true, true) => format!("{} {d}", MONTHS_EN[i]),
+        (false, false) => format!("{d} {} {y}", MONTHS[i]),
+        (false, true) => format!("{} {d}, {y}", MONTHS_EN[i]),
     }
 }
 
@@ -121,12 +136,20 @@ mod tests {
     #[test]
     fn relative_texts() {
         let now = 1_796_472_000; // 5 dic 2026, 12:00 UTC
-        let r = |secs| relative_to(secs, now, utc_date);
+        let r = |secs| relative_to(secs, now, utc_date, Language::Spanish);
         assert_eq!(r(now - 30), "ahora");
         assert_eq!(r(now - 5 * 60), "hace 5 min");
         assert_eq!(r(now - 2 * 3600), "hace 2 h");
         assert_eq!(r(now - 20 * 3600), "ayer");
         assert_eq!(r(now - 3 * 86_400), "2 dic");
         assert_eq!(r(now - 400 * 86_400), "31 oct 2025");
+
+        let en = |secs| relative_to(secs, now, utc_date, Language::English);
+        assert_eq!(en(now - 30), "now");
+        assert_eq!(en(now - 5 * 60), "5 min ago");
+        assert_eq!(en(now - 2 * 3600), "2 h ago");
+        assert_eq!(en(now - 20 * 3600), "yesterday");
+        assert_eq!(en(now - 3 * 86_400), "Dec 2");
+        assert_eq!(en(now - 400 * 86_400), "Oct 31, 2025");
     }
 }
