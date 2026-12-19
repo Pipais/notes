@@ -262,7 +262,7 @@ impl NotesApp {
         self.flush(cx);
         if let Some(f) = folder {
             self.expand_folder(f, cx);
-            self.selected_folder = Some(f);
+            self.sidebar.selected_folder = Some(f);
         }
         let Screen::Unlocked(u) = &mut self.screen else {
             return;

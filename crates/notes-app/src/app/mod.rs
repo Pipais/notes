@@ -13,7 +13,6 @@ mod sidebar;
 mod undo;
 mod vault_panel;
 
-use std::collections::{HashMap, HashSet};
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path as FsPath;
 use std::path::PathBuf;
@@ -29,7 +28,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use notes_core::{AttachmentId, FolderId, NoteId, SortOrder, Vault, Zeroizing};
+use notes_core::{AttachmentId, NoteId, SortOrder, Vault, Zeroizing};
 
 use crate::appearance::{self, AppTheme, Appearance, settings_path, theme_path};
 use crate::auto_lock;
@@ -53,11 +52,11 @@ use self::editor::{Editor, SearchBar};
 use self::import_panel::ImportPanel;
 use self::lock::Locked;
 use self::password::PasswordForm;
-use self::quick_note::QuickNote;
+use self::quick_note::QuickNoteState;
 use self::share::SharePanel;
 use self::shortcuts_panel::ShortcutsPanel;
 use self::sidebar::{
-    DraggedFolder, DraggedNote, DropTarget, Renaming, ToggleAnim, filter_query, sort_label,
+    DraggedFolder, DraggedNote, DropTarget, Renaming, SidebarState, filter_query, sort_label,
 };
 use self::undo::PendingUndo;
 use self::vault_panel::VaultPanel;
@@ -74,6 +73,32 @@ const GLASS_INSET: f32 = 10.0;
 /// Frecuencia con la que se comprueba si ya toca consultar actualizaciones (si están activas).
 const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
+/// Estado de la comprobación opcional de nuevas versiones (apagada por defecto).
+struct UpdateState {
+    prefs: UpdatePrefs,
+    /// Versión nueva detectada para mostrar el aviso hasta que se descarte.
+    available: Option<Version>,
+    /// Si hay una consulta a GitHub en curso.
+    checking: bool,
+    _poll: Task<()>,
+}
+
+/// Lo último copiado desde la app y la tarea que lo borrará al minuto (ver clipboard.rs).
+#[derive(Default)]
+struct ClipboardState {
+    copied: Option<Copied>,
+    _clear: Option<Task<()>>,
+}
+
+impl ClipboardState {
+    fn clear(&mut self) {
+        self._clear = None;
+        if let Some(copied) = self.copied.take() {
+            clipboard::clear_if_unchanged(copied);
+        }
+    }
+}
+
 pub struct NotesApp {
     /// Carpeta de los baúles (ver vaults.rs).
     vaults: VaultDir,
@@ -84,25 +109,10 @@ pub struct NotesApp {
     last_activity: Clock,
     /// Avisos de seguridad (protecciones que no se pudieron aplicar).
     warnings: Vec<Text>,
-    /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
-    sidebar_collapsed: bool,
-    /// Ancho de la barra lateral, y el último guardado en su archivo (ver sidebar.rs).
-    sidebar_width: f32,
-    saved_sidebar_width: f32,
+    /// Estado de la barra lateral: ancho, plegado, carpetas plegadas y animaciones.
+    sidebar: SidebarState,
     /// Barra minimalista de formato en la cabecera de la nota (oculta por defecto).
     format_bar_open: bool,
-    /// Carpetas plegadas en la barra lateral (por defecto, todas desplegadas). Se guardan
-    /// cifradas en el baúl abierto (ver `remember_collapsed`).
-    collapsed_folders: HashSet<FolderId>,
-    /// Carpeta seleccionada en la barra lateral: ahí se crean las notas nuevas. Sin
-    /// ninguna, las notas nuevas quedan sueltas.
-    selected_folder: Option<FolderId>,
-    /// Papelera desplegada en la barra lateral.
-    trash_open: bool,
-    /// Animaciones activas de despliegue/plegado de carpetas y papelera (vacías en reposo).
-    folder_anims: HashMap<FolderId, ToggleAnim>,
-    trash_anim: Option<ToggleAnim>,
-    _sidebar_anim: Option<Task<()>>,
     /// Modo claro, oscuro o el del sistema.
     appearance: Appearance,
     /// Tema visual (Clásico, Liquid Glass, Papel).
@@ -111,12 +121,8 @@ pub struct NotesApp {
     spell_lang: SpellLang,
     /// Vistas nativas de vidrio líquido en macOS (ver glass.rs).
     glass: WindowGlass,
-    /// Preferencia y caché de comprobación de nuevas versiones (apagada por defecto).
-    updates: UpdatePrefs,
-    /// Versión nueva detectada para mostrar el aviso hasta que se descarte.
-    available_update: Option<Version>,
-    /// Si hay una consulta a GitHub en curso.
-    checking_updates: bool,
+    /// Comprobación opcional de actualizaciones en GitHub Releases (ver updates.rs).
+    updates: UpdateState,
     /// Panel «Acerca de notes», abierto desde Ajustes o el menú de la app (ver
     /// about_panel.rs). Puede estar abierto también en la pantalla de bloqueo.
     about: Option<AboutPanel>,
@@ -126,28 +132,19 @@ pub struct NotesApp {
     _open_vaults: Task<()>,
     _auto_lock: Task<()>,
     _system_lock: Task<()>,
-    _update_poll: Task<()>,
     /// Atajos de teclado (ver shortcuts.rs).
     shortcuts: Shortcuts,
     _shortcut_interceptor: Subscription,
     _appearance_changed: Subscription,
     /// Entrada segura mientras la ventana está delante (ver secure_input.rs).
     secure_input: SecureInput,
-    /// Si la ventana principal o la de la nota rápida están delante (entrada segura).
+    /// Si la ventana principal está delante (entrada segura).
     main_active: bool,
-    quick_note_active: bool,
-    /// Ventana de la nota rápida abierta, y si hay que abrirla al desbloquear (ver
-    /// quick_note.rs).
-    quick_note: Option<(AnyWindowHandle, Entity<QuickNote>)>,
-    pending_quick_note: bool,
-    /// Atajo de la nota rápida en todo el sistema, y por qué no se pudo registrar.
-    global_hotkey: GlobalHotkey,
-    hotkey_problem: Option<SharedString>,
-    _global_hotkey_events: Task<()>,
+    /// Ventana flotante de nota rápida y su atajo global (ver quick_note.rs).
+    quick_note: QuickNoteState,
     _activation_changed: Subscription,
-    /// Lo último copiado desde la app y la tarea que lo borrará (ver clipboard.rs).
-    copied: Option<Copied>,
-    _clipboard_clear: Option<Task<()>>,
+    /// Portapapeles protegido con borrado al minuto (ver clipboard.rs).
+    clipboard: ClipboardState,
     _on_app_quit: Subscription,
 }
 
@@ -424,7 +421,7 @@ impl NotesApp {
         let appearance = Appearance::load(&settings_path(vaults.dir()));
         let app_theme = AppTheme::load(&theme_path(vaults.dir()));
         let spell_lang = SpellLang::load(&spellcheck::settings_path(vaults.dir()));
-        let sidebar_width = sidebar::load_width(vaults.dir());
+        let sidebar = SidebarState::new(vaults.dir());
         appearance::apply(appearance, app_theme, window, cx);
         // Con "Sistema", seguir al sistema también si cambia con la app abierta.
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
@@ -435,9 +432,9 @@ impl NotesApp {
         });
 
         // Comprobación opcional de nuevas versiones (apagada por defecto; ver updates.rs).
-        let updates = UpdatePrefs::load(&updates::settings_path(vaults.dir()));
-        let available_update = updates.cached_update(Version::current());
-        if updates.is_due(updates::unix_now()) {
+        let update_prefs = UpdatePrefs::load(&updates::settings_path(vaults.dir()));
+        let available_update = update_prefs.cached_update(Version::current());
+        if update_prefs.is_due(updates::unix_now()) {
             cx.defer_in(window, |this, window, cx| {
                 this.start_update_check(false, window, cx)
             });
@@ -446,7 +443,7 @@ impl NotesApp {
             loop {
                 cx.background_executor().timer(UPDATE_POLL_INTERVAL).await;
                 let alive = this.update_in(cx, |this, window, cx| {
-                    if this.updates.is_due(updates::unix_now()) {
+                    if this.updates.prefs.is_due(updates::unix_now()) {
                         this.start_update_check(false, window, cx);
                     }
                 });
@@ -494,43 +491,38 @@ impl NotesApp {
             screen,
             last_activity: Clock::now(),
             warnings,
-            sidebar_collapsed: false,
-            sidebar_width,
-            saved_sidebar_width: sidebar_width,
+            sidebar,
             format_bar_open: false,
-            collapsed_folders: HashSet::new(),
-            selected_folder: None,
-            trash_open: false,
-            folder_anims: HashMap::new(),
-            trash_anim: None,
-            _sidebar_anim: None,
             appearance,
             app_theme,
             spell_lang,
             glass: WindowGlass::new(),
-            updates,
-            available_update,
-            checking_updates: false,
+            updates: UpdateState {
+                prefs: update_prefs,
+                available: available_update,
+                checking: false,
+                _poll: update_poll,
+            },
             about: None,
             pending_vault_open: None,
             _open_vaults: open_vaults,
             _auto_lock: auto_lock,
             _system_lock: system_lock,
-            _update_poll: update_poll,
             shortcuts,
             _shortcut_interceptor: shortcut_interceptor,
             _appearance_changed: appearance_changed,
             secure_input,
             main_active: false,
-            quick_note_active: false,
-            quick_note: None,
-            pending_quick_note: false,
-            global_hotkey,
-            hotkey_problem,
-            _global_hotkey_events: global_hotkey_events,
+            quick_note: QuickNoteState {
+                window: None,
+                pending: false,
+                active: false,
+                hotkey: global_hotkey,
+                hotkey_problem,
+                _events: global_hotkey_events,
+            },
             _activation_changed: activation_changed,
-            copied: None,
-            _clipboard_clear: None,
+            clipboard: ClipboardState::default(),
             _on_app_quit: on_app_quit,
         };
         app.sync_glass(window);
@@ -668,9 +660,9 @@ impl NotesApp {
         } else {
             match &self.screen {
                 Screen::Locked(_) => GlassMode::FullWindow,
-                Screen::Unlocked(_) if self.sidebar_collapsed => GlassMode::FullWindow,
+                Screen::Unlocked(_) if self.sidebar.collapsed => GlassMode::FullWindow,
                 Screen::Unlocked(_) => GlassMode::WithSidebar {
-                    sidebar_width: f64::from(self.sidebar_width),
+                    sidebar_width: f64::from(self.sidebar.width),
                     inset: f64::from(GLASS_INSET),
                 },
                 Screen::Closing => GlassMode::Off,
@@ -681,11 +673,12 @@ impl NotesApp {
 
     /// Activa o desactiva la comprobación automática diaria de actualizaciones.
     fn toggle_update_checks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.updates.enabled {
-            self.updates = UpdatePrefs::default();
-            self.available_update = None;
+        if self.updates.prefs.enabled {
+            self.updates.prefs = UpdatePrefs::default();
+            self.updates.available = None;
             if let Err(e) = self
                 .updates
+                .prefs
                 .save(&updates::settings_path(self.vaults.dir()))
             {
                 if let Screen::Unlocked(u) = &mut self.screen {
@@ -704,9 +697,10 @@ impl NotesApp {
             }
             cx.notify();
         } else {
-            self.updates.enabled = true;
+            self.updates.prefs.enabled = true;
             if let Err(e) = self
                 .updates
+                .prefs
                 .save(&updates::settings_path(self.vaults.dir()))
                 && let Screen::Unlocked(u) = &mut self.screen
             {
@@ -722,10 +716,10 @@ impl NotesApp {
 
     /// Lanza en segundo plano la consulta HTTPS a GitHub Releases.
     fn start_update_check(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.checking_updates {
+        if self.updates.checking {
             return;
         }
-        self.checking_updates = true;
+        self.updates.checking = true;
         if manual && let Screen::Unlocked(u) = &mut self.screen {
             u.status = tr(
                 "Comprobando si hay una versión nueva…",
@@ -752,15 +746,16 @@ impl NotesApp {
         result: Result<CheckOutcome, String>,
         cx: &mut Context<Self>,
     ) {
-        self.checking_updates = false;
+        self.updates.checking = false;
         match result {
             Ok(CheckOutcome::NewVersion(version)) => {
-                self.available_update = Some(version);
-                if self.updates.enabled {
-                    self.updates.checked_at = Some(updates::unix_now());
-                    self.updates.latest = Some(version);
+                self.updates.available = Some(version);
+                if self.updates.prefs.enabled {
+                    self.updates.prefs.checked_at = Some(updates::unix_now());
+                    self.updates.prefs.latest = Some(version);
                     let _ = self
                         .updates
+                        .prefs
                         .save(&updates::settings_path(self.vaults.dir()));
                 }
                 if manual && let Screen::Unlocked(u) = &mut self.screen {
@@ -772,12 +767,13 @@ impl NotesApp {
                 }
             }
             Ok(CheckOutcome::UpToDate) => {
-                self.available_update = None;
-                if self.updates.enabled {
-                    self.updates.checked_at = Some(updates::unix_now());
-                    self.updates.latest = Some(Version::current());
+                self.updates.available = None;
+                if self.updates.prefs.enabled {
+                    self.updates.prefs.checked_at = Some(updates::unix_now());
+                    self.updates.prefs.latest = Some(Version::current());
                     let _ = self
                         .updates
+                        .prefs
                         .save(&updates::settings_path(self.vaults.dir()));
                 }
                 if manual && let Screen::Unlocked(u) = &mut self.screen {
@@ -799,7 +795,7 @@ impl NotesApp {
     }
 
     fn dismiss_update_banner(&mut self, cx: &mut Context<Self>) {
-        self.available_update = None;
+        self.updates.available = None;
         cx.notify();
     }
 
@@ -925,9 +921,9 @@ impl NotesApp {
             "Copied. It will be cleared from the clipboard in {secs} seconds"
         )
         .into();
-        self.copied = Some(copied);
+        self.clipboard.copied = Some(copied);
         // Reemplazar la tarea anterior la cancela: cuenta desde la última copia.
-        self._clipboard_clear = Some(cx.spawn(async move |this, cx| {
+        self.clipboard._clear = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(clipboard::CLEAR_AFTER).await;
             this.update(cx, |this, _| this.clear_clipboard()).ok();
         }));
@@ -963,10 +959,7 @@ impl NotesApp {
 
     /// Borra el portapapeles si sigue teniendo lo que se copió desde la app.
     fn clear_clipboard(&mut self) {
-        self._clipboard_clear = None;
-        if let Some(copied) = self.copied.take() {
-            clipboard::clear_if_unchanged(copied);
-        }
+        self.clipboard.clear();
     }
 
     fn update_secure_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -976,7 +969,7 @@ impl NotesApp {
 
     /// Entrada segura mientras la ventana principal o la de la nota rápida están delante.
     fn apply_secure_input(&mut self, cx: &mut Context<Self>) {
-        let on = self.main_active || self.quick_note_active;
+        let on = self.main_active || self.quick_note.active;
         if let Some(warning) = self.secure_input.set(on)
             && !self.warnings.contains(&warning)
         {
@@ -986,7 +979,7 @@ impl NotesApp {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_collapsed = !self.sidebar_collapsed;
+        self.sidebar.collapsed = !self.sidebar.collapsed;
         cx.notify();
     }
 
@@ -1019,7 +1012,7 @@ impl NotesApp {
 
     /// Franja discreta cuando se detecta una versión nueva en GitHub Releases.
     fn render_update_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let version = self.available_update?;
+        let version = self.updates.available?;
         let theme = cx.theme().clone();
         let url = version.release_url();
         Some(
@@ -1158,18 +1151,21 @@ impl NotesApp {
         )
     }
 
-    fn render_unlocked(&self, u: &Unlocked, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let glass = self.app_theme.is_glass();
-        let mac_chrome = cfg!(target_os = "macos") && !window.is_fullscreen();
+    fn render_sidebar_pane(
+        &self,
+        u: &Unlocked,
+        glass: bool,
+        mac_chrome: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let list = match filter_query(u, cx) {
             Some(query) => self.render_results(u, &query, cx),
             None => self.render_tree(u, cx),
         };
-
-        let sidebar = div()
+        div()
             .v_flex()
-            .w(px(self.sidebar_width))
+            .w(px(self.sidebar.width))
             .h_full()
             .flex_none()
             .bg(theme.sidebar)
@@ -1322,24 +1318,18 @@ impl NotesApp {
                             .label(tr("Bloquear", "Lock"))
                             .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
                     ),
-            );
+            )
+    }
 
-        let content = if let Some(panel) = &self.about {
-            self.render_about_panel(panel, cx)
-        } else if let Some(panel) = &u.panel {
-            match panel {
-                Panel::Password(form) => self.render_password_form(form, cx),
-                Panel::Shortcuts(panel) => self.render_shortcuts_panel(panel, cx),
-                Panel::Vault(panel) => self.render_vault_panel(panel, cx),
-                Panel::Import(panel) => self.render_import_panel(panel, cx),
-                Panel::Share(panel) => self.render_share_panel(panel, cx),
-                Panel::Viewer { note, attachment } => self.render_viewer(u, *note, *attachment, cx),
-            }
-        } else {
-            self.render_editor(u, cx)
-        };
+    fn render_main_toolbar(
+        &self,
+        u: &Unlocked,
+        glass: bool,
+        mac_chrome: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let show_note_menu = !self.has_blocking_panel() && u.editor.is_some();
-        let toolbar = div()
+        div()
             .h_flex()
             .justify_between()
             .items_center()
@@ -1349,7 +1339,7 @@ impl NotesApp {
             .child(
                 // Con la barra plegada, lo imprescindible sigue a mano: desplegarla,
                 // crear una nota y bloquear. En macOS, deja hueco a los semáforos.
-                div().h_flex().gap_1().when(self.sidebar_collapsed, |d| {
+                div().h_flex().gap_1().when(self.sidebar.collapsed, |d| {
                     d.when(mac_chrome, |d| d.pl(if glass { px(70.) } else { px(80.) }))
                         .child(
                             icon_button(
@@ -1419,8 +1409,11 @@ impl NotesApp {
                         })
                         .child(self.render_note_actions(u, cx)),
                 )
-            });
-        let status_bar = div()
+            })
+    }
+
+    fn render_status_bar(&self, u: &Unlocked, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        div()
             .h_flex()
             .justify_between()
             .items_center()
@@ -1439,7 +1432,30 @@ impl NotesApp {
                     .truncate()
                     .child(link.unwrap_or_else(|| u.status.clone())),
             })
-            .child(self.render_auto_lock_status(u.vault.auto_lock_secs(), cx));
+            .child(self.render_auto_lock_status(u.vault.auto_lock_secs(), cx))
+    }
+
+    fn render_unlocked(&self, u: &Unlocked, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let glass = self.app_theme.is_glass();
+        let mac_chrome = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let sidebar = self.render_sidebar_pane(u, glass, mac_chrome, &theme, cx);
+        let content = if let Some(panel) = &self.about {
+            self.render_about_panel(panel, cx)
+        } else if let Some(panel) = &u.panel {
+            match panel {
+                Panel::Password(form) => self.render_password_form(form, cx),
+                Panel::Shortcuts(panel) => self.render_shortcuts_panel(panel, cx),
+                Panel::Vault(panel) => self.render_vault_panel(panel, cx),
+                Panel::Import(panel) => self.render_import_panel(panel, cx),
+                Panel::Share(panel) => self.render_share_panel(panel, cx),
+                Panel::Viewer { note, attachment } => self.render_viewer(u, *note, *attachment, cx),
+            }
+        } else {
+            self.render_editor(u, cx)
+        };
+        let toolbar = self.render_main_toolbar(u, glass, mac_chrome, cx);
+        let status_bar = self.render_status_bar(u, &theme, cx);
 
         let mut main = div()
             .v_flex()
@@ -1468,7 +1484,7 @@ impl NotesApp {
                 .size_full()
                 .p(px(GLASS_INSET))
                 .gap(px(GLASS_INSET))
-                .when(!self.sidebar_collapsed, |d| d.child(sidebar))
+                .when(!self.sidebar.collapsed, |d| d.child(sidebar))
                 .child(main)
         } else {
             div()
@@ -1479,14 +1495,14 @@ impl NotesApp {
                         .h_flex()
                         .flex_1()
                         .min_h_0()
-                        .when(!self.sidebar_collapsed, |d| d.child(sidebar))
+                        .when(!self.sidebar.collapsed, |d| d.child(sidebar))
                         .child(main),
                 )
                 .child(status_bar)
         };
         // El tirador para cambiar el ancho va el último, encima de todo lo demás.
         root.relative()
-            .when(!self.sidebar_collapsed, |d| {
+            .when(!self.sidebar.collapsed, |d| {
                 d.child(self.render_sidebar_handle(glass, cx))
             })
             .on_drag_move(cx.listener(
@@ -1512,9 +1528,9 @@ impl NotesApp {
         let current = self.appearance;
         let current_theme = self.app_theme;
         let current_spell = self.spell_lang;
-        let updates_enabled = self.updates.enabled;
-        let checking_updates = self.checking_updates;
-        let available_update = self.available_update;
+        let updates_enabled = self.updates.prefs.enabled;
+        let checking_updates = self.updates.checking;
+        let available_update = self.updates.available;
         let appearance_icon = match current {
             Appearance::System => IconName::Monitor,
             Appearance::Light => IconName::Sun,
@@ -1545,21 +1561,15 @@ impl NotesApp {
                     tr("Apariencia", "Appearance"),
                     window,
                     cx,
-                    move |mut sub, _, _| {
-                        for appearance in Appearance::ALL {
-                            let this = for_appearance.clone();
-                            sub = sub.item(
-                                PopupMenuItem::new(appearance.label())
-                                    .checked(appearance == current)
-                                    .on_click(move |_, window, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.set_appearance(appearance, window, cx)
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        sub
+                    move |sub, _, _| {
+                        choice_items(
+                            sub,
+                            &for_appearance,
+                            &Appearance::ALL,
+                            current,
+                            Appearance::label,
+                            NotesApp::set_appearance,
+                        )
                     },
                 )
                 .submenu_with_icon(
@@ -1567,21 +1577,15 @@ impl NotesApp {
                     tr("Tema", "Theme"),
                     window,
                     cx,
-                    move |mut sub, _, _| {
-                        for app_theme in AppTheme::ALL {
-                            let this = for_theme.clone();
-                            sub = sub.item(
-                                PopupMenuItem::new(app_theme.label())
-                                    .checked(app_theme == current_theme)
-                                    .on_click(move |_, window, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.set_app_theme(app_theme, window, cx)
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        sub
+                    move |sub, _, _| {
+                        choice_items(
+                            sub,
+                            &for_theme,
+                            &AppTheme::ALL,
+                            current_theme,
+                            AppTheme::label,
+                            NotesApp::set_app_theme,
+                        )
                     },
                 )
                 .submenu_with_icon(
@@ -1596,19 +1600,15 @@ impl NotesApp {
                     tr("Ordenar notas", "Sort notes"),
                     window,
                     cx,
-                    move |mut sub, _, _| {
-                        for sort in SortOrder::ALL {
-                            let this = for_sort.clone();
-                            sub = sub.item(
-                                PopupMenuItem::new(sort_label(sort))
-                                    .checked(sort == sort_order)
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| this.set_sort_order(sort, cx))
-                                            .ok();
-                                    }),
-                            );
-                        }
-                        sub
+                    move |sub, _, _| {
+                        choice_items(
+                            sub,
+                            &for_sort,
+                            &SortOrder::ALL,
+                            sort_order,
+                            sort_label,
+                            |this, sort, _, cx| this.set_sort_order(sort, cx),
+                        )
                     },
                 )
                 .submenu_with_icon(
@@ -1616,19 +1616,15 @@ impl NotesApp {
                     tr("Ortografía", "Spelling"),
                     window,
                     cx,
-                    move |mut sub, _, _| {
-                        for lang in SpellLang::ALL {
-                            let this = for_spell.clone();
-                            sub = sub.item(
-                                PopupMenuItem::new(lang.label())
-                                    .checked(lang == current_spell)
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |this, cx| this.set_spell_lang(lang, cx))
-                                            .ok();
-                                    }),
-                            );
-                        }
-                        sub
+                    move |sub, _, _| {
+                        choice_items(
+                            sub,
+                            &for_spell,
+                            &SpellLang::ALL,
+                            current_spell,
+                            SpellLang::label,
+                            |this, lang, _, cx| this.set_spell_lang(lang, cx),
+                        )
                     },
                 )
                 // «Idioma / Language»: se encuentra sin entender el idioma actual.
@@ -1637,21 +1633,15 @@ impl NotesApp {
                     "Idioma / Language",
                     window,
                     cx,
-                    move |mut sub, _, _| {
-                        for language in Language::ALL {
-                            let this = for_language.clone();
-                            sub = sub.item(
-                                PopupMenuItem::new(language.label())
-                                    .checked(language == current_language)
-                                    .on_click(move |_, window, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.set_language(language, window, cx)
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        sub
+                    move |sub, _, _| {
+                        choice_items(
+                            sub,
+                            &for_language,
+                            &Language::ALL,
+                            current_language,
+                            Language::label,
+                            NotesApp::set_language,
+                        )
                     },
                 )
                 .separator()
@@ -1688,60 +1678,14 @@ impl NotesApp {
                     tr("Actualizaciones", "Updates"),
                     window,
                     cx,
-                    move |mut sub, _, _| {
-                        let toggle = for_updates.clone();
-                        let check = for_updates.clone();
-                        sub = sub
-                            .item(
-                                PopupMenuItem::new(trf!(
-                                    "Versión {}",
-                                    "Version {}",
-                                    Version::current()
-                                ))
-                                .disabled(true),
-                            )
-                            .separator()
-                            .item(
-                                PopupMenuItem::new(tr(
-                                    "Buscar actualizaciones",
-                                    "Check for updates",
-                                ))
-                                .checked(updates_enabled)
-                                .on_click(move |_, window, cx| {
-                                    toggle
-                                        .update(cx, |this, cx| {
-                                            this.toggle_update_checks(window, cx)
-                                        })
-                                        .ok();
-                                }),
-                            )
-                            .item(
-                                PopupMenuItem::new(if checking_updates {
-                                    tr("Comprobando…", "Checking…")
-                                } else {
-                                    tr("Comprobar ahora", "Check now")
-                                })
-                                .disabled(checking_updates)
-                                .on_click(move |_, window, cx| {
-                                    check
-                                        .update(cx, |this, cx| {
-                                            this.start_update_check(true, window, cx)
-                                        })
-                                        .ok();
-                                }),
-                            );
-                        if let Some(version) = available_update {
-                            let url = version.release_url();
-                            sub = sub.separator().item(
-                                PopupMenuItem::new(trf!(
-                                    "Ver versión {version}…",
-                                    "View version {version}…"
-                                ))
-                                .icon(Icon::new(IconName::ExternalLink))
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                            );
-                        }
-                        sub
+                    move |sub, _, _| {
+                        updates_menu_items(
+                            sub,
+                            &for_updates,
+                            updates_enabled,
+                            checking_updates,
+                            available_update,
+                        )
                     },
                 )
                 .item(
@@ -1887,6 +1831,77 @@ fn strength_meter(strength: Option<&Strength>, theme: &Theme) -> Option<AnyEleme
             )
             .into_any_element(),
     )
+}
+
+/// Las opciones de un submenú de selección única, con la actual marcada.
+fn choice_items<T: Copy + Eq + 'static>(
+    mut menu: PopupMenu,
+    this: &WeakEntity<NotesApp>,
+    choices: &[T],
+    current: T,
+    label: fn(T) -> &'static str,
+    on_select: fn(&mut NotesApp, T, &mut Window, &mut Context<NotesApp>),
+) -> PopupMenu {
+    for &choice in choices {
+        let this = this.clone();
+        menu = menu.item(
+            PopupMenuItem::new(label(choice))
+                .checked(choice == current)
+                .on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| on_select(this, choice, window, cx))
+                        .ok();
+                }),
+        );
+    }
+    menu
+}
+
+/// Opciones del submenú de actualizaciones en Ajustes.
+fn updates_menu_items(
+    mut menu: PopupMenu,
+    this: &WeakEntity<NotesApp>,
+    enabled: bool,
+    checking: bool,
+    available: Option<Version>,
+) -> PopupMenu {
+    let toggle = this.clone();
+    let check = this.clone();
+    menu = menu
+        .item(
+            PopupMenuItem::new(trf!("Versión {}", "Version {}", Version::current())).disabled(true),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(tr("Buscar actualizaciones", "Check for updates"))
+                .checked(enabled)
+                .on_click(move |_, window, cx| {
+                    toggle
+                        .update(cx, |this, cx| this.toggle_update_checks(window, cx))
+                        .ok();
+                }),
+        )
+        .item(
+            PopupMenuItem::new(if checking {
+                tr("Comprobando…", "Checking…")
+            } else {
+                tr("Comprobar ahora", "Check now")
+            })
+            .disabled(checking)
+            .on_click(move |_, window, cx| {
+                check
+                    .update(cx, |this, cx| this.start_update_check(true, window, cx))
+                    .ok();
+            }),
+        );
+    if let Some(version) = available {
+        let url = version.release_url();
+        menu = menu.separator().item(
+            PopupMenuItem::new(trf!("Ver versión {version}…", "View version {version}…"))
+                .icon(Icon::new(IconName::ExternalLink))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        );
+    }
+    menu
 }
 
 /// Las opciones de autobloqueo, con la actual marcada.

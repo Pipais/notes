@@ -289,7 +289,7 @@ impl NotesApp {
                     (None, None) => "".into(),
                 };
                 let first = first_note(&vault);
-                self.collapsed_folders = vault.collapsed_folders().iter().copied().collect();
+                self.sidebar.load_collapsed(&vault);
                 let filter =
                     cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder()));
                 let filter_subs = vec![cx.subscribe_in(
@@ -324,7 +324,7 @@ impl NotesApp {
                     self.open_note(id, window, cx);
                 }
                 // Se pidió la nota rápida con el baúl bloqueado: ahora sí.
-                if self.pending_quick_note {
+                if self.quick_note.pending {
                     self.open_quick_note(cx);
                 }
             }
@@ -389,10 +389,7 @@ impl NotesApp {
         self.save_collapsed(cx);
         self.dismiss_unlocked_panel();
         self.clear_clipboard();
-        self.collapsed_folders.clear();
-        self.folder_anims.clear();
-        self.trash_anim = None;
-        self._sidebar_anim = None;
+        self.sidebar.clear_on_lock();
         synthetic_input::set_vault_open(false);
         self.about = None;
         self.show_lock_screen(false, window, cx);

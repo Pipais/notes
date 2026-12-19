@@ -79,12 +79,13 @@ impl NotesApp {
                 }
                 // Acabada la grabación, vuelve el atajo global (quizá con otra combinación).
                 if panel.recording.is_none() {
-                    self.hotkey_problem = self
-                        .global_hotkey
+                    self.quick_note.hotkey_problem = self
+                        .quick_note
+                        .hotkey
                         .set(self.shortcuts.get(Command::QuickNote))
                         .err()
                         .map(Into::into);
-                    if let Some(problem) = &self.hotkey_problem {
+                    if let Some(problem) = &self.quick_note.hotkey_problem {
                         panel.message = Some(problem.clone());
                     }
                 }
@@ -154,7 +155,7 @@ impl NotesApp {
         self.dismiss_unlocked_panel();
         let panel = ShortcutsPanel {
             recording: None,
-            message: self.hotkey_problem.clone(),
+            message: self.quick_note.hotkey_problem.clone(),
         };
         self.open_panel(Panel::Shortcuts(panel), cx);
         // Que el foco salga del editor: lo que se teclee aquí no debe ir a la nota.
@@ -168,19 +169,20 @@ impl NotesApp {
             panel.recording = Some(command);
             panel.message = None;
             // Mientras se graba, el atajo global no se lleva la pulsación.
-            let _ = self.global_hotkey.set(None);
+            let _ = self.quick_note.hotkey.set(None);
             cx.notify();
         }
     }
 
     /// Registra en el sistema el atajo de la nota rápida. Devuelve el aviso si no se pudo.
     pub(super) fn sync_global_hotkey(&mut self) -> Option<SharedString> {
-        self.hotkey_problem = self
-            .global_hotkey
+        self.quick_note.hotkey_problem = self
+            .quick_note
+            .hotkey
             .set(self.shortcuts.get(Command::QuickNote))
             .err()
             .map(Into::into);
-        self.hotkey_problem.clone()
+        self.quick_note.hotkey_problem.clone()
     }
 
     fn reset_shortcuts(&mut self, cx: &mut Context<Self>) {
