@@ -114,9 +114,15 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
     markdown.rs          Clasificación de bloques (incluidos bloques de código cercados),
                          estilos en línea, validación de enlaces seguros (`https`/`http`/
                          `mailto`) y proyección bidireccional Live Preview.
-    view.rs              Entidad GPUI, `EntityInputHandler`, columna centrada (~740 px),
-                         modo «Ver Markdown sin formato», apertura de enlaces con
-                         `⌘+clic`/`Ctrl+clic` y renderizado de líneas de altura variable.
+    view.rs              Entidad GPUI `MarkdownEditor`, estado agrupado, API pública,
+                         modo «Ver Markdown sin formato», búsqueda y `Render`.
+    layout.rs            Caché de layout moldeado en columna centrada (~740 px),
+                         métricas de altura variable, `prepaint` y hit-testing.
+    paint.rs             Pintado en canvas (bloques de código, selecciones, casillas,
+                         cursor y barra de desplazamiento).
+    input.rs             Teclado, ratón, arrastre con autoscroll, enlaces con
+                         `⌘+clic`/`Ctrl+clic` e `EntityInputHandler` (IME).
+    spell.rs             Corrector ortográfico en el editor y menú de sugerencias.
   src/note_search.rs   Buscar en todas las notas (título, cuerpo y nombres de adjuntos,
                        sin mayúsculas ni tildes) y el fragmento de texto o adjunto de cada
                        resultado.
