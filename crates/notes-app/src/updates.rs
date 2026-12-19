@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::i18n::tr;
+
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/Pipais/notes/releases/latest";
 const RELEASE_TAG_BASE_URL: &str = "https://github.com/Pipais/notes/releases/tag/v";
 /// Tiempo mínimo entre comprobaciones automáticas (24 horas).
@@ -204,17 +206,34 @@ fn fetch_latest() -> Result<Version, String> {
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
-        .map_err(|_| "No se pudo conectar con GitHub para comprobar actualizaciones".to_string())?;
+        .map_err(|_| {
+            tr(
+                "No se pudo conectar con GitHub para comprobar actualizaciones",
+                "Could not connect to GitHub to check for updates",
+            )
+            .to_string()
+        })?;
 
     let body = response
         .body_mut()
         .with_config()
         .limit(MAX_BODY_BYTES)
         .read_to_string()
-        .map_err(|_| "Respuesta inválida al comprobar actualizaciones".to_string())?;
+        .map_err(|_| {
+            tr(
+                "Respuesta inválida al comprobar actualizaciones",
+                "Invalid response while checking for updates",
+            )
+            .to_string()
+        })?;
 
-    parse_github_release(&body)
-        .ok_or_else(|| "No se pudo leer la versión publicada en GitHub".to_string())
+    parse_github_release(&body).ok_or_else(|| {
+        tr(
+            "No se pudo leer la versión publicada en GitHub",
+            "Could not read the version published on GitHub",
+        )
+        .to_string()
+    })
 }
 
 /// Extrae `tag_name` del JSON de GitHub ignorando borradores, prereleases y cualquier URL.

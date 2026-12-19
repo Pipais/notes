@@ -1,5 +1,7 @@
 # notes
 
+**Español** · [English](README.en.md)
+
 Notas cifradas para macOS que un agente de IA no puede leer, ni siquiera mientras las
 tienes abiertas delante.
 
@@ -153,6 +155,9 @@ Debian 13: [docs/debian.md](docs/debian.md).
   barra de formato plegable en la cabecera y modo «Ver Markdown sin formato» en el menú
   `⋯`, con columna de lectura centrada y buffer/deshacer en `Zeroizing`), que se guarda
   cifrado mientras escribes.
+- Interfaz en español o en inglés (Ajustes → Idioma / Language, o el botón de debajo de
+  la tarjeta de la pantalla de bloqueo). Cambia al momento; la elección se guarda en el
+  archivo `idioma`, junto a los baúles.
 - Varios baúles, cada uno con su contraseña: se elige cuál abrir en la pantalla de
   bloqueo, y sale el último que abriste. Con el baúl abierto, en Ajustes → Baúl… se le
   cambia el nombre o se elimina (zona "Peligro": hay que escribir su nombre, y va a la

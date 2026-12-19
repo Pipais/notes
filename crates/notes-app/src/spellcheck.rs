@@ -26,6 +26,7 @@ use flate2::read::GzDecoder;
 use notes_core::Zeroizing;
 use spellbook::Dictionary;
 
+use crate::i18n::tr;
 use crate::markdown_editor::markdown::{LineKind, classify_document, project_line_with_kind};
 
 static ES_AFF_GZ: &[u8] = include_bytes!("../dictionaries/es_ES.aff.gz");
@@ -58,10 +59,10 @@ impl SpellLang {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Both => "Español e inglés",
-            Self::Spanish => "Español",
-            Self::English => "Inglés",
-            Self::Off => "Desactivado",
+            Self::Both => tr("Español e inglés", "Spanish and English"),
+            Self::Spanish => tr("Español", "Spanish"),
+            Self::English => tr("Inglés", "English"),
+            Self::Off => tr("Desactivado", "Off"),
         }
     }
 

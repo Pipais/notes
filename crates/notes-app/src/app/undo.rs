@@ -14,6 +14,9 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use notes_core::{DeletedNotes, FolderRemoval, NoteId};
 
+use crate::i18n::tr;
+use crate::trf;
+
 use super::{NotesApp, Screen};
 
 /// Cuánto se ofrece deshacer.
@@ -109,9 +112,9 @@ impl NotesApp {
         match pending.action {
             UndoAction::Trashed { notes, open } => {
                 let done = if notes.len() == 1 {
-                    "Nota recuperada"
+                    tr("Nota recuperada", "Note restored")
                 } else {
-                    "Notas recuperadas"
+                    tr("Notas recuperadas", "Notes restored")
                 };
                 let restored =
                     self.change_vault(done, |v| notes.iter().try_for_each(|&id| v.restore(id)), cx);
@@ -121,9 +124,17 @@ impl NotesApp {
             }
             UndoAction::Folder { removal, open } => {
                 let done = match removal.folder_count() {
-                    0 | 1 => "Carpeta recuperada".to_string(),
-                    2 => "Carpeta recuperada con su subcarpeta".to_string(),
-                    n => format!("Carpeta recuperada con sus {} subcarpetas", n - 1),
+                    0 | 1 => tr("Carpeta recuperada", "Folder restored").to_string(),
+                    2 => tr(
+                        "Carpeta recuperada con su subcarpeta",
+                        "Folder restored with its subfolder",
+                    )
+                    .to_string(),
+                    n => trf!(
+                        "Carpeta recuperada con sus {} subcarpetas",
+                        "Folder restored with its {} subfolders",
+                        n - 1
+                    ),
                 };
                 let restored = self.change_vault(
                     done,
@@ -139,9 +150,15 @@ impl NotesApp {
             }
             UndoAction::Deleted { notes, open } => {
                 let done = if notes.len() == 1 {
-                    "Nota recuperada en la papelera"
+                    tr(
+                        "Nota recuperada en la papelera",
+                        "Note restored to the trash",
+                    )
                 } else {
-                    "Notas recuperadas en la papelera"
+                    tr(
+                        "Notas recuperadas en la papelera",
+                        "Notes restored to the trash",
+                    )
                 };
                 let restored = self.change_vault(
                     done,
@@ -176,7 +193,7 @@ impl NotesApp {
                         .tab_stop(false)
                         .ghost()
                         .xsmall()
-                        .label("Deshacer")
+                        .label(tr("Deshacer", "Undo"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.undo_deletion(window, cx)),
                         ),

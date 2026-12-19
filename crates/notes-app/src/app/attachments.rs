@@ -12,6 +12,8 @@ use gpui_kit::*;
 use notes_core::{AttachmentId, MAX_ATTACHMENT_BYTES, NoteId, Vault, Zeroizing};
 
 use crate::attachments::PastePayload;
+use crate::i18n::{self, tr};
+use crate::trf;
 
 use super::editor::Editor;
 use super::{NotesApp, Screen, Unlocked, icon_button};
@@ -23,7 +25,7 @@ impl NotesApp {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Adjuntar".into()),
+            prompt: Some(tr("Adjuntar", "Attach").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else {
@@ -95,7 +97,7 @@ impl NotesApp {
                 crate::clipboard::ReadImage::TooLarge(len) => {
                     if let Screen::Unlocked(u) = &mut self.screen {
                         u.status = if trashed {
-                            "Restaura la nota para adjuntarle imágenes".into()
+                            restore_to_attach_images().into()
                         } else {
                             image_too_large_message(len).into()
                         };
@@ -118,7 +120,11 @@ impl NotesApp {
             }
             PastePayload::UnsupportedImage => {
                 if !trashed && let Screen::Unlocked(u) = &mut self.screen {
-                    u.status = "Formato de imagen del portapapeles no compatible".into();
+                    u.status = tr(
+                        "Formato de imagen del portapapeles no compatible",
+                        "Unsupported clipboard image format",
+                    )
+                    .into();
                     cx.notify();
                 }
                 true
@@ -154,7 +160,7 @@ impl NotesApp {
             return;
         };
         if editor.trashed {
-            u.status = "Restaura la nota para adjuntarle imágenes".into();
+            u.status = restore_to_attach_images().into();
             cx.notify();
             return;
         }
@@ -182,8 +188,15 @@ impl NotesApp {
             .and_then(|_| u.vault.save());
         drop(bytes);
         u.status = match result {
-            Ok(()) => "Imagen pegada y cifrada".into(),
-            Err(e) => format!("Error al adjuntar la imagen: {e}").into(),
+            Ok(()) => tr("Imagen pegada y cifrada", "Image pasted and encrypted").into(),
+            Err(e) => {
+                let e = i18n::vault_error(&e);
+                trf!(
+                    "Error al adjuntar la imagen: {e}",
+                    "Error attaching the image: {e}"
+                )
+                .into()
+            }
         };
         self.reload_images();
         cx.notify();
@@ -207,7 +220,11 @@ impl NotesApp {
             return;
         };
         if editor.trashed {
-            u.status = "Restaura la nota para adjuntarle archivos".into();
+            u.status = tr(
+                "Restaura la nota para adjuntarle archivos",
+                "Restore the note to attach files to it",
+            )
+            .into();
             cx.notify();
             return;
         }
@@ -218,11 +235,11 @@ impl NotesApp {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "archivo".into());
+                .unwrap_or_else(|| tr("archivo", "file").into());
             let result = crate::attachments::read_for_attaching(path).and_then(|data| {
                 u.vault
                     .add_attachment(note, name.clone(), &data)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| i18n::vault_error(&e))
             });
             match result {
                 Ok(_) => added += 1,
@@ -231,11 +248,19 @@ impl NotesApp {
         }
         let saved = if added > 0 { u.vault.save() } else { Ok(()) };
         u.status = match (saved, problems.is_empty()) {
-            (Err(e), _) => format!("Error al guardar: {e}").into(),
-            (Ok(()), true) if added == 1 => "Archivo adjuntado".into(),
-            (Ok(()), true) => format!("{added} archivos adjuntados").into(),
+            (Err(e), _) => {
+                let e = i18n::vault_error(&e);
+                trf!("Error al guardar: {e}", "Error saving: {e}").into()
+            }
+            (Ok(()), true) if added == 1 => tr("Archivo adjuntado", "File attached").into(),
+            (Ok(()), true) => trf!("{added} archivos adjuntados", "{added} files attached").into(),
             (Ok(()), false) => {
-                format!("Adjuntados {added}; no se pudo con {}", problems.join("; ")).into()
+                let problems = problems.join("; ");
+                trf!(
+                    "Adjuntados {added}; no se pudo con {problems}",
+                    "Attached {added}; could not attach {problems}"
+                )
+                .into()
             }
         };
         self.reload_images();
@@ -252,7 +277,11 @@ impl NotesApp {
     }
 
     fn remove_attachment(&mut self, note: NoteId, id: AttachmentId, cx: &mut Context<Self>) {
-        if self.change_vault("Adjunto quitado", |v| v.remove_attachment(note, id), cx) {
+        if self.change_vault(
+            tr("Adjunto quitado", "Attachment removed"),
+            |v| v.remove_attachment(note, id),
+            cx,
+        ) {
             if let Screen::Unlocked(u) = &mut self.screen
                 && u.viewer == Some((note, id))
             {
@@ -309,17 +338,24 @@ impl NotesApp {
         let result = u
             .vault
             .read_attachment(note, id)
-            .map_err(|e| e.to_string())
+            .map_err(|e| i18n::vault_error(&e))
             .and_then(|data| {
                 crate::attachments::write_plain_copy(dest, &data).map_err(|e| e.to_string())
             });
         u.status = match result {
-            Ok(()) => format!(
-                "Copia sin cifrar guardada en {}. Bórrala cuando ya no la necesites.",
-                dest.display()
+            Ok(()) => {
+                let dest = dest.display();
+                trf!(
+                    "Copia sin cifrar guardada en {dest}. Bórrala cuando ya no la necesites.",
+                    "Unencrypted copy saved to {dest}. Delete it when you no longer need it."
+                )
+                .into()
+            }
+            Err(e) => trf!(
+                "No se pudo guardar la copia: {e}",
+                "Could not save the copy: {e}"
             )
             .into(),
-            Err(e) => format!("No se pudo guardar la copia: {e}").into(),
         };
         cx.notify();
     }
@@ -364,37 +400,39 @@ impl NotesApp {
         let chips = note.attachments().iter().enumerate().map(|(ix, a)| {
             let id = a.id();
             let this = cx.entity().downgrade();
-            let menu = icon_button(("att-menu", ix), IconName::Ellipsis, "Opciones del adjunto")
-                .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                    let for_save = this.clone();
-                    let mut menu = menu.item(
-                        PopupMenuItem::new("Guardar una copia sin cifrar…")
-                            .icon(Icon::new(IconName::HardDrive))
-                            .on_click(move |_, window, cx| {
-                                for_save
-                                    .update(cx, |this, cx| {
-                                        this.save_attachment_copy(note_id, id, window, cx)
-                                    })
+            let menu = icon_button(
+                ("att-menu", ix),
+                IconName::Ellipsis,
+                tr("Opciones del adjunto", "Attachment options"),
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                let for_save = this.clone();
+                let mut menu = menu.item(
+                    PopupMenuItem::new(save_plain_copy())
+                        .icon(Icon::new(IconName::HardDrive))
+                        .on_click(move |_, window, cx| {
+                            for_save
+                                .update(cx, |this, cx| {
+                                    this.save_attachment_copy(note_id, id, window, cx)
+                                })
+                                .ok();
+                        }),
+                );
+                if !trashed {
+                    let for_remove = this.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new(tr("Quitar", "Remove"))
+                            .icon(Icon::new(IconName::Trash).text_color(danger))
+                            .danger()
+                            .on_click(move |_, _, cx| {
+                                for_remove
+                                    .update(cx, |this, cx| this.remove_attachment(note_id, id, cx))
                                     .ok();
                             }),
                     );
-                    if !trashed {
-                        let for_remove = this.clone();
-                        menu = menu.separator().item(
-                            PopupMenuItem::new("Quitar")
-                                .icon(Icon::new(IconName::Trash).text_color(danger))
-                                .danger()
-                                .on_click(move |_, _, cx| {
-                                    for_remove
-                                        .update(cx, |this, cx| {
-                                            this.remove_attachment(note_id, id, cx)
-                                        })
-                                        .ok();
-                                }),
-                        );
-                    }
-                    menu
-                });
+                }
+                menu
+            });
             let preview = match editor.images.get(&id) {
                 Some(image) => div()
                     .id(("att-preview", ix))
@@ -454,7 +492,11 @@ impl NotesApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("Adjuntos ({})", note.attachments().len())),
+                        .child(trf!(
+                            "Adjuntos ({})",
+                            "Attachments ({})",
+                            note.attachments().len()
+                        )),
                 )
                 .child(div().flex().flex_wrap().gap_2().children(chips))
                 .into_any_element(),
@@ -533,17 +575,16 @@ impl NotesApp {
                                     .tab_stop(false)
                                     .small()
                                     .outline()
-                                    .label("Guardar una copia sin cifrar…")
+                                    .label(save_plain_copy())
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.save_attachment_copy(note, id, window, cx)
                                     })),
                             )
                             .child(
-                                icon_button("viewer-close", IconName::Close, "Cerrar").on_click(
-                                    cx.listener(|this, _, window, cx| {
+                                icon_button("viewer-close", IconName::Close, tr("Cerrar", "Close"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_viewer(window, cx)
-                                    }),
-                                ),
+                                    })),
                             ),
                     ),
             )
@@ -563,11 +604,23 @@ impl NotesApp {
 }
 
 fn image_too_large_message(len: usize) -> String {
-    format!(
-        "La imagen pasa de {} (tiene {})",
-        crate::attachments::human_size(MAX_ATTACHMENT_BYTES as u64),
-        crate::attachments::human_size(len as u64),
+    let max = crate::attachments::human_size(MAX_ATTACHMENT_BYTES as u64);
+    let size = crate::attachments::human_size(len as u64);
+    trf!(
+        "La imagen pasa de {max} (tiene {size})",
+        "The image is over {max} (it has {size})"
     )
+}
+
+fn restore_to_attach_images() -> &'static str {
+    tr(
+        "Restaura la nota para adjuntarle imágenes",
+        "Restore the note to attach images to it",
+    )
+}
+
+fn save_plain_copy() -> &'static str {
+    tr("Guardar una copia sin cifrar…", "Save an unencrypted copy…")
 }
 
 /// Descifra en memoria las imágenes adjuntas de una nota, para pintarlas.

@@ -7,6 +7,9 @@
 
 use std::time::Duration;
 
+use crate::i18n::tr;
+use crate::trf;
+
 /// Opciones del menú, en segundos. `None`: solo al suspender o al bloquear la pantalla.
 pub const CHOICES: [Option<u32>; 6] = [
     Some(60),
@@ -29,13 +32,17 @@ pub fn after(secs: Option<u32>) -> Option<Duration> {
 /// Texto de la opción en el menú.
 pub fn label(secs: Option<u32>) -> String {
     match secs {
-        None => "Solo al suspender o bloquear la pantalla".into(),
+        None => tr(
+            "Solo al suspender o bloquear la pantalla",
+            "Only on sleep or screen lock",
+        )
+        .into(),
         Some(s) => {
             let minutes = s.max(MIN_SECS) / 60;
             match minutes {
-                60 => "1 hora".into(),
-                1 => "1 minuto".into(),
-                m => format!("{m} minutos"),
+                60 => tr("1 hora", "1 hour").into(),
+                1 => tr("1 minuto", "1 minute").into(),
+                m => trf!("{m} minutos", "{m} minutes"),
             }
         }
     }
@@ -44,13 +51,24 @@ pub fn label(secs: Option<u32>) -> String {
 /// Texto de la barra de estado.
 pub fn status(secs: Option<u32>) -> String {
     match secs {
-        None => "Se bloquea al suspender o bloquear la pantalla".into(),
+        None => tr(
+            "Se bloquea al suspender o bloquear la pantalla",
+            "Locks on sleep or screen lock",
+        )
+        .into(),
         Some(s) => {
             let minutes = s.max(MIN_SECS) / 60;
             if minutes == 60 {
-                "Se bloquea tras 1 hora sin actividad".into()
+                tr(
+                    "Se bloquea tras 1 hora sin actividad",
+                    "Locks after 1 hour of inactivity",
+                )
+                .into()
             } else {
-                format!("Se bloquea tras {minutes} min sin actividad")
+                trf!(
+                    "Se bloquea tras {minutes} min sin actividad",
+                    "Locks after {minutes} min of inactivity"
+                )
             }
         }
     }

@@ -26,7 +26,7 @@ pub fn file_name(title: &str, extension: &str) -> String {
     let clean = clean.trim().trim_start_matches('.').trim();
     let short: String = clean.chars().take(60).collect();
     let base = if short.trim().is_empty() {
-        "Nota"
+        crate::i18n::tr("Nota", "Note")
     } else {
         short.trim()
     };

@@ -10,10 +10,12 @@
 //!
 //! En builds de depuración, `NOTES_ALLOW_DEBUGGER=1` desactiva el bloqueo del depurador.
 
+use crate::i18n::Text;
+
 /// Resultado del endurecimiento, para mostrarlo en la interfaz.
 #[derive(Clone, Debug, Default)]
 pub struct Hardening {
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Text>,
 }
 
 pub fn harden_process() -> Hardening {
@@ -25,8 +27,10 @@ pub fn harden_process() -> Hardening {
     let allow_debugger =
         cfg!(debug_assertions) && std::env::var_os("NOTES_ALLOW_DEBUGGER").is_some();
     if allow_debugger {
-        h.warnings
-            .push("Depurador permitido (NOTES_ALLOW_DEBUGGER, solo desarrollo)".into());
+        h.warnings.push(Text::new(
+            "Depurador permitido (NOTES_ALLOW_DEBUGGER, solo desarrollo)",
+            "Debugger allowed (NOTES_ALLOW_DEBUGGER, development only)",
+        ));
     } else {
         deny_debugger(&mut h);
     }
@@ -42,8 +46,10 @@ fn disable_core_dumps(h: &mut Hardening) {
     };
     // SAFETY: llamada al sistema con un puntero a una estructura válida.
     if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &zero) } != 0 {
-        h.warnings
-            .push("No se pudieron desactivar los volcados de memoria".into());
+        h.warnings.push(Text::new(
+            "No se pudieron desactivar los volcados de memoria",
+            "Could not disable memory dumps",
+        ));
     }
 }
 
@@ -51,7 +57,10 @@ fn disable_core_dumps(h: &mut Hardening) {
 fn deny_debugger(h: &mut Hardening) {
     // SAFETY: PT_DENY_ATTACH no usa los demás argumentos.
     if unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) } != 0 {
-        h.warnings.push("No se pudo bloquear el depurador".into());
+        h.warnings.push(Text::new(
+            "No se pudo bloquear el depurador",
+            "Could not block debuggers",
+        ));
     }
 }
 
@@ -60,12 +69,17 @@ fn deny_debugger(h: &mut Hardening) {
     // Con DUMPABLE=0, /proc/<pid>/mem pasa a ser de root y ptrace del mismo usuario falla.
     // SAFETY: prctl con argumentos enteros.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
-        h.warnings.push("No se pudo bloquear el depurador".into());
+        h.warnings.push(Text::new(
+            "No se pudo bloquear el depurador",
+            "Could not block debuggers",
+        ));
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn deny_debugger(h: &mut Hardening) {
-    h.warnings
-        .push("Protección de memoria aún no implementada en este sistema".into());
+    h.warnings.push(Text::new(
+        "Protección de memoria aún no implementada en este sistema",
+        "Memory protection is not implemented on this system yet",
+    ));
 }

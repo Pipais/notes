@@ -10,7 +10,9 @@ use gpui_kit::*;
 use notes_core::FolderId;
 
 use super::{NotesApp, Screen, centered_panel};
+use crate::i18n::{self, tr};
 use crate::import::DirFolder;
+use crate::trf;
 
 pub(super) struct ImportPanel {
     /// Notas importadas.
@@ -33,7 +35,7 @@ impl NotesApp {
             files: true,
             directories: true,
             multiple: true,
-            prompt: Some("Importar".into()),
+            prompt: Some(tr("Importar", "Import").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = answer.await else {
@@ -92,7 +94,7 @@ impl NotesApp {
                         folder = Some(id);
                     }
                     Err(e) => {
-                        error = Some(e.to_string());
+                        error = Some(i18n::vault_error(&e));
                         break 'groups;
                     }
                 }
@@ -109,7 +111,7 @@ impl NotesApp {
                                 imported += 1;
                                 first.get_or_insert(id);
                             }
-                            Err(e) => skipped.push((file.clone(), e.to_string())),
+                            Err(e) => skipped.push((file.clone(), i18n::vault_error(&e))),
                         }
                     }
                     Err(reason) => skipped.push((file.clone(), reason)),
@@ -117,11 +119,11 @@ impl NotesApp {
             }
         }
         if let Err(e) = u.vault.save() {
-            error = Some(e.to_string());
+            error = Some(i18n::vault_error(&e));
         }
         u.status = match error {
-            Some(e) => format!("Error al importar: {e}").into(),
-            None => format!("Importadas {imported} notas").into(),
+            Some(e) => trf!("Error al importar: {e}", "Import error: {e}").into(),
+            None => trf!("Importadas {imported} notas", "Imported {imported} notes").into(),
         };
         if let Some(id) = first {
             self.open_note(id, window, cx);
@@ -153,9 +155,13 @@ impl NotesApp {
     pub(super) fn render_import_panel(&self, panel: &ImportPanel, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let summary = match panel.imported {
-            0 => "No se ha importado ninguna nota.".to_string(),
-            1 => "Se ha importado 1 nota.".to_string(),
-            n => format!("Se han importado {n} notas."),
+            0 => tr(
+                "No se ha importado ninguna nota.",
+                "No notes were imported.",
+            )
+            .to_string(),
+            1 => tr("Se ha importado 1 nota.", "1 note was imported.").to_string(),
+            n => trf!("Se han importado {n} notas.", "{n} notes were imported."),
         };
         let mut card = div()
             .v_flex()
@@ -165,7 +171,7 @@ impl NotesApp {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Importar notas"),
+                    .child(tr("Importar notas", "Import notes")),
             )
             .child(div().text_sm().child(summary));
         if !panel.folders.is_empty() {
@@ -173,7 +179,11 @@ impl NotesApp {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Carpetas nuevas: {}.", panel.folders.join(", "))),
+                    .child(trf!(
+                        "Carpetas nuevas: {}.",
+                        "New folders: {}.",
+                        panel.folders.join(", ")
+                    )),
             );
         }
         if !panel.skipped.is_empty() {
@@ -188,14 +198,22 @@ impl NotesApp {
                     .child(format!("{name}: {reason}"))
             });
             card = card
-                .child(div().text_sm().child("No se han importado:"))
+                .child(
+                    div()
+                        .text_sm()
+                        .child(tr("No se han importado:", "Not imported:")),
+                )
                 .child(div().v_flex().gap_1().children(shown));
             if panel.skipped.len() > 8 {
                 card = card.child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("… y {} más.", panel.skipped.len() - 8)),
+                        .child(trf!(
+                            "… y {} más.",
+                            "… and {} more.",
+                            panel.skipped.len() - 8
+                        )),
                 );
             }
         }
@@ -208,11 +226,14 @@ impl NotesApp {
                     .rounded_lg()
                     .border_1()
                     .border_color(theme.warning)
-                    .child(div().text_sm().child(
+                    .child(div().text_sm().child(tr(
                         "Los archivos originales siguen sin cifrar en el disco, donde cualquier \
                          programa puede leerlos. Las notas ya están en el baúl: si no los \
                          necesitas, bórralos (y vacía la Papelera).",
-                    ))
+                        "The original files are still unencrypted on disk, where any program \
+                         can read them. The notes are already in the vault: if you don't need \
+                         them, delete them (and empty the Trash).",
+                    )))
                     .child({
                         let first = panel.sources.first().cloned();
                         div().h_flex().child(
@@ -220,9 +241,15 @@ impl NotesApp {
                                 .tab_stop(false)
                                 .outline()
                                 .label(if cfg!(target_os = "macos") {
-                                    "Mostrar los originales en el Finder"
+                                    tr(
+                                        "Mostrar los originales en el Finder",
+                                        "Show the originals in Finder",
+                                    )
                                 } else {
-                                    "Mostrar los originales en el gestor de archivos"
+                                    tr(
+                                        "Mostrar los originales en el gestor de archivos",
+                                        "Show the originals in the file manager",
+                                    )
                                 })
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     if let Some(path) = &first {
@@ -238,7 +265,7 @@ impl NotesApp {
                 Button::new("close-import")
                     .tab_stop(false)
                     .primary()
-                    .label("Listo")
+                    .label(tr("Listo", "Done"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.close_import_panel(window, cx)),
                     ),

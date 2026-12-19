@@ -13,6 +13,7 @@ mod dates;
 mod glass;
 mod global_hotkey;
 mod hardening;
+mod i18n;
 mod import;
 mod markdown_editor;
 mod note_search;
@@ -39,11 +40,12 @@ fn main() {
     // Lo primero, antes de que exista ningún secreto en memoria.
     let mut hardening = hardening::harden_process();
     if accessibility::allowed() {
-        hardening.warnings.push(
+        hardening.warnings.push(i18n::Text::new(
             "Accesibilidad activada (NOTES_ALLOW_ACCESSIBILITY, solo desarrollo): otros \
-             programas pueden leer las notas"
-                .into(),
-        );
+             programas pueden leer las notas",
+            "Accessibility enabled (NOTES_ALLOW_ACCESSIBILITY, development only): other \
+             programs can read the notes",
+        ));
     }
 
     let vaults = match paths::vaults() {
@@ -53,6 +55,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // El idioma, antes de pintar nada (el archivo `idioma` va junto a los baúles).
+    i18n::set(i18n::Language::load(&i18n::settings_path(vaults.dir())));
 
     // Sin accesibilidad, para que otros programas no lean las notas (ver accessibility.rs).
     let app = accessibility::application().with_assets(assets::AppAssets);
@@ -87,15 +91,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         {
             cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-            cx.set_menus(vec![Menu {
-                name: "notes".into(),
-                items: vec![
-                    MenuItem::action("Acerca de notes", About),
-                    MenuItem::separator(),
-                    MenuItem::action("Salir de notes", Quit),
-                ],
-                disabled: false,
-            }]);
+            set_menus(cx);
         }
         #[cfg(not(target_os = "macos"))]
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
@@ -138,4 +134,20 @@ fn main() {
         .expect("no se pudo abrir la ventana");
         cx.activate(true);
     });
+}
+
+/// El menú de la app en macOS, en el idioma de la interfaz (se rehace al cambiarlo).
+pub fn set_menus(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    cx.set_menus(vec![Menu {
+        name: "notes".into(),
+        items: vec![
+            MenuItem::action(i18n::tr("Acerca de notes", "About notes"), About),
+            MenuItem::separator(),
+            MenuItem::action(i18n::tr("Salir de notes", "Quit notes"), Quit),
+        ],
+        disabled: false,
+    }]);
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
 }

@@ -275,6 +275,7 @@ se acepta a propósito: el único objetivo de la app es que otro programa no pue
   registros que un agente sí podría leer.
 - **Cómo:** la app no escribe nada sin cifrar salvo unos pocos archivos pequeños de
   preferencias junto a los baúles: `apariencia` (modo claro u oscuro), `tema` (tema visual),
+  `idioma` (el de la interfaz: `es` o `en`),
   `ortografia` (idioma del corrector: `es+en`, `es`, `en` o `no`), `ultimo-baul` (el nombre
   del último baúl abierto, para que salga elegido al volver), `atajos` (las combinaciones
   de teclas), `barra-lateral` (su ancho) y `actualizaciones` (si activas la comprobación

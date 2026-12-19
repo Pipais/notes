@@ -16,17 +16,25 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::Keystroke;
 
+use crate::i18n::tr;
+
 /// Modificadores válidos, en el estilo del sistema actual, para los avisos de la interfaz.
-#[cfg(target_os = "macos")]
-pub const MODIFIER_NAMES: &str = "⌘, ⌃ o ⌥";
-#[cfg(not(target_os = "macos"))]
-pub const MODIFIER_NAMES: &str = "Ctrl, Alt o Super";
+pub fn modifier_names() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("⌘, ⌃ o ⌥", "⌘, ⌃ or ⌥")
+    } else {
+        tr("Ctrl, Alt o Super", "Ctrl, Alt or Super")
+    }
+}
 
 /// Nombre de la tecla para dejar una orden sin atajo en el panel de atajos.
-#[cfg(target_os = "macos")]
-pub const CLEAR_KEY_NAME: &str = "⌫";
-#[cfg(not(target_os = "macos"))]
-pub const CLEAR_KEY_NAME: &str = "Retroceso";
+pub fn clear_key_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌫"
+    } else {
+        tr("Retroceso", "Backspace")
+    }
+}
 
 /// Lo que se puede hacer con un atajo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,16 +73,22 @@ impl Command {
 
     pub fn label(self) -> &'static str {
         match self {
-            Command::SearchAll => "Buscar en todas las notas",
-            Command::NewNote => "Nueva nota",
-            Command::NewFolder => "Nueva carpeta",
-            Command::PreviousNote => "Nota de arriba",
-            Command::NextNote => "Nota de abajo",
-            Command::FindInNote => "Buscar en la nota",
-            Command::DeleteNote => "Mandar la nota a la papelera",
-            Command::ToggleSidebar => "Mostrar u ocultar la barra lateral",
-            Command::Lock => "Bloquear",
-            Command::QuickNote => "Nota rápida, desde cualquier app",
+            Command::SearchAll => tr("Buscar en todas las notas", "Search all notes"),
+            Command::NewNote => tr("Nueva nota", "New note"),
+            Command::NewFolder => tr("Nueva carpeta", "New folder"),
+            Command::PreviousNote => tr("Nota de arriba", "Previous note"),
+            Command::NextNote => tr("Nota de abajo", "Next note"),
+            Command::FindInNote => tr("Buscar en la nota", "Find in note"),
+            Command::DeleteNote => tr("Mandar la nota a la papelera", "Move the note to the trash"),
+            Command::ToggleSidebar => tr(
+                "Mostrar u ocultar la barra lateral",
+                "Show or hide the sidebar",
+            ),
+            Command::Lock => tr("Bloquear", "Lock"),
+            Command::QuickNote => tr(
+                "Nota rápida, desde cualquier app",
+                "Quick note, from any app",
+            ),
         }
     }
 
@@ -261,7 +275,7 @@ impl Shortcut {
             "enter" => (false, "↩".into()),
             "escape" => (false, "⎋".into()),
             "tab" => (false, "⇥".into()),
-            "space" => (false, "Espacio".into()),
+            "space" => (false, tr("Espacio", "Space").into()),
             k => (false, k.to_uppercase()),
         };
         if fn_key {
@@ -281,34 +295,35 @@ impl Shortcut {
         s
     }
 
-    /// Formato de Linux y Windows en español: `Ctrl+Mayús+F`, `Ctrl+RePág`, `Alt+N`, `Super+L`.
+    /// Formato de Linux y Windows: `Ctrl+Mayús+F`, `Ctrl+RePág`, `Alt+N`, `Super+L` (en
+    /// inglés, `Ctrl+Shift+F`, `Ctrl+PgUp`).
     fn display_standard(&self) -> String {
         let mut parts: Vec<String> = Vec::with_capacity(5);
         for (on, label) in [
             (self.ctrl, "Ctrl"),
             (self.alt, "Alt"),
             (self.cmd, "Super"),
-            (self.shift, "Mayús"),
+            (self.shift, tr("Mayús", "Shift")),
         ] {
             if on {
                 parts.push(label.to_string());
             }
         }
         let key = match self.key.as_str() {
-            "pageup" => "RePág".to_string(),
-            "pagedown" => "AvPág".to_string(),
-            "home" => "Inicio".to_string(),
-            "end" => "Fin".to_string(),
+            "pageup" => tr("RePág", "PgUp").to_string(),
+            "pagedown" => tr("AvPág", "PgDn").to_string(),
+            "home" => tr("Inicio", "Home").to_string(),
+            "end" => tr("Fin", "End").to_string(),
             "up" => "↑".to_string(),
             "down" => "↓".to_string(),
             "left" => "←".to_string(),
             "right" => "→".to_string(),
-            "backspace" => "Retroceso".to_string(),
-            "delete" => "Supr".to_string(),
-            "enter" => "Intro".to_string(),
+            "backspace" => tr("Retroceso", "Backspace").to_string(),
+            "delete" => tr("Supr", "Del").to_string(),
+            "enter" => tr("Intro", "Enter").to_string(),
             "escape" => "Esc".to_string(),
             "tab" => "Tab".to_string(),
-            "space" => "Espacio".to_string(),
+            "space" => tr("Espacio", "Space").to_string(),
             "insert" => "Insert".to_string(),
             k => k.to_uppercase(),
         };

@@ -6,7 +6,9 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use notes_core::{Error as VaultError, NewKeys, Zeroizing};
 
+use crate::i18n::{self, tr};
 use crate::password_strength::{self, Strength};
+use crate::{text, trf};
 
 use super::{MIN_PASSWORD_CHARS, NotesApp, Screen, centered_panel, password_input, strength_meter};
 
@@ -32,9 +34,13 @@ impl NotesApp {
         cx: &mut Context<Self>,
     ) {
         self.flush(cx);
-        let current = password_input("Contraseña actual", window, cx);
-        let new = password_input("Contraseña nueva", window, cx);
-        let confirm = password_input("Repite la contraseña nueva", window, cx);
+        let current = password_input(tr("Contraseña actual", "Current password"), window, cx);
+        let new = password_input(tr("Contraseña nueva", "New password"), window, cx);
+        let confirm = password_input(
+            tr("Repite la contraseña nueva", "Repeat the new password"),
+            window,
+            cx,
+        );
         let on_enter = |this: &mut Self,
                         _: &Entity<InputState>,
                         ev: &InputEvent,
@@ -128,16 +134,37 @@ impl NotesApp {
         let confirm = Zeroizing::new(form.confirm.read(cx).value().to_string());
 
         let problem: Option<SharedString> = if current.is_empty() {
-            Some("Escribe la contraseña actual.".into())
+            Some(
+                tr(
+                    "Escribe la contraseña actual.",
+                    "Type the current password.",
+                )
+                .into(),
+            )
         } else if new.chars().count() < MIN_PASSWORD_CHARS {
             Some(
-                format!("La nueva contraseña necesita al menos {MIN_PASSWORD_CHARS} caracteres.")
-                    .into(),
+                trf!(
+                    "La nueva contraseña necesita al menos {MIN_PASSWORD_CHARS} caracteres.",
+                    "The new password needs at least {MIN_PASSWORD_CHARS} characters."
+                )
+                .into(),
             )
         } else if *confirm != *new {
-            Some("Las contraseñas nuevas no coinciden.".into())
+            Some(
+                tr(
+                    "Las contraseñas nuevas no coinciden.",
+                    "The new passwords do not match.",
+                )
+                .into(),
+            )
         } else if *new == *current {
-            Some("La contraseña nueva es igual a la actual.".into())
+            Some(
+                tr(
+                    "La contraseña nueva es igual a la actual.",
+                    "The new password is the same as the current one.",
+                )
+                .into(),
+            )
         } else {
             None
         };
@@ -183,7 +210,7 @@ impl NotesApp {
         }
         match result.and_then(|keys| u.vault.finish_password_change(keys)) {
             Ok(()) => {
-                u.status = "Contraseña cambiada".into();
+                u.status = tr("Contraseña cambiada", "Password changed").into();
                 if let Some(form) = &mut u.password_form {
                     form.busy = false;
                 }
@@ -191,22 +218,29 @@ impl NotesApp {
             }
             Err(VaultError::OldBackupRemains(_)) => {
                 u.password_form = None;
-                u.status = "Contraseña cambiada".into();
+                u.status = tr("Contraseña cambiada", "Password changed").into();
                 let bak = format!("{}.bak", u.vault.path().display());
-                self.warnings.push(
-                    format!(
-                        "La contraseña se cambió, pero no se pudo borrar {bak}, que se abre \
-                         con la anterior. Bórralo a mano."
-                    )
-                    .into(),
-                );
+                self.warnings.push(text!(
+                    "La contraseña se cambió, pero no se pudo borrar {bak}, que se abre con la \
+                     anterior. Bórralo a mano.",
+                    "The password was changed, but {bak} could not be deleted, and it opens \
+                     with the old one. Delete it by hand."
+                ));
             }
             Err(e) => {
                 let msg = match e {
-                    VaultError::WrongPasswordOrCorrupted => {
-                        "La contraseña actual no es correcta.".to_string()
+                    VaultError::WrongPasswordOrCorrupted => tr(
+                        "La contraseña actual no es correcta.",
+                        "The current password is not correct.",
+                    )
+                    .to_string(),
+                    other => {
+                        let other = i18n::vault_error(&other);
+                        trf!(
+                            "No se pudo cambiar la contraseña: {other}",
+                            "Could not change the password: {other}"
+                        )
                     }
-                    other => format!("No se pudo cambiar la contraseña: {other}"),
                 };
                 self.open_password_form(Some(msg.into()), window, cx);
             }
@@ -223,7 +257,7 @@ impl NotesApp {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Cambiar contraseña"),
+                    .child(tr("Cambiar contraseña", "Change password")),
             )
             .child(Input::new(&form.current))
             .child(Input::new(&form.new))
@@ -231,13 +265,23 @@ impl NotesApp {
             .child(Input::new(&form.confirm))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
                 if cfg!(target_os = "macos") {
-                    "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
-                     deja de abrirlo. Las copias de seguridad que hayas hecho por tu cuenta \
-                     (p. ej. Time Machine) siguen abriéndose con la anterior."
+                    tr(
+                        "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
+                         deja de abrirlo. Las copias de seguridad que hayas hecho por tu cuenta \
+                         (p. ej. Time Machine) siguen abriéndose con la anterior.",
+                        "The vault is encrypted again with a new key and the old password no \
+                         longer opens it. Backups you made on your own (e.g. Time Machine) \
+                         still open with the old one.",
+                    )
                 } else {
-                    "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
-                     deja de abrirlo. Las copias de seguridad externas que hayas hecho por tu \
-                     cuenta siguen abriéndose con la anterior."
+                    tr(
+                        "El baúl se vuelve a cifrar con una clave nueva y la contraseña anterior \
+                         deja de abrirlo. Las copias de seguridad externas que hayas hecho por tu \
+                         cuenta siguen abriéndose con la anterior.",
+                        "The vault is encrypted again with a new key and the old password no \
+                         longer opens it. External backups you made on your own still open with \
+                         the old one.",
+                    )
                 },
             ));
         if let Some(err) = &form.error {
@@ -251,7 +295,7 @@ impl NotesApp {
                 .child(
                     Button::new("cancel-password")
                         .ghost()
-                        .label("Cancelar")
+                        .label(tr("Cancelar", "Cancel"))
                         .disabled(form.busy)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.close_password_form(window, cx)),
@@ -260,7 +304,7 @@ impl NotesApp {
                 .child(
                     Button::new("change-password")
                         .primary()
-                        .label("Cambiar contraseña")
+                        .label(tr("Cambiar contraseña", "Change password"))
                         .loading(form.busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.submit_password_change(window, cx)

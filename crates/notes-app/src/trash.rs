@@ -48,7 +48,11 @@ mod platform {
             if ok.as_bool() {
                 Ok(())
             } else {
-                Err("macOS no pudo moverlo a la Papelera".into())
+                Err(crate::i18n::tr(
+                    "macOS no pudo moverlo a la Papelera",
+                    "macOS could not move it to the Trash",
+                )
+                .into())
             }
         }
     }
@@ -68,7 +72,11 @@ mod platform {
     use std::path::Path;
 
     pub fn move_to_trash(_path: &Path) -> Result<(), String> {
-        Err("Eliminar un baúl desde la app todavía no está disponible en este sistema".into())
+        Err(crate::i18n::tr(
+            "Eliminar un baúl desde la app todavía no está disponible en este sistema",
+            "Deleting a vault from the app is not available on this system yet",
+        )
+        .into())
     }
 }
 
@@ -87,6 +95,9 @@ mod freedesktop {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::path::{Path, PathBuf};
+
+    use crate::i18n::tr;
+    use crate::trf;
 
     const MAX_COLLISIONS: usize = 10_000;
 
@@ -117,9 +128,13 @@ mod freedesktop {
         {
             return Ok(data_home.join("Trash"));
         }
-        let home = home
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| "No se pudo localizar la Papelera: HOME no está definida".to_string())?;
+        let home = home.filter(|v| !v.is_empty()).ok_or_else(|| {
+            tr(
+                "No se pudo localizar la Papelera: HOME no está definida",
+                "Could not find the Trash: HOME is not set",
+            )
+            .to_string()
+        })?;
         Ok(PathBuf::from(home).join(".local/share/Trash"))
     }
 
@@ -151,9 +166,13 @@ mod freedesktop {
             return Ok(());
         }
         let abs_path = absolute_path(path)?;
-        let base_name = abs_path
-            .file_name()
-            .ok_or_else(|| "La ruta no tiene un nombre de archivo válido".to_string())?;
+        let base_name = abs_path.file_name().ok_or_else(|| {
+            tr(
+                "La ruta no tiene un nombre de archivo válido",
+                "The path does not have a valid file name",
+            )
+            .to_string()
+        })?;
         let (files_dir, info_dir) = ensure_trash_dirs(trash_dir)?;
         let info_content = format!(
             "[Trash Info]\nPath={}\nDeletionDate={deletion_date}\n",
@@ -179,8 +198,9 @@ mod freedesktop {
                 Ok(f) => f,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => {
-                    return Err(format!(
-                        "No se pudo crear el archivo de información en la Papelera: {e}"
+                    return Err(trf!(
+                        "No se pudo crear el archivo de información en la Papelera: {e}",
+                        "Could not create the info file in the Trash: {e}"
                     ));
                 }
             };
@@ -191,7 +211,10 @@ mod freedesktop {
             {
                 drop(info_file);
                 let _ = fs::remove_file(&info_path);
-                return Err(format!("No se pudo escribir en la Papelera: {e}"));
+                return Err(trf!(
+                    "No se pudo escribir en la Papelera: {e}",
+                    "Could not write to the Trash: {e}"
+                ));
             }
             drop(info_file);
 
@@ -204,18 +227,29 @@ mod freedesktop {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     let _ = fs::remove_file(&info_path);
-                    return Err(format!("No se pudo mover a la Papelera: {e}"));
+                    return Err(trf!(
+                        "No se pudo mover a la Papelera: {e}",
+                        "Could not move it to the Trash: {e}"
+                    ));
                 }
             }
         }
 
-        Err("No se encontró un nombre libre en la Papelera".into())
+        Err(tr(
+            "No se encontró un nombre libre en la Papelera",
+            "Could not find a free name in the Trash",
+        )
+        .into())
     }
 
     fn ensure_trash_dirs(trash_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
         if let Some(parent) = trash_dir.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("No se pudo preparar la carpeta de la Papelera: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| {
+                trf!(
+                    "No se pudo preparar la carpeta de la Papelera: {e}",
+                    "Could not prepare the Trash folder: {e}"
+                )
+            })?;
         }
         let files_dir = trash_dir.join("files");
         let info_dir = trash_dir.join("info");
@@ -227,19 +261,27 @@ mod freedesktop {
 
     fn create_private_dir(dir: &Path) -> Result<(), String> {
         match DirBuilder::new().mode(0o700).create(dir) {
-            Ok(()) => fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("No se pudieron fijar los permisos de la Papelera: {e}")),
+            Ok(()) => fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                trf!(
+                    "No se pudieron fijar los permisos de la Papelera: {e}",
+                    "Could not set the Trash permissions: {e}"
+                )
+            }),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if dir.is_dir() {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "La ruta de la Papelera existe pero no es una carpeta: {}",
-                        dir.display()
+                    let dir = dir.display();
+                    Err(trf!(
+                        "La ruta de la Papelera existe pero no es una carpeta: {dir}",
+                        "The Trash path exists but is not a folder: {dir}"
                     ))
                 }
             }
-            Err(e) => Err(format!("No se pudo crear la carpeta de la Papelera: {e}")),
+            Err(e) => Err(trf!(
+                "No se pudo crear la carpeta de la Papelera: {e}",
+                "Could not create the Trash folder: {e}"
+            )),
         }
     }
 
@@ -248,7 +290,12 @@ mod freedesktop {
             path.to_path_buf()
         } else {
             std::env::current_dir()
-                .map_err(|e| format!("No se pudo resolver la ruta actual: {e}"))?
+                .map_err(|e| {
+                    trf!(
+                        "No se pudo resolver la ruta actual: {e}",
+                        "Could not resolve the current path: {e}"
+                    )
+                })?
                 .join(path)
         };
         let Some(name) = abs.file_name() else {
@@ -328,9 +375,10 @@ mod freedesktop {
             fs::set_permissions(dst, fs::Permissions::from_mode(orig_mode))?;
             return Ok(());
         }
-        Err(io::Error::other(
+        Err(io::Error::other(tr(
             "tipo de archivo no soportado al mover entre sistemas de archivos",
-        ))
+            "unsupported file type when moving between file systems",
+        )))
     }
 
     fn remove_any(path: &Path) -> io::Result<()> {
