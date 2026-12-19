@@ -10,7 +10,9 @@ use crate::i18n::{self, tr};
 use crate::password_strength::{self, Strength};
 use crate::{text, trf};
 
-use super::{MIN_PASSWORD_CHARS, NotesApp, Screen, centered_panel, password_input, strength_meter};
+use super::{
+    MIN_PASSWORD_CHARS, NotesApp, Panel, Screen, centered_panel, password_input, strength_meter,
+};
 
 pub(super) struct PasswordForm {
     pub(super) current: Entity<InputState>,
@@ -33,6 +35,9 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.panel_busy() {
+            return;
+        }
         self.flush(cx);
         let current = password_input(tr("Contraseña actual", "Current password"), window, cx);
         let new = password_input(tr("Contraseña nueva", "New password"), window, cx);
@@ -58,26 +63,18 @@ impl NotesApp {
             cx.subscribe_in(&confirm, window, on_enter),
         ];
         current.update(cx, |s, cx| s.focus(window, cx));
-
-        self.about = None;
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.shortcuts_panel = None;
-        u.vault_panel = None;
-        u.import_panel = None;
-        u.share_panel = None;
-        u.viewer = None;
-        u.password_form = Some(PasswordForm {
-            current,
-            new,
-            confirm,
-            error,
-            strength: None,
-            busy: false,
-            _subs: subs,
-        });
-        cx.notify();
+        self.open_panel(
+            Panel::Password(PasswordForm {
+                current,
+                new,
+                confirm,
+                error,
+                strength: None,
+                busy: false,
+                _subs: subs,
+            }),
+            cx,
+        );
     }
 
     /// Vuelve a medir la contraseña nueva (al crear un baúl o al cambiarla) mientras se
@@ -90,7 +87,7 @@ impl NotesApp {
                 l.strength = password_strength::measure(&password, &[&name]);
             }
             Screen::Unlocked(u) => {
-                if let Some(form) = &mut u.password_form {
+                if let Some(form) = u.password_form_mut() {
                     let password = form.new.read(cx).value();
                     form.strength = password_strength::measure(&password, &[&self.current]);
                 }
@@ -100,30 +97,11 @@ impl NotesApp {
         cx.notify();
     }
 
-    fn close_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        if u.password_form.as_ref().is_none_or(|f| f.busy) {
-            return;
-        }
-        u.password_form = None;
-        if let Some(editor) = &u.editor {
-            editor.doc.update(cx, |d, cx| d.focus(window, cx));
-        }
-        cx.notify();
-    }
-
-    pub(super) fn password_change_running(&self) -> bool {
-        matches!(&self.screen, Screen::Unlocked(u)
-            if u.password_form.as_ref().is_some_and(|f| f.busy))
-    }
-
     fn submit_password_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        let Some(form) = &mut u.password_form else {
+        let Some(form) = u.password_form_mut() else {
             return;
         };
         if form.busy {
@@ -205,19 +183,18 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        if u.password_form.as_ref().map(|f| f.current.entity_id()) != Some(form_id) {
+        if u.password_form().map(|f| f.current.entity_id()) != Some(form_id) {
             return;
+        }
+        if let Some(form) = u.password_form_mut() {
+            form.busy = false;
         }
         match result.and_then(|keys| u.vault.finish_password_change(keys)) {
             Ok(()) => {
                 u.status = tr("Contraseña cambiada", "Password changed").into();
-                if let Some(form) = &mut u.password_form {
-                    form.busy = false;
-                }
-                self.close_password_form(window, cx);
+                self.close_panel(window, cx);
             }
             Err(VaultError::OldBackupRemains(_)) => {
-                u.password_form = None;
                 u.status = tr("Contraseña cambiada", "Password changed").into();
                 let bak = format!("{}.bak", u.vault.path().display());
                 self.warnings.push(text!(
@@ -226,6 +203,7 @@ impl NotesApp {
                     "The password was changed, but {bak} could not be deleted, and it opens \
                      with the old one. Delete it by hand."
                 ));
+                self.close_panel(window, cx);
             }
             Err(e) => {
                 let msg = match e {
@@ -297,9 +275,7 @@ impl NotesApp {
                         .ghost()
                         .label(tr("Cancelar", "Cancel"))
                         .disabled(form.busy)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.close_password_form(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx))),
                 )
                 .child(
                     Button::new("change-password")
@@ -315,7 +291,7 @@ impl NotesApp {
         centered_panel("password-panel", card).on_key_down(cx.listener(
             |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    this.close_password_form(window, cx);
+                    this.close_panel(window, cx);
                 }
             },
         ))

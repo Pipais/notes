@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use notes_core::FolderId;
 
-use super::{NotesApp, Screen, centered_panel};
+use super::{NotesApp, Panel, Screen, centered_panel};
 use crate::i18n::{self, tr};
 use crate::import::DirFolder;
 use crate::trf;
@@ -28,7 +28,7 @@ pub(super) struct ImportPanel {
 impl NotesApp {
     /// Elige archivos de texto o Markdown, o carpetas, y los añade como notas.
     pub(super) fn import_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         let answer = cx.prompt_for_paths(PathPromptOptions {
@@ -128,30 +128,17 @@ impl NotesApp {
         if let Some(id) = first {
             self.open_note(id, window, cx);
         }
-        self.about = None;
-        if let Screen::Unlocked(u) = &mut self.screen {
-            u.import_panel = Some(ImportPanel {
+        self.open_panel(
+            Panel::Import(ImportPanel {
                 imported,
                 folders,
                 skipped,
                 sources: paths,
-            });
-        }
-        cx.notify();
+            }),
+            cx,
+        );
     }
 
-    fn close_import_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.import_panel = None;
-        u.share_panel = None;
-        u.viewer = None;
-        if let Some(editor) = &u.editor {
-            editor.doc.update(cx, |d, cx| d.focus(window, cx));
-        }
-        cx.notify();
-    }
     pub(super) fn render_import_panel(&self, panel: &ImportPanel, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let summary = match panel.imported {
@@ -266,15 +253,13 @@ impl NotesApp {
                     .tab_stop(false)
                     .primary()
                     .label(tr("Listo", "Done"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.close_import_panel(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx))),
             ),
         );
         centered_panel("import-panel", card).on_key_down(cx.listener(
             |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    this.close_import_panel(window, cx);
+                    this.close_panel(window, cx);
                 }
             },
         ))

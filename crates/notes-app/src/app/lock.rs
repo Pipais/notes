@@ -313,12 +313,7 @@ impl NotesApp {
                     status,
                     hovered_link: None,
                     pending_save: None,
-                    password_form: None,
-                    shortcuts_panel: None,
-                    vault_panel: None,
-                    import_panel: None,
-                    share_panel: None,
-                    viewer: None,
+                    panel: None,
                     search: None,
                     renaming: None,
                     filter,
@@ -392,6 +387,7 @@ impl NotesApp {
         self.close_quick_note(cx);
         self.flush(cx);
         self.save_collapsed(cx);
+        self.dismiss_unlocked_panel();
         self.clear_clipboard();
         self.collapsed_folders.clear();
         self.folder_anims.clear();
@@ -494,7 +490,7 @@ impl NotesApp {
     }
 
     pub(super) fn lock_for_pending_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() || !matches!(self.screen, Screen::Unlocked(_)) {
+        if self.panel_busy() || !matches!(self.screen, Screen::Unlocked(_)) {
             return;
         }
         self.lock(window, cx);

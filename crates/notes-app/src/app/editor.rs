@@ -45,20 +45,15 @@ pub(super) struct Editor {
 
 impl NotesApp {
     pub(super) fn open_note(&mut self, id: NoteId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         self.flush(cx);
         self.about = None;
+        self.dismiss_unlocked_panel();
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        u.password_form = None;
-        u.shortcuts_panel = None;
-        u.vault_panel = None;
-        u.import_panel = None;
-        u.share_panel = None;
-        u.viewer = None;
         let Some(note) = u.vault.get(id) else {
             return;
         };
@@ -107,10 +102,13 @@ impl NotesApp {
     // ---------- Búsqueda en la nota ----------
 
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_blocking_panel() {
+            return;
+        }
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        if u.password_form.is_some() || u.editor.is_none() {
+        if u.editor.is_none() {
             return;
         }
         if let Some(search) = &u.search {
@@ -256,7 +254,7 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         // Una nota nueva no coincide con nada: si no, desaparecería de la lista.

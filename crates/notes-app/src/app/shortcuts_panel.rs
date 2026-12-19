@@ -12,7 +12,7 @@ use crate::shortcuts::{Command, Shortcut, Shortcuts};
 use crate::system_lock::Clock;
 use crate::trf;
 
-use super::{NotesApp, Screen, centered_panel};
+use super::{NotesApp, Panel, Screen, centered_panel};
 
 #[derive(Default)]
 pub(super) struct ShortcutsPanel {
@@ -43,7 +43,7 @@ impl NotesApp {
             return false;
         };
         self.last_activity = Clock::now();
-        if let Some(panel) = &mut u.shortcuts_panel {
+        if let Some(panel) = u.shortcuts_panel_mut() {
             if let Some(command) = panel.recording {
                 panel.message = None;
                 if plain && k.key == "escape" {
@@ -92,13 +92,13 @@ impl NotesApp {
                 return true;
             }
             if plain && k.key == "escape" {
-                self.close_shortcuts_panel(window, cx);
+                self.close_panel(window, cx);
                 return true;
             }
         }
         // Esc cierra el visor de imágenes, tenga o no el foco.
-        if plain && k.key == "escape" && u.viewer.is_some() {
-            self.close_viewer(window, cx);
+        if plain && k.key == "escape" && matches!(u.panel, Some(Panel::Viewer { .. })) {
+            self.close_panel(window, cx);
             return true;
         }
         let Some(command) = self.shortcuts.find(k) else {
@@ -127,13 +127,7 @@ impl NotesApp {
             return false;
         };
         // Con un formulario o un panel abierto, solo lo que no cambia de nota.
-        let busy = self.about.is_some()
-            || u.password_form.is_some()
-            || u.shortcuts_panel.is_some()
-            || u.vault_panel.is_some()
-            || u.import_panel.is_some()
-            || u.share_panel.is_some()
-            || u.viewer.is_some();
+        let busy = self.has_blocking_panel();
         let editing = u.editor.as_ref().map(|e| e.trashed);
         match command {
             Command::Lock => self.lock(window, cx),
@@ -153,44 +147,23 @@ impl NotesApp {
         true
     }
     pub(super) fn open_shortcuts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         self.flush(cx);
-        self.about = None;
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.password_form = None;
-        u.vault_panel = None;
-        u.import_panel = None;
-        u.share_panel = None;
-        u.viewer = None;
-        u.search = None;
-        u.shortcuts_panel = Some(ShortcutsPanel {
+        self.dismiss_unlocked_panel();
+        let panel = ShortcutsPanel {
             recording: None,
             message: self.hotkey_problem.clone(),
-        });
+        };
+        self.open_panel(Panel::Shortcuts(panel), cx);
         // Que el foco salga del editor: lo que se teclee aquí no debe ir a la nota.
         window.blur(cx);
-        cx.notify();
-    }
-
-    fn close_shortcuts_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_global_hotkey();
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.shortcuts_panel = None;
-        if let Some(editor) = &u.editor {
-            editor.doc.update(cx, |d, cx| d.focus(window, cx));
-        }
-        cx.notify();
     }
 
     fn record_shortcut(&mut self, command: Command, cx: &mut Context<Self>) {
         if let Screen::Unlocked(u) = &mut self.screen
-            && let Some(panel) = &mut u.shortcuts_panel
+            && let Some(panel) = u.shortcuts_panel_mut()
         {
             panel.recording = Some(command);
             panel.message = None;
@@ -215,7 +188,7 @@ impl NotesApp {
         let error =
             save_shortcuts(&self.shortcuts, self.vaults.dir()).or(self.sync_global_hotkey());
         if let Screen::Unlocked(u) = &mut self.screen
-            && let Some(panel) = &mut u.shortcuts_panel
+            && let Some(panel) = u.shortcuts_panel_mut()
         {
             panel.recording = None;
             panel.message = error.or(Some(
@@ -326,9 +299,7 @@ impl NotesApp {
                         .tab_stop(false)
                         .primary()
                         .label(tr("Listo", "Done"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_shortcuts_panel(window, cx)
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx))),
                 ),
         );
         centered_panel("shortcuts-panel", card)

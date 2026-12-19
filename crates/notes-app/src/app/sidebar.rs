@@ -163,7 +163,7 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         let Screen::Unlocked(u) = &self.screen else {
@@ -254,7 +254,7 @@ impl NotesApp {
         target: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         let Screen::Unlocked(u) = &self.screen else {
@@ -513,7 +513,7 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         // El nombre se escribe en el árbol, que no se ve mientras se busca.

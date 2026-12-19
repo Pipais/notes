@@ -13,7 +13,7 @@ use crate::i18n::{self, tr};
 use crate::trf;
 use crate::vaults;
 
-use super::{NotesApp, Screen, centered_panel, today};
+use super::{NotesApp, Panel, Screen, centered_panel, today};
 
 pub(super) struct VaultPanel {
     pub(super) name: Entity<InputState>,
@@ -26,7 +26,7 @@ pub(super) struct VaultPanel {
 
 impl NotesApp {
     pub(super) fn open_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         self.flush(cx);
@@ -53,34 +53,15 @@ impl NotesApp {
             }),
         ];
         name.update(cx, |s, cx| s.focus(window, cx));
-        self.about = None;
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.password_form = None;
-        u.shortcuts_panel = None;
-        u.import_panel = None;
-        u.share_panel = None;
-        u.viewer = None;
-        u.search = None;
-        u.vault_panel = Some(VaultPanel {
-            name,
-            confirm,
-            message: None,
-            _subs: subs,
-        });
-        cx.notify();
-    }
-
-    fn close_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.vault_panel = None;
-        if let Some(editor) = &u.editor {
-            editor.doc.update(cx, |d, cx| d.focus(window, cx));
-        }
-        cx.notify();
+        self.open_panel(
+            Panel::Vault(VaultPanel {
+                name,
+                confirm,
+                message: None,
+                _subs: subs,
+            }),
+            cx,
+        );
     }
 
     /// Cambia el nombre del baúl abierto: su archivo y su copia `.bak` (ver
@@ -89,7 +70,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        let Some(panel) = &mut u.vault_panel else {
+        let Some(Panel::Vault(panel)) = &mut u.panel else {
             return;
         };
         let typed = panel.name.read(cx).value().to_string();
@@ -140,7 +121,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &self.screen else {
             return;
         };
-        let Some(panel) = &u.vault_panel else {
+        let Some(panel) = u.vault_panel() else {
             return;
         };
         if panel.confirm.read(cx).value().trim() != self.current {
@@ -226,7 +207,7 @@ impl NotesApp {
             return;
         };
         let result = u.vault.save_copy(dest);
-        if let Some(panel) = &mut u.vault_panel {
+        if let Some(panel) = u.vault_panel_mut() {
             panel.message = Some(match result {
                 Ok(()) => (
                     trf!("Copia guardada en {}", "Copy saved to {}", dest.display()).into(),
@@ -397,15 +378,13 @@ impl NotesApp {
                     .tab_stop(false)
                     .ghost()
                     .label(tr("Listo", "Done"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.close_vault_panel(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx))),
             ),
         );
         centered_panel("vault-panel", card).on_key_down(cx.listener(
             |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    this.close_vault_panel(window, cx);
+                    this.close_panel(window, cx);
                 }
             },
         ))

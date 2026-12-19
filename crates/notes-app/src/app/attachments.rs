@@ -16,7 +16,7 @@ use crate::i18n::{self, tr};
 use crate::trf;
 
 use super::editor::Editor;
-use super::{NotesApp, Screen, Unlocked, icon_button};
+use super::{NotesApp, Panel, Screen, Unlocked, icon_button};
 
 impl NotesApp {
     /// Elige archivos para adjuntarlos a la nota abierta.
@@ -48,22 +48,12 @@ impl NotesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.password_change_running() {
+        if self.panel_busy() || self.has_blocking_panel() {
             return false;
         }
         let Screen::Unlocked(u) = &self.screen else {
             return false;
         };
-        let busy = self.about.is_some()
-            || u.password_form.is_some()
-            || u.shortcuts_panel.is_some()
-            || u.vault_panel.is_some()
-            || u.import_panel.is_some()
-            || u.share_panel.is_some()
-            || u.viewer.is_some();
-        if busy {
-            return false;
-        }
         let Some(editor) = &u.editor else {
             return false;
         };
@@ -149,7 +139,7 @@ impl NotesApp {
         bytes: Zeroizing<Vec<u8>>,
         cx: &mut Context<Self>,
     ) {
-        if self.password_change_running() || bytes.is_empty() {
+        if self.panel_busy() || bytes.is_empty() {
             return;
         }
         self.flush(cx);
@@ -209,7 +199,7 @@ impl NotesApp {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         self.flush(cx);
@@ -283,9 +273,15 @@ impl NotesApp {
             cx,
         ) {
             if let Screen::Unlocked(u) = &mut self.screen
-                && u.viewer == Some((note, id))
+                && matches!(
+                    u.panel,
+                    Some(Panel::Viewer {
+                        note: n,
+                        attachment: a,
+                    }) if n == note && a == id
+                )
             {
-                u.viewer = None;
+                u.panel = None;
             }
             self.reload_images();
             cx.notify();
@@ -361,26 +357,16 @@ impl NotesApp {
     }
 
     fn open_viewer(&mut self, note: NoteId, id: AttachmentId, cx: &mut Context<Self>) {
-        self.about = None;
-        if let Screen::Unlocked(u) = &mut self.screen {
-            u.password_form = None;
-            u.shortcuts_panel = None;
-            u.vault_panel = None;
-            u.import_panel = None;
-            u.share_panel = None;
-            u.viewer = Some((note, id));
-            cx.notify();
+        if self.panel_busy() {
+            return;
         }
-    }
-
-    pub(super) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Screen::Unlocked(u) = &mut self.screen {
-            u.viewer = None;
-            if let Some(editor) = &u.editor {
-                editor.doc.update(cx, |d, cx| d.focus(window, cx));
-            }
-            cx.notify();
-        }
+        self.open_panel(
+            Panel::Viewer {
+                note,
+                attachment: id,
+            },
+            cx,
+        );
     }
     /// Franja de adjuntos bajo la nota: una ficha por adjunto, con miniatura si es imagen.
     pub(super) fn render_attachments(
@@ -537,7 +523,7 @@ impl NotesApp {
             .min_h_0()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    this.close_viewer(window, cx);
+                    this.close_panel(window, cx);
                 }
             }))
             .child(
@@ -583,7 +569,7 @@ impl NotesApp {
                             .child(
                                 icon_button("viewer-close", IconName::Close, tr("Cerrar", "Close"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_viewer(window, cx)
+                                        this.close_panel(window, cx)
                                     })),
                             ),
                     ),
