@@ -1128,17 +1128,7 @@ fn wrap(
 }
 
 fn read_capped(path: &Path) -> Result<Vec<u8>, Error> {
-    let file = File::open(path)?;
-    let len = file.metadata()?.len();
-    if len > MAX_FILE_LEN as u64 {
-        return Err(Error::WrongPasswordOrCorrupted);
-    }
-    let mut bytes = Vec::with_capacity(len as usize);
-    file.take(MAX_FILE_LEN as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_FILE_LEN {
-        return Err(Error::WrongPasswordOrCorrupted);
-    }
-    Ok(bytes)
+    read_limited(path, MAX_FILE_LEN)
 }
 
 /// Bloqueo exclusivo de `<baúl>.lock` mientras el baúl está abierto.
