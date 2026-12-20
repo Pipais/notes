@@ -99,9 +99,10 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        X11 o XWayland en Linux por el `RawWindowHandle` real.
   src/dates.rs         Fechas de la lista ("hace 5 min", "ayer", "3 dic") y hora local
                        para `.trashinfo` en Linux.
-  src/clipboard.rs     Portapapeles protegido con borrado al minuto: en macOS solo local
-                       y confidencial; en Linux solo `CLIPBOARD` (nunca `PRIMARY`), con
-                       `x-kde-passwordManagerHint=secret` en Wayland y X11.
+  src/clipboard/       Portapapeles protegido con borrado al minuto: `mod.rs` (API y
+                       lógica común), `macos.rs` (solo local y confidencial) y `linux/`
+                       (`wayland.rs` y `x11.rs`, solo `CLIPBOARD` con
+                       `x-kde-passwordManagerHint=secret`).
   src/password_strength.rs  Medidor de fuerza de la contraseña nueva (zxcvbn con las
                        palabras más usadas en español, sin premiar los separadores entre
                        palabras, con textos en español y niveles pensados para Argon2).
@@ -143,9 +144,9 @@ crates/notes-app/    App de escritorio con GPUI + gpui-kit. Binario: `notes`.
                        v1.0 en Linux).
   src/updates.rs       Comprobación opcional de nuevas versiones en GitHub Releases
                        (apagada por defecto; HTTPS con TLS del sistema, sin descargas).
-  src/system_lock.rs   Bloquear al suspender, bloquear la pantalla o cambiar de usuario
-                       (macOS y D-Bus `systemd-logind`/ScreenSaver en Linux); reloj del
-                       autobloqueo que cuenta el tiempo dormido.
+  src/system_lock/     Bloquear al suspender, bloquear la pantalla o cambiar de usuario
+                       y reloj que cuenta el tiempo dormido: `mod.rs`, `macos.rs` y
+                       `linux.rs` (D-Bus `systemd-logind`/ScreenSaver y `CLOCK_BOOTTIME`).
   src/vaults.rs        Varios baúles: los `*.vault` de la carpeta, nombres nuevos, el
                        último abierto (`ultimo-baul`), URLs `file://` locales del Finder,
                        detección de baúles ya existentes y añadir una copia (`import`).
