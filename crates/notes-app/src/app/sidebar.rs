@@ -1,5 +1,6 @@
 //! Barra lateral: árbol de carpetas, notas, papelera, filtro y arrastrar.
 
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -50,6 +51,53 @@ pub(super) fn load_width(vault_dir: &Path) -> f32 {
         .map_or(SIDEBAR_WIDTH, |w| {
             f32::from(w).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
         })
+}
+
+/// Estado persistente y de animación de la barra lateral.
+pub(super) struct SidebarState {
+    /// Barra lateral plegada. Se mantiene al bloquear y desbloquear.
+    pub(super) collapsed: bool,
+    /// Ancho actual y último guardado en su archivo.
+    pub(super) width: f32,
+    pub(super) saved_width: f32,
+    /// Carpetas plegadas (por defecto, todas desplegadas). Se guardan cifradas en el baúl.
+    pub(super) collapsed_folders: HashSet<FolderId>,
+    /// Carpeta seleccionada: ahí se crean las notas nuevas. Sin ninguna, quedan sueltas.
+    pub(super) selected_folder: Option<FolderId>,
+    /// Papelera desplegada en la barra lateral.
+    pub(super) trash_open: bool,
+    /// Animaciones activas de despliegue/plegado de carpetas y papelera (vacías en reposo).
+    pub(super) folder_anims: HashMap<FolderId, ToggleAnim>,
+    pub(super) trash_anim: Option<ToggleAnim>,
+    pub(super) _anim: Option<Task<()>>,
+}
+
+impl SidebarState {
+    pub(super) fn new(vault_dir: &Path) -> Self {
+        let width = load_width(vault_dir);
+        Self {
+            collapsed: false,
+            width,
+            saved_width: width,
+            collapsed_folders: HashSet::new(),
+            selected_folder: None,
+            trash_open: false,
+            folder_anims: HashMap::new(),
+            trash_anim: None,
+            _anim: None,
+        }
+    }
+
+    pub(super) fn load_collapsed(&mut self, vault: &Vault) {
+        self.collapsed_folders = vault.collapsed_folders().iter().copied().collect();
+    }
+
+    pub(super) fn clear_on_lock(&mut self) {
+        self.collapsed_folders.clear();
+        self.folder_anims.clear();
+        self.trash_anim = None;
+        self._anim = None;
+    }
 }
 
 /// Lo que se arrastra al cambiar el ancho de la barra lateral (el borde).
@@ -151,7 +199,8 @@ impl NotesApp {
         let Screen::Unlocked(u) = &self.screen else {
             return None;
         };
-        self.selected_folder
+        self.sidebar
+            .selected_folder
             .filter(|&f| u.vault.folder(f).is_some())
     }
     /// Una nota soltada en una carpeta, entre las sueltas o en la papelera. Sacarla de la
@@ -293,7 +342,7 @@ impl NotesApp {
             chain.extend(ancestors(&u.vault, id));
         }
         for f in chain {
-            if self.collapsed_folders.remove(&f) {
+            if self.sidebar.collapsed_folders.remove(&f) {
                 self.start_folder_anim(f, false, true, cx);
             }
         }
@@ -308,7 +357,7 @@ impl NotesApp {
         };
         if !u
             .vault
-            .set_collapsed_folders(self.collapsed_folders.iter().copied())
+            .set_collapsed_folders(self.sidebar.collapsed_folders.iter().copied())
         {
             return;
         }
@@ -346,8 +395,8 @@ impl NotesApp {
             .min(room)
             .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
             .round();
-        if width != self.sidebar_width {
-            self.sidebar_width = width;
+        if width != self.sidebar.width {
+            self.sidebar.width = width;
             self.sync_glass(window);
             cx.notify();
         }
@@ -356,12 +405,12 @@ impl NotesApp {
     /// Guarda el ancho de la barra lateral si ha cambiado (al soltar el borde y al
     /// cerrar). Si no se puede, no pasa nada: la próxima vez sale el de antes.
     pub(super) fn save_sidebar_width(&mut self) {
-        if self.sidebar_width == self.saved_sidebar_width {
+        if self.sidebar.width == self.sidebar.saved_width {
             return;
         }
-        let width = self.sidebar_width.round() as u16;
+        let width = self.sidebar.width.round() as u16;
         if std::fs::write(width_path(self.vaults.dir()), width.to_string()).is_ok() {
-            self.saved_sidebar_width = self.sidebar_width;
+            self.sidebar.saved_width = self.sidebar.width;
         }
     }
 
@@ -371,9 +420,9 @@ impl NotesApp {
         // En Liquid Glass, en medio del hueco entre la barra y la nota; si no, sobre la
         // línea que las separa.
         let edge = if glass {
-            GLASS_INSET + self.sidebar_width + GLASS_INSET / 2.0
+            GLASS_INSET + self.sidebar.width + GLASS_INSET / 2.0
         } else {
-            self.sidebar_width
+            self.sidebar.width
         };
         div()
             .id("sidebar-resize")
@@ -386,7 +435,7 @@ impl NotesApp {
             .on_drag(SidebarEdge, |edge, _, _, cx| cx.new(|_| edge.clone()))
             .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                 if ev.click_count() == 2 {
-                    this.sidebar_width = SIDEBAR_WIDTH;
+                    this.sidebar.width = SIDEBAR_WIDTH;
                     this.save_sidebar_width();
                     this.sync_glass(window);
                     cx.notify();
@@ -406,18 +455,19 @@ impl NotesApp {
             return;
         }
         let hidden_selection = self
+            .sidebar
             .selected_folder
             .is_some_and(|s| s == id || ancestors(&u.vault, s).contains(&id));
-        let was_open = !self.collapsed_folders.contains(&id);
+        let was_open = !self.sidebar.collapsed_folders.contains(&id);
         let now_open = if was_open {
-            self.collapsed_folders.insert(id);
+            self.sidebar.collapsed_folders.insert(id);
             if hidden_selection {
-                self.selected_folder = None;
+                self.sidebar.selected_folder = None;
             }
             false
         } else {
-            self.collapsed_folders.remove(&id);
-            self.selected_folder = Some(id);
+            self.sidebar.collapsed_folders.remove(&id);
+            self.sidebar.selected_folder = Some(id);
             true
         };
         self.start_folder_anim(id, was_open, now_open, cx);
@@ -426,12 +476,12 @@ impl NotesApp {
     }
 
     fn toggle_trash(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.trash_open;
+        let was_open = self.sidebar.trash_open;
         let now = Instant::now();
         let current = self.trash_progress(was_open, now);
-        self.trash_open = !was_open;
-        let target = if self.trash_open { 1.0 } else { 0.0 };
-        self.trash_anim = Some(ToggleAnim::new(current, target, now));
+        self.sidebar.trash_open = !was_open;
+        let target = if self.sidebar.trash_open { 1.0 } else { 0.0 };
+        self.sidebar.trash_anim = Some(ToggleAnim::new(current, target, now));
         self.ensure_sidebar_anim_task(cx);
         cx.notify();
     }
@@ -446,13 +496,14 @@ impl NotesApp {
         let now = Instant::now();
         let current = self.folder_progress(id, was_open, now);
         let target = if now_open { 1.0 } else { 0.0 };
-        self.folder_anims
+        self.sidebar
+            .folder_anims
             .insert(id, ToggleAnim::new(current, target, now));
         self.ensure_sidebar_anim_task(cx);
     }
 
     fn folder_progress(&self, id: FolderId, open: bool, now: Instant) -> f32 {
-        match self.folder_anims.get(&id) {
+        match self.sidebar.folder_anims.get(&id) {
             Some(anim) => anim.progress(now),
             None if open => 1.0,
             None => 0.0,
@@ -460,7 +511,7 @@ impl NotesApp {
     }
 
     fn trash_progress(&self, open: bool, now: Instant) -> f32 {
-        match self.trash_anim {
+        match self.sidebar.trash_anim {
             Some(anim) => anim.progress(now),
             None if open => 1.0,
             None => 0.0,
@@ -468,22 +519,23 @@ impl NotesApp {
     }
 
     fn ensure_sidebar_anim_task(&mut self, cx: &mut Context<Self>) {
-        if self._sidebar_anim.is_some() {
+        if self.sidebar._anim.is_some() {
             return;
         }
-        self._sidebar_anim = Some(cx.spawn(async move |this, cx| {
+        self.sidebar._anim = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(FOLDER_ANIM_TICK).await;
                 let keep_going = this
                     .update(cx, |this, cx| {
                         let now = Instant::now();
-                        this.folder_anims.retain(|_, a| !a.finished(now));
-                        if this.trash_anim.is_some_and(|a| a.finished(now)) {
-                            this.trash_anim = None;
+                        this.sidebar.folder_anims.retain(|_, a| !a.finished(now));
+                        if this.sidebar.trash_anim.is_some_and(|a| a.finished(now)) {
+                            this.sidebar.trash_anim = None;
                         }
                         cx.notify();
-                        if this.folder_anims.is_empty() && this.trash_anim.is_none() {
-                            this._sidebar_anim = None;
+                        if this.sidebar.folder_anims.is_empty() && this.sidebar.trash_anim.is_none()
+                        {
+                            this.sidebar._anim = None;
                             false
                         } else {
                             true
@@ -536,7 +588,7 @@ impl NotesApp {
             if let Some(p) = parent {
                 self.expand_folder(p, cx);
             }
-            self.selected_folder = Some(id);
+            self.sidebar.selected_folder = Some(id);
             self.start_rename(id, window, cx);
         }
     }
@@ -640,11 +692,15 @@ impl NotesApp {
         );
         if deleted {
             for f in &gone {
-                self.collapsed_folders.remove(f);
-                self.folder_anims.remove(f);
+                self.sidebar.collapsed_folders.remove(f);
+                self.sidebar.folder_anims.remove(f);
             }
-            if self.selected_folder.is_some_and(|s| gone.contains(&s)) {
-                self.selected_folder = None;
+            if self
+                .sidebar
+                .selected_folder
+                .is_some_and(|s| gone.contains(&s))
+            {
+                self.sidebar.selected_folder = None;
             }
             // Si se estaba cambiando el nombre de una de ellas, ya no hay nada que guardar.
             if let Screen::Unlocked(u) = &mut self.screen
@@ -729,7 +785,7 @@ impl NotesApp {
 
     /// Pone el foco en "Buscar en todas las notas" (desplegando la barra lateral).
     pub(super) fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_collapsed = false;
+        self.sidebar.collapsed = false;
         if let Screen::Unlocked(u) = &self.screen {
             let filter = u.filter.clone();
             filter.update(cx, |s, cx| s.focus(window, cx));
@@ -763,7 +819,7 @@ impl NotesApp {
                 .iter()
                 .map(|n| n.id()),
         );
-        if self.trash_open {
+        if self.sidebar.trash_open {
             let mut trashed = sorted_notes(&u.vault, |n| n.in_trash());
             trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
             order.extend(trashed.iter().map(|n| n.id()));
@@ -774,7 +830,7 @@ impl NotesApp {
     /// Añade a `order` las notas que se ven de una carpeta desplegada: primero las de sus
     /// subcarpetas desplegadas y luego las suyas (el orden de `render_folder`).
     fn push_visible_notes(&self, vault: &Vault, id: FolderId, order: &mut Vec<NoteId>) {
-        if self.collapsed_folders.contains(&id) {
+        if self.sidebar.collapsed_folders.contains(&id) {
             return;
         }
         for sub in child_folders(vault, Some(id)) {
@@ -811,9 +867,9 @@ impl NotesApp {
         }
         let mut trashed = sorted_notes(&u.vault, |n| n.in_trash());
         trashed.sort_by_key(|n| std::cmp::Reverse(n.deleted_at()));
-        let trash_progress = self.trash_progress(self.trash_open, now);
+        let trash_progress = self.trash_progress(self.sidebar.trash_open, now);
         rows.push(self.render_trash_row(trashed.len(), trash_progress, cx));
-        if self.trash_open || trash_progress > 0.0 {
+        if self.sidebar.trash_open || trash_progress > 0.0 {
             let count = trashed.len();
             let children: Vec<AnyElement> = trashed
                 .into_iter()
@@ -849,10 +905,10 @@ impl NotesApp {
         let fix = *next_ix;
         *next_ix += 1;
         let id = folder.id();
-        let open = !self.collapsed_folders.contains(&id);
+        let open = !self.sidebar.collapsed_folders.contains(&id);
         let progress = self.folder_progress(id, open, now);
         let count = notes_inside(&u.vault, id);
-        let mut rows = vec![self.render_folder_row(u, folder, fix, count, open, progress, cx)];
+        let mut rows = vec![self.render_folder_row(u, folder, fix, count, progress, cx)];
         if !(open || progress > 0.0) {
             *next_ix += u.vault.subfolders(id).len();
             return rows;
@@ -905,7 +961,7 @@ impl NotesApp {
         let mut rows: Vec<f32> = Vec::new();
         for sub in child_folders(vault, Some(id)) {
             rows.push(FOLDER_ROW_HEIGHT);
-            let open = !self.collapsed_folders.contains(&sub.id());
+            let open = !self.sidebar.collapsed_folders.contains(&sub.id());
             let p = self.folder_progress(sub.id(), open, now);
             if open || p > 0.0 {
                 rows.push(self.folder_body_full_height(vault, sub.id(), now) * p.clamp(0.0, 1.0));
@@ -1065,7 +1121,7 @@ impl NotesApp {
             .hover(|s| s.bg(theme.sidebar_accent))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected_folder = None;
+                this.sidebar.selected_folder = None;
                 this.open_result(id, window, cx)
             }))
             .child(
@@ -1173,7 +1229,7 @@ impl NotesApp {
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected_folder = None;
+                this.sidebar.selected_folder = None;
                 this.open_note(id, window, cx)
             }))
             // Arrastrar la nota; y soltar otra encima la lleva a donde está esta.
@@ -1233,36 +1289,16 @@ impl NotesApp {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_folder_row(
+    /// Menú `⋯` de una carpeta: nueva nota, nueva subcarpeta, renombrar, mover y eliminar.
+    fn render_folder_menu(
         &self,
         u: &Unlocked,
         folder: &Folder,
         fix: usize,
-        count: usize,
-        open: bool,
-        progress: f32,
+        danger: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let danger = theme.danger;
         let id = folder.id();
-        let group: SharedString = format!("folder-{fix}").into();
-        let renaming = u.renaming.as_ref().filter(|r| r.folder == id);
-        let selected = self.selected_folder == Some(id) && open;
-        let name = match renaming {
-            Some(r) => div()
-                .flex_1()
-                .child(Input::new(&r.input).small())
-                .into_any_element(),
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                .child(folder.name().to_string())
-                .into_any_element(),
-        };
         // Destinos de «Mover a»: el primer nivel y las carpetas que no son ella ni están
         // dentro de ella.
         let parent = folder.parent();
@@ -1273,7 +1309,7 @@ impl NotesApp {
             .map(|(f, depth)| (f.id(), indented(f.name(), depth)))
             .collect();
         let this = cx.entity().downgrade();
-        let menu = icon_button(
+        icon_button(
             ("folder-menu", fix),
             IconName::Ellipsis,
             tr("Opciones de la carpeta", "Folder options"),
@@ -1343,7 +1379,39 @@ impl NotesApp {
                     .danger()
                     .on_click(on(Self::delete_folder)),
             )
-        });
+        })
+        .into_any_element()
+    }
+
+    fn render_folder_row(
+        &self,
+        u: &Unlocked,
+        folder: &Folder,
+        fix: usize,
+        count: usize,
+        progress: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = folder.id();
+        let open = !self.sidebar.collapsed_folders.contains(&id);
+        let group: SharedString = format!("folder-{fix}").into();
+        let renaming = u.renaming.as_ref().filter(|r| r.folder == id);
+        let selected = self.sidebar.selected_folder == Some(id) && open;
+        let name = match renaming {
+            Some(r) => div()
+                .flex_1()
+                .child(Input::new(&r.input).small())
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(folder.name().to_string())
+                .into_any_element(),
+        };
+        let menu = self.render_folder_menu(u, folder, fix, theme.danger, cx);
 
         let accent = theme.sidebar_accent;
         let hover_bg = if selected {

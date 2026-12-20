@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notes_core::{NoteId, Zeroizing};
 
+use crate::global_hotkey::GlobalHotkey;
 use crate::i18n::{self, Text, tr};
 use crate::markdown_editor::{MarkdownEditor, MarkdownEditorEvent};
 use crate::system_lock::Clock;
@@ -30,6 +31,19 @@ const WIDTH: f32 = 520.;
 const HEIGHT: f32 = 340.;
 /// Cuánto se espera sin teclear antes de guardar.
 const SAVE_DELAY: Duration = Duration::from_millis(800);
+
+/// Estado de la ventana de nota rápida y de su atajo global del sistema.
+pub(super) struct QuickNoteState {
+    pub(super) window: Option<(AnyWindowHandle, Entity<QuickNote>)>,
+    /// Si se pidió abrirla con el baúl bloqueado: se abrirá al desbloquear.
+    pub(super) pending: bool,
+    /// Si la ventana de la nota rápida está delante (entrada segura).
+    pub(super) active: bool,
+    /// Atajo en todo el sistema y aviso si no se pudo registrar.
+    pub(super) hotkey: GlobalHotkey,
+    pub(super) hotkey_problem: Option<SharedString>,
+    pub(super) _events: Task<()>,
+}
 
 pub(super) struct QuickNote {
     app: WeakEntity<NotesApp>,
@@ -224,7 +238,7 @@ impl NotesApp {
         match &self.screen {
             Screen::Unlocked(_) => self.open_quick_note(cx),
             Screen::Locked(_) => {
-                self.pending_quick_note = true;
+                self.quick_note.pending = true;
                 window.activate_window();
             }
             Screen::Closing => {}
@@ -232,8 +246,8 @@ impl NotesApp {
     }
 
     pub(super) fn open_quick_note(&mut self, cx: &mut Context<Self>) {
-        self.pending_quick_note = false;
-        if let Some((handle, view)) = &self.quick_note {
+        self.quick_note.pending = false;
+        if let Some((handle, view)) = &self.quick_note.window {
             let view = view.clone();
             handle
                 .update(cx, |_, window, cx| {
@@ -288,7 +302,7 @@ impl NotesApp {
             return;
         };
         match opened {
-            Ok((handle, view)) => self.quick_note = Some((handle, view)),
+            Ok((handle, view)) => self.quick_note.window = Some((handle, view)),
             Err(e) => {
                 u.status = trf!(
                     "No se pudo abrir la nota rápida: {e}",
@@ -351,18 +365,18 @@ impl NotesApp {
     }
 
     fn quick_note_closed(&mut self, cx: &mut Context<Self>) {
-        self.quick_note = None;
+        self.quick_note.window = None;
         self.set_quick_note_active(false, cx);
     }
 
     fn set_quick_note_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        self.quick_note_active = active;
+        self.quick_note.active = active;
         self.apply_secure_input(cx);
     }
 
     /// Guarda lo escrito en la nota rápida y cierra su ventana (al bloquear o salir).
     pub(super) fn close_quick_note(&mut self, cx: &mut Context<Self>) {
-        let Some((handle, view)) = self.quick_note.take() else {
+        let Some((handle, view)) = self.quick_note.window.take() else {
             return;
         };
         // Sin pasar por `QuickNote::save`, que volvería a entrar en `NotesApp`.
