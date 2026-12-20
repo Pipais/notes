@@ -39,19 +39,14 @@ pub(super) enum AboutPanel {
 impl NotesApp {
     /// Abre el panel. Con el baúl abierto cierra los demás paneles, como el resto.
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         if let Screen::Unlocked(_) = &self.screen {
             self.flush(cx);
         }
+        self.dismiss_unlocked_panel();
         if let Screen::Unlocked(u) = &mut self.screen {
-            u.password_form = None;
-            u.shortcuts_panel = None;
-            u.vault_panel = None;
-            u.import_panel = None;
-            u.share_panel = None;
-            u.viewer = None;
             u.search = None;
         }
         self.about = Some(AboutPanel::Summary);

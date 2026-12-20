@@ -179,6 +179,32 @@ enum Screen {
     /// La app está cerrándose: el baúl ya se ha guardado y borrado de memoria.
     Closing,
 }
+/// Paneles mutuamente excluyentes que ocupan el hueco principal en lugar del editor.
+/// «Acerca de notes» vive en `NotesApp.about` porque también se abre con el baúl bloqueado.
+enum Panel {
+    Password(PasswordForm),
+    Shortcuts(ShortcutsPanel),
+    Vault(VaultPanel),
+    Import(ImportPanel),
+    Share(SharePanel),
+    Viewer {
+        note: NoteId,
+        attachment: AttachmentId,
+    },
+}
+
+impl Panel {
+    /// Hay un Argon2 en marcha (cambiar contraseña o compartir cifrado). Mientras tanto no
+    /// se puede cambiar de panel ni de nota; bloquear el baúl siempre funciona al instante.
+    fn is_busy(&self) -> bool {
+        match self {
+            Self::Password(f) => f.busy,
+            Self::Share(p) => p.busy,
+            Self::Shortcuts(_) | Self::Vault(_) | Self::Import(_) | Self::Viewer { .. } => false,
+        }
+    }
+}
+
 struct Unlocked {
     vault: Vault,
     editor: Option<Editor>,
@@ -186,22 +212,12 @@ struct Unlocked {
     /// Aviso temporal en la barra de estado al pasar el ratón sobre un enlace seguro.
     hovered_link: Option<SharedString>,
     pending_save: Option<Task<()>>,
-    /// Si está abierto, el formulario ocupa el panel principal en lugar del editor.
-    password_form: Option<PasswordForm>,
+    /// Panel abierto en lugar del editor (formularios, ajustes, resumen o visor).
+    panel: Option<Panel>,
     /// Búsqueda dentro de la nota abierta, si está activa.
     search: Option<SearchBar>,
     /// Carpeta a la que se le está cambiando el nombre.
     renaming: Option<Renaming>,
-    /// Panel de atajos de teclado (Ajustes); ocupa el panel principal como el formulario.
-    shortcuts_panel: Option<ShortcutsPanel>,
-    /// Panel del baúl (Ajustes): cambiarle el nombre o eliminarlo.
-    vault_panel: Option<VaultPanel>,
-    /// Resultado de importar notas (ver import.rs).
-    import_panel: Option<ImportPanel>,
-    /// Compartir la nota abierta (ver share.rs).
-    share_panel: Option<SharePanel>,
-    /// Imagen adjunta vista en grande (nota y adjunto).
-    viewer: Option<(NoteId, AttachmentId)>,
     /// Buscar en todas las notas: con texto, la barra lateral enseña los resultados en
     /// lugar del árbol (ver note_search.rs).
     filter: Entity<InputState>,
@@ -213,6 +229,57 @@ struct Unlocked {
     undo: Option<PendingUndo>,
     /// Guardado pendiente de las carpetas plegadas (ver `remember_collapsed`).
     collapsed_save: Option<Task<()>>,
+}
+
+impl Unlocked {
+    fn password_form(&self) -> Option<&PasswordForm> {
+        match &self.panel {
+            Some(Panel::Password(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    fn password_form_mut(&mut self) -> Option<&mut PasswordForm> {
+        match &mut self.panel {
+            Some(Panel::Password(f)) => Some(f),
+            _ => None,
+        }
+    }
+
+    fn shortcuts_panel_mut(&mut self) -> Option<&mut ShortcutsPanel> {
+        match &mut self.panel {
+            Some(Panel::Shortcuts(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn vault_panel(&self) -> Option<&VaultPanel> {
+        match &self.panel {
+            Some(Panel::Vault(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn vault_panel_mut(&mut self) -> Option<&mut VaultPanel> {
+        match &mut self.panel {
+            Some(Panel::Vault(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn share_panel(&self) -> Option<&SharePanel> {
+        match &self.panel {
+            Some(Panel::Share(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn share_panel_mut(&mut self) -> Option<&mut SharePanel> {
+        match &mut self.panel {
+            Some(Panel::Share(p)) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 impl NotesApp {
@@ -750,6 +817,58 @@ impl NotesApp {
             cx,
         );
     }
+    // ---------- Paneles ----------
+
+    /// Si hay algún panel abierto ocupando el lugar del editor (incluido «Acerca de notes»).
+    fn has_blocking_panel(&self) -> bool {
+        self.about.is_some() || matches!(&self.screen, Screen::Unlocked(u) if u.panel.is_some())
+    }
+
+    /// Si hay una operación lenta (Argon2) en curso en el panel activo.
+    fn panel_busy(&self) -> bool {
+        matches!(&self.screen, Screen::Unlocked(u) if u.panel.as_ref().is_some_and(Panel::is_busy))
+    }
+
+    /// Cierra el panel activo de `Unlocked` (si hay) sin tocar la búsqueda de la nota.
+    /// Si se estaba en el panel de atajos, vuelve a registrar el atajo global por si
+    /// quedó pausado al grabar uno.
+    fn dismiss_unlocked_panel(&mut self) {
+        let was_shortcuts = match &mut self.screen {
+            Screen::Unlocked(u) => matches!(u.panel.take(), Some(Panel::Shortcuts(_))),
+            _ => false,
+        };
+        if was_shortcuts {
+            self.sync_global_hotkey();
+        }
+    }
+
+    /// Abre un panel en `Unlocked`, cerrando «Acerca de notes», cualquier panel anterior y
+    /// la barra de búsqueda de la nota.
+    fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.about = None;
+        self.dismiss_unlocked_panel();
+        if let Screen::Unlocked(u) = &mut self.screen {
+            u.search = None;
+            u.panel = Some(panel);
+        }
+        cx.notify();
+    }
+
+    /// Cierra el panel activo de `Unlocked` (salvo que esté ocupado con Argon2) y devuelve
+    /// el foco al editor de la nota abierta.
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_busy() {
+            return;
+        }
+        self.dismiss_unlocked_panel();
+        if let Screen::Unlocked(u) = &self.screen
+            && let Some(editor) = &u.editor
+        {
+            editor.doc.update(cx, |d, cx| d.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     /// Carpeta donde se propone guardar lo que se comparte o exporta: Documentos, o la de inicio.
     fn export_dir() -> PathBuf {
         #[cfg(target_os = "linux")]
@@ -825,8 +944,8 @@ impl NotesApp {
             u.search.as_ref().map(|s| &s.input),
             u.renaming.as_ref().map(|r| &r.input),
             Some(&u.filter),
-            u.vault_panel.as_ref().map(|p| &p.name),
-            u.vault_panel.as_ref().map(|p| &p.confirm),
+            u.vault_panel().map(|p| &p.name),
+            u.vault_panel().map(|p| &p.confirm),
         ];
         for input in inputs.into_iter().flatten() {
             let state = input.read(cx);
@@ -978,7 +1097,7 @@ impl NotesApp {
                 tr("Bloquear y revisar", "Lock and review"),
             ),
         };
-        let busy = self.password_change_running();
+        let busy = self.panel_busy();
         Some(
             div()
                 .h_flex()
@@ -1185,9 +1304,7 @@ impl NotesApp {
                                     .flex_1()
                                     .label(tr("Cambiar contraseña", "Change password"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        if !this.password_change_running() {
-                                            this.open_password_form(None, window, cx)
-                                        }
+                                        this.open_password_form(None, window, cx)
                                     })),
                             )
                             .child(self.render_settings_menu(
@@ -1209,29 +1326,19 @@ impl NotesApp {
 
         let content = if let Some(panel) = &self.about {
             self.render_about_panel(panel, cx)
-        } else if let Some(form) = &u.password_form {
-            self.render_password_form(form, cx)
-        } else if let Some(panel) = &u.shortcuts_panel {
-            self.render_shortcuts_panel(panel, cx)
-        } else if let Some(panel) = &u.vault_panel {
-            self.render_vault_panel(panel, cx)
-        } else if let Some(panel) = &u.import_panel {
-            self.render_import_panel(panel, cx)
-        } else if let Some(panel) = &u.share_panel {
-            self.render_share_panel(panel, cx)
-        } else if let Some((note, id)) = u.viewer {
-            self.render_viewer(u, note, id, cx)
+        } else if let Some(panel) = &u.panel {
+            match panel {
+                Panel::Password(form) => self.render_password_form(form, cx),
+                Panel::Shortcuts(panel) => self.render_shortcuts_panel(panel, cx),
+                Panel::Vault(panel) => self.render_vault_panel(panel, cx),
+                Panel::Import(panel) => self.render_import_panel(panel, cx),
+                Panel::Share(panel) => self.render_share_panel(panel, cx),
+                Panel::Viewer { note, attachment } => self.render_viewer(u, *note, *attachment, cx),
+            }
         } else {
             self.render_editor(u, cx)
         };
-        let show_note_menu = self.about.is_none()
-            && u.password_form.is_none()
-            && u.shortcuts_panel.is_none()
-            && u.vault_panel.is_none()
-            && u.import_panel.is_none()
-            && u.share_panel.is_none()
-            && u.viewer.is_none()
-            && u.editor.is_some();
+        let show_note_menu = !self.has_blocking_panel() && u.editor.is_some();
         let toolbar = div()
             .h_flex()
             .justify_between()

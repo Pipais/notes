@@ -13,7 +13,9 @@ use crate::i18n::{self, tr};
 use crate::password_strength::{self, Strength};
 use crate::trf;
 
-use super::{MIN_PASSWORD_CHARS, NotesApp, Screen, centered_panel, password_input, strength_meter};
+use super::{
+    MIN_PASSWORD_CHARS, NotesApp, Panel, Screen, centered_panel, password_input, strength_meter,
+};
 
 pub(super) struct SharePanel {
     pub(super) note: NoteId,
@@ -30,7 +32,7 @@ pub(super) struct SharePanel {
 
 impl NotesApp {
     pub(super) fn open_share_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.password_change_running() {
+        if self.panel_busy() {
             return;
         }
         self.flush(cx);
@@ -67,45 +69,23 @@ impl NotesApp {
             }),
         ];
         password.update(cx, |s, cx| s.focus(window, cx));
-        self.about = None;
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        u.password_form = None;
-        u.shortcuts_panel = None;
-        u.vault_panel = None;
-        u.import_panel = None;
-        u.search = None;
-        u.share_panel = Some(SharePanel {
-            note,
-            password,
-            confirm,
-            strength: None,
-            busy: false,
-            message: None,
-            _subs: subs,
-        });
-        cx.notify();
-    }
-
-    fn close_share_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        if u.share_panel.as_ref().is_some_and(|p| p.busy) {
-            return;
-        }
-        u.share_panel = None;
-        u.viewer = None;
-        if let Some(editor) = &u.editor {
-            editor.doc.update(cx, |d, cx| d.focus(window, cx));
-        }
-        cx.notify();
+        self.open_panel(
+            Panel::Share(SharePanel {
+                note,
+                password,
+                confirm,
+                strength: None,
+                busy: false,
+                message: None,
+                _subs: subs,
+            }),
+            cx,
+        );
     }
 
     fn update_share_strength(&mut self, cx: &mut Context<Self>) {
         if let Screen::Unlocked(u) = &mut self.screen
-            && let Some(panel) = &mut u.share_panel
+            && let Some(panel) = u.share_panel_mut()
         {
             let password = panel.password.read(cx).value();
             panel.strength = password_strength::measure(&password, &[&self.current]);
@@ -117,7 +97,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        let Some(panel) = &mut u.share_panel else {
+        let Some(Panel::Share(panel)) = &mut u.panel else {
             return;
         };
         if panel.busy {
@@ -192,7 +172,7 @@ impl NotesApp {
 
     fn set_share_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         if let Screen::Unlocked(u) = &mut self.screen
-            && let Some(panel) = &mut u.share_panel
+            && let Some(panel) = u.share_panel_mut()
         {
             panel.busy = busy;
             panel.message = None;
@@ -210,7 +190,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        let Some(panel) = &mut u.share_panel else {
+        let Some(panel) = u.share_panel_mut() else {
             return;
         };
         panel.busy = false;
@@ -252,7 +232,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &self.screen else {
             return;
         };
-        let Some(panel) = &u.share_panel else {
+        let Some(panel) = u.share_panel() else {
             return;
         };
         let Some(note) = u.vault.get(panel.note) else {
@@ -275,7 +255,7 @@ impl NotesApp {
         let Screen::Unlocked(u) = &mut self.screen else {
             return;
         };
-        let Some(panel) = &mut u.share_panel else {
+        let Some(Panel::Share(panel)) = &mut u.panel else {
             return;
         };
         let Some(note) = u.vault.get(panel.note) else {
@@ -418,15 +398,13 @@ impl NotesApp {
                         .ghost()
                         .label(tr("Listo", "Done"))
                         .disabled(panel.busy)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.close_share_panel(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx))),
                 ),
             );
         centered_panel("share-panel", card).on_key_down(cx.listener(
             |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    this.close_share_panel(window, cx);
+                    this.close_panel(window, cx);
                 }
             },
         ))
