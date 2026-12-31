@@ -115,11 +115,14 @@ fn main() {
             ..Default::default()
         };
 
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| app::NotesApp::new(vaults, hardening, open_rx, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            opening.await.expect("no se pudo abrir la ventana");
+            cx.update(|cx| cx.activate(true));
         })
-        .expect("no se pudo abrir la ventana");
-        cx.activate(true);
+        .detach();
     });
 }
 

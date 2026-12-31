@@ -304,7 +304,10 @@ archivo temporal y bórralo al terminar.
   traducción se queda en español al cambiar de idioma: no lo dejes así. Los errores de
   `notes-core` se escriben en español; en la interfaz, pásalos por `i18n::vault_error`.
 - Commits en español, en imperativo o descriptivos, con un cuerpo que explique el porqué.
-- GPUI y gpui-kit son pre-1.0: fija versiones y revisa los cambios al actualizarlos.
+- GPUI es pre-1.0 y gpui-kit cambia rápido: fija versiones y revisa los cambios al
+  actualizarlos. Arranca la app y úsala: un fallo gráfico no lo ven los tests.
+- `gpui_kit::open_window` es asíncrona: entre pedir una ventana y tenerla, el baúl puede
+  bloquearse. Compruébalo al construirla (ver `open_quick_note` en `quick_note.rs`).
 
 ## Limitaciones conocidas
 

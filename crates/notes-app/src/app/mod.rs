@@ -507,6 +507,7 @@ impl NotesApp {
             secure_input,
             main_active: false,
             quick_note: QuickNoteState {
+                opening: None,
                 window: None,
                 pending: false,
                 active: false,
