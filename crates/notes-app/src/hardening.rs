@@ -1,10 +1,10 @@
 //! Endurecimiento del proceso: que otros programas del mismo usuario no puedan leer
 //! nuestra memoria ni obtener un volcado de ella.
 //!
-//! | Medida                          | macOS | Linux | Windows |
-//! |---------------------------------|-------|-------|---------|
-//! | Sin volcados de memoria (core)  | sí    | sí    | —       |
-//! | Impedir que se adjunte depurador| sí (`PT_DENY_ATTACH`) | sí (`PR_SET_DUMPABLE=0`, que además protege `/proc/<pid>/mem`) | pendiente |
+//! | Medida                          | macOS | Windows |
+//! |---------------------------------|-------|---------|
+//! | Sin volcados de memoria (core)  | sí    | —       |
+//! | Impedir que se adjunte depurador| sí (`PT_DENY_ATTACH`) | pendiente |
 //!
 //! Nada de esto detiene a root/administrador: es una limitación del sistema, no de la app.
 //!
@@ -64,19 +64,7 @@ fn deny_debugger(h: &mut Hardening) {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn deny_debugger(h: &mut Hardening) {
-    // Con DUMPABLE=0, /proc/<pid>/mem pasa a ser de root y ptrace del mismo usuario falla.
-    // SAFETY: prctl con argumentos enteros.
-    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
-        h.warnings.push(Text::new(
-            "No se pudo bloquear el depurador",
-            "Could not block debuggers",
-        ));
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(target_os = "macos"))]
 fn deny_debugger(h: &mut Hardening) {
     h.warnings.push(Text::new(
         "Protección de memoria aún no implementada en este sistema",

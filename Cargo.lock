@@ -4468,15 +4468,9 @@ dependencies = [
  "objc2 0.6.5",
  "raw-window-handle",
  "serde_json",
- "smol",
  "spellbook",
  "ureq",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
  "windows-sys 0.61.2",
- "x11rb",
- "zbus 5.19.2",
  "zxcvbn",
 ]
 

@@ -274,7 +274,6 @@ impl NotesApp {
             ..Default::default()
         };
         let options = WindowOptions {
-            app_id: Some(crate::APP_ID.into()),
             kind: WindowKind::Floating,
             is_minimizable: false,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

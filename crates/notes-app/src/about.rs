@@ -1,10 +1,9 @@
 //! «Acerca de notes»: versión, licencia de `notes` y avisos de licencia de terceros.
 //!
 //! La licencia de `notes` va incrustada en el binario. Los avisos de terceros los genera
-//! cargo-about al empaquetar (`scripts/empaquetar-*.sh`) y se leen del paquete instalado:
-//! `notes.app/Contents/Resources/LICENCIAS-TERCEROS.txt` en macOS y
-//! `/usr/share/doc/notes/copyright` en Debian. En una compilación de desarrollo no
-//! existen. Ninguno de los dos contiene nada del baúl: solo se leen para enseñarlos.
+//! cargo-about al empaquetar (`scripts/empaquetar-macos.sh`) y se leen de la app instalada:
+//! `notes.app/Contents/Resources/LICENCIAS-TERCEROS.txt`. En una compilación de desarrollo
+//! no existen. Ninguno de los dos contiene nada del baúl: solo se leen para enseñarlos.
 
 use std::path::{Path, PathBuf};
 
@@ -46,15 +45,12 @@ pub fn third_party_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Ruta de los avisos de terceros junto al ejecutable `exe`, según el sistema: en
-/// macOS, `notes.app/Contents/MacOS/notes` → `Contents/Resources/LICENCIAS-TERCEROS.txt`;
-/// en Linux, `/usr/bin/notes` → `/usr/share/doc/notes/copyright`.
+/// Ruta de los avisos de terceros junto al ejecutable `exe`: en macOS,
+/// `notes.app/Contents/MacOS/notes` → `Contents/Resources/LICENCIAS-TERCEROS.txt`.
 fn third_party_path_for(exe: &Path) -> Option<PathBuf> {
     let base = exe.parent()?.parent()?;
     if cfg!(target_os = "macos") {
         Some(base.join("Resources").join("LICENCIAS-TERCEROS.txt"))
-    } else if cfg!(target_os = "linux") {
-        Some(base.join("share/doc/notes/copyright"))
     } else {
         None
     }
@@ -65,9 +61,9 @@ pub fn third_party_lines() -> Result<Vec<SharedString>, String> {
     let Some(path) = third_party_path() else {
         return Err(tr(
             "Esta compilación no trae los avisos de licencia de terceros: se añaden al \
-             empaquetar notes (notes.app o el paquete .deb).",
+             empaquetar notes (notes.app).",
             "This build does not include the third-party license notices: they are added \
-             when packaging notes (notes.app or the .deb package).",
+             when packaging notes (notes.app).",
         )
         .into());
     };
@@ -153,19 +149,13 @@ mod tests {
     }
 
     #[test]
-    fn third_party_path_matches_each_package_layout() {
-        let path = if cfg!(target_os = "macos") {
-            third_party_path_for(Path::new("/Applications/notes.app/Contents/MacOS/notes"))
-        } else {
-            third_party_path_for(Path::new("/usr/bin/notes"))
-        };
+    fn third_party_path_matches_the_app_layout() {
+        let path = third_party_path_for(Path::new("/Applications/notes.app/Contents/MacOS/notes"));
         if cfg!(target_os = "macos") {
             assert_eq!(
                 path.unwrap(),
                 Path::new("/Applications/notes.app/Contents/Resources/LICENCIAS-TERCEROS.txt")
             );
-        } else if cfg!(target_os = "linux") {
-            assert_eq!(path.unwrap(), Path::new("/usr/share/doc/notes/copyright"));
         } else {
             assert!(path.is_none());
         }

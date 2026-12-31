@@ -271,7 +271,7 @@ impl MarkdownEditor {
         if primary && m.shift {
             let formatted = match key {
                 "x" => self.buffer.toggle_wrap("~~", "~~"),
-                // En Linux/Windows, Ctrl+B por defecto pliega la barra lateral; Ctrl+Mayús+B
+                // En Windows, Ctrl+B por defecto pliega la barra lateral; Ctrl+Mayús+B
                 // queda disponible para negrita aunque no se cambie aquel atajo.
                 "b" if !cfg!(target_os = "macos") => self.buffer.toggle_wrap("**", "**"),
                 _ => false,
@@ -466,7 +466,7 @@ impl MarkdownEditor {
             return;
         }
 
-        // ⌘+clic (macOS) o Ctrl+clic (Linux/Windows) sobre un enlace seguro: abrir en el
+        // ⌘+clic (macOS) o Ctrl+clic (Windows) sobre un enlace seguro: abrir en el
         // navegador por defecto (funciona también en notas de la papelera y en modo sin formato).
         if primary_link_modifier(ev.modifiers) && ev.click_count == 1 {
             let hit_url = self

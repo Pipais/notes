@@ -1,7 +1,6 @@
 //! Ubicación de los baúles.
 //!
 //! - macOS: `~/Library/Application Support/notes/`
-//! - Linux: `$XDG_DATA_HOME/notes/` (o `~/.local/share/notes/`)
 //! - Windows: `%APPDATA%\notes\`
 //!
 //! Cada baúl es un archivo `<nombre>.vault` en esa carpeta (ver `vaults.rs`); el de
@@ -39,16 +38,6 @@ fn data_dir() -> io::Result<PathBuf> {
     Ok(env_dir("HOME")
         .ok_or_else(|| not_found("HOME"))?
         .join("Library/Application Support"))
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn data_dir() -> io::Result<PathBuf> {
-    if let Some(d) = env_dir("XDG_DATA_HOME") {
-        return Ok(d);
-    }
-    Ok(env_dir("HOME")
-        .ok_or_else(|| not_found("HOME"))?
-        .join(".local/share"))
 }
 
 #[cfg(windows)]

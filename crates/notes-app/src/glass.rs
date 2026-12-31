@@ -3,7 +3,7 @@
 //! En macOS 26/27+, AppKit expone `NSGlassEffectView` (API pública) para lograr el
 //! acabado Liquid Glass real con refracción y bordes especulares detrás de la capa
 //! transparente de GPUI. En macOS 12–15, donde esa clase no existe, cae automáticamente
-//! a `WindowBackgroundAppearance::Blurred` (`NSVisualEffectView`). En Linux y Windows
+//! a `WindowBackgroundAppearance::Blurred` (`NSVisualEffectView`). En Windows
 //! no añade vistas nativas y el tema aplica su paleta translúcida sobre el render normal.
 //!
 //! No debilita `capture.rs`: `NSWindow.sharingType = .none` sigue excluyendo la ventana

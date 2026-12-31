@@ -6,8 +6,7 @@
 //!   programa sí puede pulsarla con teclas sintéticas: como mucho abre la ventana de la
 //!   nota rápida (o la pantalla de bloqueo), y con el baúl abierto lo que teclee después se
 //!   ignora igualmente (ver synthetic_input.rs).
-//! - Linux y Windows: todavía no. En Wayland, una app no puede registrar atajos globales
-//!   por su cuenta (haría falta el portal `GlobalShortcuts`).
+//! - Windows: todavía no.
 
 use crate::shortcuts::Shortcut;
 

@@ -13,8 +13,6 @@ mod sidebar;
 mod undo;
 mod vault_panel;
 
-#[cfg(any(target_os = "linux", test))]
-use std::path::Path as FsPath;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -289,7 +287,7 @@ impl NotesApp {
     ) -> Self {
         let mut warnings = hardening.warnings;
         // Con el baúl abierto, ignorar teclas y clics sintéticos (ver synthetic_input.rs).
-        if let Some(warning) = synthetic_input::install(window) {
+        if let Some(warning) = synthetic_input::install() {
             warnings.push(warning);
         }
         if let Err(e) = crate::capture::exclude_from_capture(window) {
@@ -299,10 +297,7 @@ impl NotesApp {
                 &e,
             ));
         }
-        let secure_input = SecureInput::new(window);
-        if let Some(warning) = secure_input.initial_warning() {
-            warnings.push(warning);
-        }
+        let secure_input = SecureInput::new();
 
         // Al cerrar la ventana o salir de la app (⌘Q, menú, Dock o cierre de sesión),
         // guardar lo pendiente, borrar el portapapeles y soltar el baúl de memoria.
@@ -341,8 +336,6 @@ impl NotesApp {
             while let Ok(reason) = events.recv().await {
                 let alive =
                     this.update_in(cx, |this, window, cx| this.lock_because(reason, window, cx));
-                // El baúl ya está guardado y cerrado: en Linux, esto deja suspender.
-                system_lock::lock_handled();
                 if alive.is_err() {
                     break;
                 }
@@ -867,24 +860,14 @@ impl NotesApp {
 
     /// Carpeta donde se propone guardar lo que se comparte o exporta: Documentos, o la de inicio.
     fn export_dir() -> PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            resolve_linux_export_dir(
-                std::env::var_os("XDG_DOCUMENTS_DIR").as_deref(),
-                std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
-            )
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let home = std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .unwrap_or_default();
-            let documents = home.join("Documents");
-            if documents.is_dir() { documents } else { home }
-        }
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let documents = home.join("Documents");
+        if documents.is_dir() { documents } else { home }
     }
+
     // ---------- Portapapeles ----------
 
     /// Copia (o corta) lo seleccionado en el campo con el foco con las protecciones de
@@ -1946,170 +1929,4 @@ fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) ->
         .icon(Icon::new(icon))
         .tooltip(label)
         .accessibility_label(label)
-}
-
-/// Resuelve la carpeta de documentos en Linux: `XDG_DOCUMENTS_DIR`, `user-dirs.dirs`,
-/// `~/Documentos`, `~/Documents` y, por último, `$HOME`.
-#[cfg(any(target_os = "linux", test))]
-fn resolve_linux_export_dir(
-    xdg_documents_dir: Option<&std::ffi::OsStr>,
-    xdg_config_home: Option<&std::ffi::OsStr>,
-    home: Option<&std::ffi::OsStr>,
-) -> PathBuf {
-    if let Some(dir) = xdg_documents_dir
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-    {
-        return dir;
-    }
-    let home = home
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let config_dir = xdg_config_home
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
-    if let Ok(contents) = std::fs::read_to_string(config_dir.join("user-dirs.dirs"))
-        && let Some(dir) = parse_xdg_documents_dir(&contents, &home).filter(|p| p.is_dir())
-    {
-        return dir;
-    }
-    for name in ["Documentos", "Documents"] {
-        let dir = home.join(name);
-        if dir.is_dir() {
-            return dir;
-        }
-    }
-    home
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn parse_xdg_documents_dir(contents: &str, home: &FsPath) -> Option<PathBuf> {
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some(raw) = line.strip_prefix("XDG_DOCUMENTS_DIR=") else {
-            continue;
-        };
-        let raw = raw.trim();
-        let value = raw
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(raw);
-        let unescape = |s: &str| {
-            let mut out = String::with_capacity(s.len());
-            let mut chars = s.chars();
-            while let Some(c) = chars.next() {
-                if c == '\\' {
-                    if let Some(next) = chars.next() {
-                        out.push(next);
-                    }
-                } else {
-                    out.push(c);
-                }
-            }
-            out
-        };
-        if value == "$HOME" {
-            return Some(home.to_path_buf());
-        }
-        if let Some(rest) = value.strip_prefix("$HOME/") {
-            return Some(home.join(unescape(rest)));
-        }
-        let path = PathBuf::from(unescape(value));
-        if path.is_absolute() {
-            return Some(path);
-        }
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use std::ffi::OsStr;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::resolve_linux_export_dir;
-
-    fn temp_dir(label: &str) -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("notes-app-{label}-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn linux_export_dir_prefers_xdg_then_documentos_then_documents_then_home() {
-        let root = temp_dir("export-dir");
-        let home = root.join("home");
-        let xdg_env = root.join("custom-env");
-        let xdg_cfg = root.join("config");
-        let xdg_file_docs = home.join("Mis documentos");
-        let docs_es = home.join("Documentos");
-        let docs_en = home.join("Documents");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&xdg_env).unwrap();
-        fs::create_dir_all(&xdg_cfg).unwrap();
-
-        // 1. Variable de entorno XDG_DOCUMENTS_DIR.
-        assert_eq!(
-            resolve_linux_export_dir(
-                Some(xdg_env.as_os_str()),
-                Some(xdg_cfg.as_os_str()),
-                Some(home.as_os_str()),
-            ),
-            xdg_env
-        );
-
-        // 2. user-dirs.dirs cuando existe la carpeta declarada.
-        fs::create_dir_all(&xdg_file_docs).unwrap();
-        fs::write(
-            xdg_cfg.join("user-dirs.dirs"),
-            "# Comentario\nXDG_DOCUMENTS_DIR=\"$HOME/Mis documentos\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            resolve_linux_export_dir(None, Some(xdg_cfg.as_os_str()), Some(home.as_os_str())),
-            xdg_file_docs
-        );
-
-        // 3. ~/Documentos antes que ~/Documents si user-dirs.dirs no aplica.
-        fs::remove_dir_all(&xdg_file_docs).unwrap();
-        fs::create_dir_all(&docs_es).unwrap();
-        fs::create_dir_all(&docs_en).unwrap();
-        assert_eq!(
-            resolve_linux_export_dir(
-                Some(OsStr::new("")),
-                Some(xdg_cfg.as_os_str()),
-                Some(home.as_os_str()),
-            ),
-            docs_es
-        );
-
-        // 4. ~/Documents si no existe ~/Documentos.
-        fs::remove_dir_all(&docs_es).unwrap();
-        assert_eq!(
-            resolve_linux_export_dir(None, None, Some(home.as_os_str())),
-            docs_en
-        );
-
-        // 5. Fallback a $HOME.
-        fs::remove_dir_all(&docs_en).unwrap();
-        assert_eq!(
-            resolve_linux_export_dir(None, None, Some(home.as_os_str())),
-            home
-        );
-
-        fs::remove_dir_all(root).unwrap();
-    }
 }

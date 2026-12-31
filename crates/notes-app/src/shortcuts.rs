@@ -2,11 +2,11 @@
 //!
 //! Se atienden antes que los campos de texto (ver `NotesApp::new`), así funcionan también
 //! mientras se escribe en una nota. Por eso cada atajo tiene que llevar un modificador
-//! (⌘, ⌃ o ⌥ en macOS; Ctrl, Alt o Super en Linux y Windows): sin ellos, una tecla normal
+//! (⌘, ⌃ o ⌥ en macOS; Ctrl, Alt o Super en Windows): sin ellos, una tecla normal
 //! dejaría de escribirse.
 //!
 //! Se guardan en el archivo `atajos`, junto a los baúles, una línea por orden
-//! (`nueva-nota=cmd-n` en macOS, `nueva-nota=ctrl-n` en Linux y Windows). No va cifrado ni
+//! (`nueva-nota=cmd-n` en macOS, `nueva-nota=ctrl-n` en Windows). No va cifrado ni
 //! dentro del baúl: son los mismos para todos los baúles y no dan acceso a nada. Si otro
 //! programa lo editara, como mucho cambiaría qué tecla hace qué (por ejemplo, que una
 //! combinación mande la nota a la papelera, de donde se recupera). Las teclas sintéticas se
@@ -140,7 +140,7 @@ impl Command {
                 Command::FindInNote => "ctrl-f",
                 // Ctrl+Retroceso borra la palabra anterior mientras se escribe.
                 Command::DeleteNote => "ctrl-shift-backspace",
-                // Convención habitual en Linux/Windows y sin AltGr en teclado español.
+                // Convención habitual en Windows y sin AltGr en teclado español.
                 Command::ToggleSidebar => "ctrl-b",
                 Command::Lock => "ctrl-l",
                 Command::QuickNote => "ctrl-alt-n",
@@ -248,7 +248,7 @@ impl Shortcut {
         s
     }
 
-    /// Para mostrar, al estilo del sistema: `⌃⇧⌘N` en macOS, `Ctrl+Mayús+N` en Linux/Windows.
+    /// Para mostrar, al estilo del sistema: `⌃⇧⌘N` en macOS, `Ctrl+Mayús+N` en Windows.
     pub fn display(&self) -> String {
         if cfg!(target_os = "macos") {
             self.display_macos()
@@ -295,7 +295,7 @@ impl Shortcut {
         s
     }
 
-    /// Formato de Linux y Windows: `Ctrl+Mayús+F`, `Ctrl+RePág`, `Alt+N`, `Super+L` (en
+    /// Formato de Windows: `Ctrl+Mayús+F`, `Ctrl+RePág`, `Alt+N`, `Super+L` (en
     /// inglés, `Ctrl+Shift+F`, `Ctrl+PgUp`).
     fn display_standard(&self) -> String {
         let mut parts: Vec<String> = Vec::with_capacity(5);
@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn display_like_linux() {
+    fn display_like_windows() {
         assert_eq!(
             Shortcut::parse(Command::NewNote.default_spec(false))
                 .unwrap()
