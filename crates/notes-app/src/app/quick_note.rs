@@ -35,6 +35,9 @@ const SAVE_DELAY: Duration = Duration::from_millis(800);
 /// Estado de la ventana de nota rápida y de su atajo global del sistema.
 pub(super) struct QuickNoteState {
     pub(super) window: Option<(AnyWindowHandle, Entity<QuickNote>)>,
+    /// Apertura en curso: la ventana se crea en otra vuelta del bucle de eventos, y mientras
+    /// tanto no se pide otra.
+    pub(super) opening: Option<Task<()>>,
     /// Si se pidió abrirla con el baúl bloqueado: se abrirá al desbloquear.
     pub(super) pending: bool,
     /// Si la ventana de la nota rápida está delante (entrada segura).
@@ -257,6 +260,9 @@ impl NotesApp {
                 .ok();
             return;
         }
+        if self.quick_note.opening.is_some() {
+            return;
+        }
         let Screen::Unlocked(u) = &self.screen else {
             return;
         };
@@ -284,38 +290,51 @@ impl NotesApp {
             titlebar: Some(titlebar),
             ..Default::default()
         };
-        let mut warning = None;
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            if let Err(e) = crate::capture::exclude_from_capture(window) {
-                warning = Some(Text::after(
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            let warning = crate::capture::exclude_from_capture(window).err().map(|e| {
+                Text::after(
                     "La nota rápida puede aparecer en capturas: ",
                     "The quick note may appear in screen captures: ",
                     &e,
-                ));
-            }
+                )
+            });
             let doc =
                 cx.new(|cx| MarkdownEditor::new("", "", false, spell_lang, ignored_words, cx));
-            cx.new(|cx| QuickNote::new(app, doc, window, cx))
+            let view = cx.new(|cx| QuickNote::new(app.clone(), doc, window, cx));
+            // Se apunta aquí y no al acabar la tarea: entre medias la app podría bloquearse
+            // sin saber que esta ventana existe, y se quedaría abierta. Si ya se ha bloqueado,
+            // se cierra: soltar la tarea no siempre llega a tiempo de cancelarla.
+            let opened = (window.window_handle(), view.clone());
+            app.update(cx, |app, cx| {
+                app.quick_note.window = Some(opened);
+                if let Some(warning) = warning
+                    && !app.warnings.contains(&warning)
+                {
+                    app.warnings.push(warning);
+                }
+                if !matches!(app.screen, Screen::Unlocked(_)) {
+                    app.close_quick_note(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+            view
         });
-        let Screen::Unlocked(u) = &mut self.screen else {
-            return;
-        };
-        match opened {
-            Ok((handle, view)) => self.quick_note.window = Some((handle, view)),
-            Err(e) => {
-                u.status = trf!(
-                    "No se pudo abrir la nota rápida: {e}",
-                    "Could not open the quick note: {e}"
-                )
-                .into()
-            }
-        }
-        if let Some(warning) = warning
-            && !self.warnings.contains(&warning)
-        {
-            self.warnings.push(warning);
-        }
-        cx.notify();
+        self.quick_note.opening = Some(cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            this.update(cx, |app, cx| {
+                app.quick_note.opening = None;
+                if let (Err(e), Screen::Unlocked(u)) = (opened, &mut app.screen) {
+                    u.status = trf!(
+                        "No se pudo abrir la nota rápida: {e}",
+                        "Could not open the quick note: {e}"
+                    )
+                    .into();
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Guarda la nota rápida: la crea la primera vez (suelta) y después la actualiza.
@@ -375,6 +394,8 @@ impl NotesApp {
 
     /// Guarda lo escrito en la nota rápida y cierra su ventana (al bloquear o salir).
     pub(super) fn close_quick_note(&mut self, cx: &mut Context<Self>) {
+        // Si aún se estaba abriendo, se cierra sola al crearse (ver `open_quick_note`).
+        self.quick_note.opening = None;
         let Some((handle, view)) = self.quick_note.window.take() else {
             return;
         };
