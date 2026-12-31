@@ -2,8 +2,8 @@
 
 Lista de trabajo de `notes`. Al terminar algo, bórralo de aquí en el mismo commit.
 
-**Las plataformas activas son macOS y Debian 13 (Trixie).** Lo pendiente de Windows y
-del resto de distribuciones Linux queda al final, en "Más adelante".
+**La única plataforma activa es macOS.** Lo pendiente de Windows queda al final, en "Más
+adelante".
 
 ## Próximas mejoras en macOS
 
@@ -27,7 +27,6 @@ notas a otros procesos: por eso no están Spotlight, Quick Look, widgets ni Siri
 - **Baúl en iCloud Drive.** Elegir dónde guardarlo y avisar si se editó en otro Mac (el
   archivo ya va cifrado; lo difícil son los conflictos).
 - **Varias ventanas**, o abrir una nota en una ventana aparte.
-- **La app en inglés.**
 
 ## A largo plazo
 
@@ -124,29 +123,3 @@ atacándola, como se ha hecho en Mac.
   España (comprobar).
 - **README:** una tabla de "Qué protege y qué no" para Windows, diciendo claramente en
   qué protege menos.
-
-## Más adelante: Linux (remates en escritorio real y otras distribuciones)
-
-El soporte para **Debian 13 (Trixie, `amd64` y `arm64`)** está implementado, probado en
-OrbStack/Docker (también GNOME 48 y KDE Plasma 6.3 sin pantalla) y empaquetado como
-`.deb` en releases, como **versión preliminar**: GNOME y KDE dejan a cualquier programa
-de la sesión escuchar el teclado, manejar la app y (GNOME) grabar la pantalla (ver
-`docs/debian.md`, apartado 6). Queda pendiente:
-
-- **Volver a evaluar Linux** cuando los escritorios restrinjan esas interfaces (o con un
-  aislamiento que se pueda recomendar, p. ej. ejecutar los agentes con Flatpak o
-  `bubblewrap` sin acceso al bus de sesión), y entonces quitar «preliminar».
-- **Verificación final en escritorio Debian 13 real (GNOME 48 y KDE Plasma 6.3)** (equipo
-  físico o máquina virtual con escritorio gráfico como UTM):
-  - **KDE Plasma 6.3 (KWin 6.3):** confirmar que Klipper respeta
-    `x-kde-passwordManagerHint=secret` sin guardar la entrada en su historial, y si
-    `org.kde.KWin.ScreenShot2` deja capturar sin diálogo con aceleración gráfica.
-  - **Eventos reales de escritorio y portales:** suspensión del equipo, bloqueo de
-    pantalla, cambio de usuario y diálogos de archivo/portal (`xdg-desktop-portal`).
-- **Otras distribuciones y formatos:**
-  - **Fedora Workstation (`.rpm`):** probar en GNOME y KDE Plasma sobre Wayland puro con
-    SELinux y empaquetar `.rpm` desde el flujo de releases.
-  - **Ubuntu (24.04 LTS+):** comprobar compatibilidad del `.deb` (o base `glibc`) y
-    comportamiento en equipos con Wayland / NVIDIA.
-  - **Flatpak:** evaluar empaquetado Flatpak (revisando portales, Vulkan y acceso a
-    `systemd-logind`/portapapeles dentro del sandbox).

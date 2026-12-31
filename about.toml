@@ -1,5 +1,5 @@
 # Configuración de cargo-about: genera los avisos de licencia de las dependencias que
-# van dentro de los paquetes (`scripts/empaquetar-macos.sh` y `scripts/empaquetar-debian.sh`).
+# van dentro de `notes.app` (`scripts/empaquetar-macos.sh`).
 #
 # Solo se aceptan estas licencias. Si una dependencia nueva solo ofrece otra (p. ej. una
 # GPL), empaquetar falla: hay que revisarla antes de aceptarla. En las dependencias con
@@ -22,9 +22,7 @@ accepted = [
     "Unlicense",
 ]
 
-# Destinos por defecto para macOS (`scripts/empaquetar-macos.sh` no pasa `--target`).
-# Para Debian/Linux, `scripts/empaquetar-debian.sh` y CI sobrescriben este valor con
-# `--target x86_64-unknown-linux-gnu` / `--target aarch64-unknown-linux-gnu`.
+# Solo cuentan las dependencias que entran en la app de macOS.
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true

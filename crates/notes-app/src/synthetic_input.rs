@@ -5,12 +5,6 @@
 //!   `kCGEventSourceUnixProcessID` no sea 0 (hardware) ni el propio proceso, solo mientras
 //!   el baúl está abierto (en la pantalla de bloqueo se permiten para los gestores de
 //!   contraseñas).
-//! - Linux en Wayland: los clientes Wayland no pueden inyectar eventos, pero GNOME 48 y KDE
-//!   Plasma 6.3 dejan a cualquier programa de la sesión hacerlo por D-Bus sin pedir permiso
-//!   (`org.gnome.Mutter.RemoteDesktop`, `org.kde.KWin.EIS.RemoteDesktop`), y la ventana no
-//!   puede distinguir esos eventos de los reales. El aviso de Linux lo da `secure_input.rs`.
-//! - Linux en X11 o XWayland: cualquier cliente puede inyectar teclas y clics; la app
-//!   muestra un aviso recomendando Wayland.
 //!
 //! En builds de depuración, `NOTES_ALLOW_SYNTHETIC_INPUT=1` desactiva el filtro, para
 //! poder probar la interfaz con herramientas que la manejan así.
@@ -31,7 +25,7 @@ pub fn allowed() -> bool {
 
 /// Instala o comprueba el filtro de entrada sintética. Llamar una vez en el hilo principal
 /// al abrir la ventana. Devuelve un aviso si no se pudo proteger.
-pub fn install(window: &gpui_kit::Window) -> Option<Text> {
+pub fn install() -> Option<Text> {
     if allowed() {
         return Some(Text::new(
             "Entrada sintética permitida (NOTES_ALLOW_SYNTHETIC_INPUT, solo desarrollo): otros \
@@ -40,7 +34,7 @@ pub fn install(window: &gpui_kit::Window) -> Option<Text> {
              programs can click and type in the app",
         ));
     }
-    platform::install(window)
+    platform::install()
 }
 
 pub fn set_vault_open(open: bool) {
@@ -50,30 +44,6 @@ pub fn set_vault_open(open: bool) {
 /// Cuántos eventos se han descartado desde la última llamada.
 pub fn take_ignored() -> usize {
     IGNORED.swap(0, Ordering::Relaxed)
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn linux_warning(display: crate::capture::LinuxDisplay) -> Option<Text> {
-    use crate::capture::LinuxDisplay;
-    match display {
-        // Sin aviso propio: el de `secure_input::linux_warning` ya dice que pueden manejarla.
-        LinuxDisplay::Wayland => None,
-        LinuxDisplay::X11 => Some(Text::new(
-            "En X11 otros programas pueden pulsar y teclear en la app; usa Wayland",
-            "On X11 other programs can click and type in the app; use Wayland",
-        )),
-        LinuxDisplay::XWayland => Some(Text::new(
-            "En XWayland (X11) otros programas pueden pulsar y teclear en la app; ejecuta notes \
-             en Wayland nativo",
-            "On XWayland (X11) other programs can click and type in the app; run notes on \
-             native Wayland",
-        )),
-        LinuxDisplay::Unknown => Some(Text::new(
-            "No se pudo comprobar el servidor gráfico: otros programas podrían pulsar y teclear \
-             en la app",
-            "Could not check the display server: other programs might click and type in the app",
-        )),
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -117,7 +87,7 @@ mod platform {
         matches!(event_type, 1..=4 | 6 | 7 | 10..=12 | 25..=27)
     }
 
-    pub fn install(_window: &gpui_kit::Window) -> Option<Text> {
+    pub fn install() -> Option<Text> {
         let own_pid = i64::from(std::process::id());
         let block = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
             if event.is_null() || !VAULT_OPEN.load(Ordering::Relaxed) {
@@ -163,46 +133,13 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod platform {
     use crate::i18n::Text;
-    pub fn install(window: &gpui_kit::Window) -> Option<Text> {
-        super::linux_warning(crate::capture::linux_display(window))
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-mod platform {
-    use crate::i18n::Text;
-    pub fn install(_window: &gpui_kit::Window) -> Option<Text> {
+    pub fn install() -> Option<Text> {
         Some(Text::new(
             "El filtro de entrada sintética aún no existe en este sistema",
             "The synthetic input filter does not exist on this system yet",
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::capture::LinuxDisplay;
-
-    use super::linux_warning;
-
-    #[test]
-    fn linux_synthetic_input_warnings_match_backend() {
-        assert!(linux_warning(LinuxDisplay::Wayland).is_none());
-        assert!(
-            linux_warning(LinuxDisplay::X11)
-                .unwrap()
-                .get()
-                .contains("Wayland")
-        );
-        assert!(
-            linux_warning(LinuxDisplay::XWayland)
-                .unwrap()
-                .get()
-                .contains("XWayland")
-        );
-        assert!(linux_warning(LinuxDisplay::Unknown).is_some());
     }
 }

@@ -431,7 +431,7 @@ impl Buffer {
 
     /// Reemplaza texto durante composición IME manteniendo `marked_range` activo mientras
     /// `replacement` no esté vacío. Si `mark_selected` es `None`, coloca el cursor al final
-    /// del texto marcado (comportamiento de Wayland / `SetMarkedText`).
+    /// del texto marcado (comportamiento de `SetMarkedText`).
     pub fn replace_for_ime(
         &mut self,
         range: Range<usize>,
@@ -1405,7 +1405,7 @@ mod tests {
         let mut buf = Buffer::from_note("T", "hol");
         let end = buf.len();
         buf.set_cursor(end);
-        // Tecla muerta `´` en teclado español (Wayland pasa `None` en selección marcada).
+        // Tecla muerta `´` en teclado español, sin selección marcada (`None`).
         assert!(buf.replace_for_ime(end..end, "´", None));
         assert_eq!(buf.text(), "T\nhol´");
         let marked = buf.marked_range().expect("marked range active");

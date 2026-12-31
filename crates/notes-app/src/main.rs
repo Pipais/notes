@@ -31,10 +31,12 @@ mod vaults;
 
 use gpui_kit::*;
 
-gpui_kit::actions!(notes, [Quit, About]);
+// En otros sistemas (Linux) faltan las protecciones: mejor no compilar que abrir un baúl
+// sin ellas.
+#[cfg(not(any(target_os = "macos", windows)))]
+compile_error!("notes solo funciona en macOS (en Windows compila, pero aún no está lista)");
 
-/// Identificador de aplicación para escritorios Linux (`.desktop` e icono en Wayland/X11).
-const APP_ID: &str = "io.github.pipais.notes";
+gpui_kit::actions!(notes, [Quit, About]);
 
 fn main() {
     // Lo primero, antes de que exista ningún secreto en memoria.
@@ -60,20 +62,6 @@ fn main() {
 
     // Sin accesibilidad, para que otros programas no lean las notas (ver accessibility.rs).
     let app = accessibility::application().with_assets(assets::AppAssets);
-    #[cfg(target_os = "linux")]
-    let app = {
-        let mut env = GraphicalEnvironment::detect();
-        // Si hay sesión Wayland, impedir que caiga a XWayland (X11) en silencio.
-        if std::env::var_os("ZED_HEADLESS").is_none()
-            && env.wayland_display.as_ref().is_some_and(|v| !v.is_empty())
-        {
-            env.x11_display = None;
-            app.with_windowing(WindowingRequest::Windowed(env))
-        } else {
-            app
-        }
-    };
-
     // Se registra antes de `app.run` para no perder los archivos `.vault` recibidos al
     // arrancar la app con doble clic desde el Finder.
     let (open_tx, open_rx) = async_channel::bounded(16);
@@ -118,7 +106,6 @@ fn main() {
         });
 
         let options = WindowOptions {
-            app_id: Some(APP_ID.into()),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(980.), px(660.)),
